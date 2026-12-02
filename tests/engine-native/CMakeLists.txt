@@ -6,7 +6,7 @@ set(DERPBIRD_ENGINE_BUILD "" CACHE PATH "Configured and built Ladybird engine")
 if(NOT EXISTS "${DERPBIRD_ENGINE_BUILD}/CMakeCache.txt")
     message(FATAL_ERROR "Build the selected engine before configuring its suites")
 endif()
-load_cache("${DERPBIRD_ENGINE_BUILD}" READ_WITH_PREFIX ENGINE_ CMAKE_HOME_DIRECTORY)
+load_cache("${DERPBIRD_ENGINE_BUILD}" READ_WITH_PREFIX ENGINE_ CMAKE_HOME_DIRECTORY LADYBIRD_ENABLE_UPDATE_CHECK)
 set(ENGINE_SOURCE "${ENGINE_CMAKE_HOME_DIRECTORY}")
 add_library(derpbird-test-runtime STATIC
     "${ENGINE_SOURCE}/Tests/LibWebView/HeadlessTest.cpp"
@@ -14,6 +14,9 @@ add_library(derpbird-test-runtime STATIC
     "${ENGINE_SOURCE}/Libraries/LibWeb/WebIDL/CallbackType.cpp"
     "${ENGINE_SOURCE}/Libraries/LibTest/TestMain.cpp")
 target_compile_definitions(derpbird-test-runtime PUBLIC LADYBIRD_BINARY_PATH="${DERPBIRD_ENGINE_BUILD}/bin")
+if(ENGINE_LADYBIRD_ENABLE_UPDATE_CHECK)
+    target_compile_definitions(derpbird-test-runtime PUBLIC LADYBIRD_HAS_UPDATE_CHECK)
+endif()
 target_include_directories(derpbird-test-runtime PUBLIC
     "${ENGINE_SOURCE}" "${ENGINE_SOURCE}/Libraries" "${ENGINE_SOURCE}/Services"
     "${ENGINE_SOURCE}/Tests/LibWebView" "${ENGINE_SOURCE}/Tests/LibWeb" "${DERPBIRD_ENGINE_BUILD}"
