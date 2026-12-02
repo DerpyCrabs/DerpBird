@@ -98,7 +98,7 @@ export type Command =
   | { readonly type: 'tab.new-child' | 'tab.ungroup' | 'tab.close-group'; readonly tabId: string }
   | { readonly type: 'tab.move'; readonly tabId: string; readonly index: number }
   | { readonly type: 'tab.reopen' }
-  | { readonly type: 'window.minimize' | 'window.maximize' | 'window.close' };
+  | { readonly type: 'window.minimize' | 'window.maximize' | 'window.close' | 'app.quit' };
 export interface NativePort {
   readonly version: typeof protocolVersion;
   request(command: Command): Promise<void>;

@@ -24,6 +24,35 @@ export function downloadSize(file: Pick<BrowserDownload, "received" | "total" | 
 export function downloadEntry(file: BrowserDownload): DownloadEntry {
   return { ...file, size: downloadSize(file) };
 }
+export function downloadDirectory(path: string): string {
+  const normalized = path.replace(/\\/g, '/');
+  const slash = normalized.lastIndexOf('/');
+  if (slash < 0) return '';
+  if (slash === 0) return '/';
+  return normalized.slice(0, slash);
+}
+export function formatDownloadDirectory(directory: string): string {
+  if (!directory) return 'Downloads';
+  const homeMatch = /^\/(?:home|Users)\/[^/]+(\/.*)?$/.exec(directory);
+  if (homeMatch) return '~' + (homeMatch[1] ?? '');
+  return directory;
+}
+export function groupDownloads(files: readonly DownloadEntry[]): Array<{ directory: string; label: string; files: DownloadEntry[] }> {
+  const groups: Array<{ directory: string; label: string; files: DownloadEntry[] }> = [];
+  const byDirectory = new Map<string, { directory: string; label: string; files: DownloadEntry[] }>();
+  for (let i = files.length - 1; i >= 0; --i) {
+    const file = files[i]!;
+    const directory = downloadDirectory(file.path);
+    let group = byDirectory.get(directory);
+    if (!group) {
+      group = { directory, label: formatDownloadDirectory(directory), files: [] };
+      byDirectory.set(directory, group);
+      groups.push(group);
+    }
+    group.files.push(file);
+  }
+  return groups;
+}
 const relativeTime = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
 const shortDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'long' });
@@ -59,6 +88,7 @@ const paths = {
   resume: 'm5 3 8 5-8 5z',
   more: 'M3 8h.1M8 8h.1M13 8h.1',
   open: 'M6 3h7v7m0-7L4 12',
+  folder: 'M2 4.5a1 1 0 0 1 1-1h3.2l1.4 1.5H13a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z',
 };
 function button(label: string, action: () => void, icon?: keyof typeof paths) {
   const b = document.createElement('button');
@@ -190,51 +220,65 @@ export function createDownloadMenu(files: readonly DownloadEntry[], act: (action
     header.append(heading);
     panel.append(header);
     if (files.some(f => !active(f))) header.append(button('Clear finished', () => act('clear')));
-    for (const file of files) {
-      const row = document.createElement('div');
-      row.className = 'transfer-row';
-      row.dataset.id = file.id;
-      const label = document.createElement('div');
-      const name = document.createElement('b');
-      name.textContent = file.name;
-      const meta = document.createElement('small');
-      label.append(name, meta);
-      const handle = document.createElement('span');
-      handle.className = 'download-icon';
-      handle.append(fileIcon(file.name));
-      if (file.thumbnail) showThumbnail(handle, file.thumbnail);
-      else if (!panel.hidden && file.status === 'Finished' && /\.(png|jpe?g|gif|webp|avif|bmp|mp4|m4v|mov|mkv|webm|avi)$/i.test(file.name))
-        act('thumbnail', file.id);
-      if (file.status === 'Finished') {
-        handle.classList.add('draggable');
-        handle.onpointerdown = down => {
-          if (down.button !== 0) return;
-          down.preventDefault();
-          handle.setPointerCapture(down.pointerId);
-          handle.onpointermove = move => {
-            if (!(move.buttons & 1) || Math.hypot(move.clientX - down.clientX, move.clientY - down.clientY) < 6) return;
-            handle.releasePointerCapture(down.pointerId);
-            handle.onpointermove = null;
-            act('drag', file.id);
+    for (const group of groupDownloads(files)) {
+      const section = document.createElement('div');
+      section.className = 'download-group';
+      section.dataset.directory = group.directory;
+      const groupHeader = document.createElement('div');
+      groupHeader.className = 'download-group-header';
+      groupHeader.title = group.directory || group.label;
+      groupHeader.innerHTML = '<svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="' + paths.folder + '"/></svg>';
+      const groupLabel = document.createElement('span');
+      groupLabel.textContent = group.label;
+      groupHeader.append(groupLabel);
+      section.append(groupHeader);
+      for (const file of group.files) {
+        const row = document.createElement('div');
+        row.className = 'transfer-row';
+        row.dataset.id = file.id;
+        const label = document.createElement('div');
+        const name = document.createElement('b');
+        name.textContent = file.name;
+        const meta = document.createElement('small');
+        label.append(name, meta);
+        const handle = document.createElement('span');
+        handle.className = 'download-icon';
+        handle.append(fileIcon(file.name));
+        if (file.thumbnail) showThumbnail(handle, file.thumbnail);
+        else if (!panel.hidden && file.status === 'Finished' && /\.(png|jpe?g|gif|webp|avif|bmp|mp4|m4v|mov|mkv|webm|avi)$/i.test(file.name))
+          act('thumbnail', file.id);
+        if (file.status === 'Finished') {
+          handle.classList.add('draggable');
+          handle.onpointerdown = down => {
+            if (down.button !== 0) return;
+            down.preventDefault();
+            handle.setPointerCapture(down.pointerId);
+            handle.onpointermove = move => {
+              if (!(move.buttons & 1) || Math.hypot(move.clientX - down.clientX, move.clientY - down.clientY) < 6) return;
+              handle.releasePointerCapture(down.pointerId);
+              handle.onpointermove = null;
+              act('drag', file.id);
+            };
+            handle.onlostpointercapture = () => { handle.onpointermove = null; };
           };
-          handle.onlostpointercapture = () => { handle.onpointermove = null; };
+        }
+        row.append(handle, label);
+        if (file.resumable && (active(file) || file.status === 'Failed')) {
+          const pause = file.status === 'Downloading';
+          const verb = pause ? 'Pause' : file.status === 'Paused' ? 'Resume' : 'Retry';
+          row.append(button(verb + ' ' + file.name, () => act(pause ? 'pause' : 'resume', file.id), pause ? 'pause' : 'resume'));
+        }
+        const more = button('Actions for ' + file.name, () => showActions(file, more), 'more');
+        more.setAttribute('aria-haspopup', 'menu');
+        more.setAttribute('aria-expanded', 'false');
+        more.onkeydown = e => {
+          if (e.key === 'ArrowDown' || e.key === 'ArrowRight') { e.preventDefault(); showActions(file, more); }
         };
+        row.append(more);
+        updateMetadata(row, file, Date.now());
+        section.append(row);
       }
-      row.append(handle, label);
-      if (file.resumable && (active(file) || file.status === 'Failed')) {
-        const pause = file.status === 'Downloading';
-        const verb = pause ? 'Pause' : file.status === 'Paused' ? 'Resume' : 'Retry';
-        row.append(button(verb + ' ' + file.name, () => act(pause ? 'pause' : 'resume', file.id), pause ? 'pause' : 'resume'));
-      }
-      const more = button('Actions for ' + file.name, () => showActions(file, more), 'more');
-      more.setAttribute('aria-haspopup', 'menu');
-      more.setAttribute('aria-expanded', 'false');
-      more.onkeydown = e => {
-        if (e.key === 'ArrowDown' || e.key === 'ArrowRight') { e.preventDefault(); showActions(file, more); }
-      };
-      row.append(more);
-      updateMetadata(row, file, Date.now());
-      panel.append(row);
+      panel.append(section);
     }
     if (!panel.hidden) position();
     if (index >= 0) {
@@ -248,7 +292,11 @@ export function createDownloadMenu(files: readonly DownloadEntry[], act: (action
     panel.hidden = false;
     if (clock === undefined) clock = window.setInterval(() => {
       const now = Date.now();
-      panel.querySelectorAll<HTMLElement>('.transfer-row').forEach((row, i) => updateMetadata(row, files[i], now));
+      const byId = new Map(files.map(f => [f.id, f]));
+      panel.querySelectorAll<HTMLElement>('.transfer-row').forEach(row => {
+        const file = byId.get(row.dataset.id ?? '');
+        if (file) updateMetadata(row, file, now);
+      });
     }, 30_000);
     trigger.setAttribute('aria-expanded', 'true');
     render();
@@ -293,13 +341,15 @@ export function createDownloadMenu(files: readonly DownloadEntry[], act: (action
   function update(next: readonly DownloadEntry[]) {
     files = next;
     // Preserve the open submenu and keyboard focus during progress ticks.
-    const key = JSON.stringify(next.map(f => [f.id, f.name, f.status, f.resumable, f.path]));
+    const grouped = groupDownloads(next);
+    const key = JSON.stringify(grouped.map(g => [g.directory, g.files.map(f => [f.id, f.name, f.status, f.resumable, f.path])]));
     if (key === structure) {
-      const rows = panel.querySelectorAll<HTMLElement>('.transfer-row');
-      next.forEach((f, i) => {
-        const row = rows[i];
-        if (!row) return;
-        updateMetadata(row, f, Date.now());
+      const byId = new Map(next.map(f => [f.id, f]));
+      const now = Date.now();
+      panel.querySelectorAll<HTMLElement>('.transfer-row').forEach(row => {
+        const f = byId.get(row.dataset.id ?? '');
+        if (!f) return;
+        updateMetadata(row, f, now);
         if (f.thumbnail) showThumbnail(row.querySelector('.download-icon')!, f.thumbnail);
       });
       return;

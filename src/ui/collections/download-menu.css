@@ -97,6 +97,32 @@
   background: var(--derp-raised);
   color: var(--derp-text);
 }
+#downloads-popover .download-group + .download-group {
+  border-top: 1px solid var(--derp-line);
+  margin-top: 6px;
+  padding-top: 6px;
+}
+#downloads-popover .download-group-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--derp-muted);
+}
+#downloads-popover .download-group-header svg {
+  flex: 0 0 13px;
+  width: 13px;
+  height: 13px;
+}
+#downloads-popover .download-group-header span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 #downloads-popover .transfer-row {
   border-radius: var(--derp-radius-item);
   padding: 8px 8px 8px 10px;

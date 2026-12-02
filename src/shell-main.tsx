@@ -198,6 +198,7 @@ const onKey = (event: KeyboardEvent) => {
   if (key === 't') { event.preventDefault(); if (event.shiftKey) controller.send({ type: 'tab.reopen' }); else controller.newTab(); }
   if (key === 'w' && controller.state().browser.activeTabId) { event.preventDefault(); controller.send({ type: 'tab.close', tabId: controller.state().browser.activeTabId! }); }
   if (key === 'n') { event.preventDefault(); controller.send({ type: 'window.new', private: event.shiftKey }); }
+  if (key === 'q' && !event.shiftKey) { event.preventDefault(); controller.send({ type: 'app.quit' }); }
 };
 const stopShellDismissal = observeShellDismissal({ deactivate: () => controller.blurAddress() });
 const onNewTab = () => controller.newTab();

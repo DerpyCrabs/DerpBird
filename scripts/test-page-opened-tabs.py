@@ -238,7 +238,9 @@ def main():
         while not (downloads / 'clip.mp4').exists() and time.monotonic() < deadline:
             time.sleep(.05)
         assert (downloads / 'clip.mp4').read_bytes() == attachment
-        # Completion can show the downloads popover above the content.
+        # Downloads stay quiet instead of auto-opening the popover.
+        assert evaluate('document.querySelector("#downloads-popover").hidden') is True
+        evaluate('document.querySelector("#downloads-indicator").click();true')
         until('document.querySelector("#downloads-popover:not([hidden])") !== null')
         until('Array.from(document.querySelectorAll(".transfer-row")).some(row=>row.querySelector("b").textContent==="clip.mp4" && row.title.startsWith("Finished · ") && row.querySelector("small").textContent.endsWith(new Intl.RelativeTimeFormat(undefined,{numeric:"auto"}).format(0,"second")))')
         evaluate('document.querySelector("#downloads-indicator").click();true')
