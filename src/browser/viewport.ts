@@ -58,7 +58,7 @@ export function observeViewport(document: Document, send: (command: Command) => 
     const shellLayoutChanged = records.some(record => record.type === 'attributes' &&
       record.target === shell);
     const geometry = records.some(record => record.type === 'attributes' &&
-      (observed.has(record.target as Element) || (record.target as Element).matches(surfaceSelector)));
+      (observed.has(record.target as Element) || (record.attributeName !== 'style' && (record.target as Element).matches(surfaceSelector))));
     if (shellLayoutChanged || structural || geometry) { syncSurfaces(); schedule(); }
   });
   mutations.observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'open', 'hidden', 'data-internal-page'], childList: true, subtree: true });

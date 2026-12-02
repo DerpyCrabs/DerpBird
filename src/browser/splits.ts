@@ -31,12 +31,17 @@ export function tabUnits(browser: BrowserSnapshot): { id: string; tabs: readonly
 function tabLayout(browser: BrowserSnapshot) {
   const pinned = [], regular = [];
   const parents = new Set<string>();
-  for (const tab of browser.tabs) if (tab.parentId) parents.add(tab.parentId);
+  const groupEnd = new Set<string>();
+  for (const [index, tab] of browser.tabs.entries()) {
+    if (!tab.parentId) continue;
+    parents.add(tab.parentId);
+    if (browser.tabs[index + 1]?.parentId !== tab.parentId) groupEnd.add(tab.id);
+  }
   for (const unit of tabUnits(browser)) {
     if (unit.tabs[0]!.pinned) pinned.push(unit);
     else regular.push(unit);
   }
-  return { pinned, regular, parents };
+  return { pinned, regular, parents, groupEnd };
 }
 
 // Shell interactions republish the same immutable browser snapshot.

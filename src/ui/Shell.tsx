@@ -58,7 +58,7 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
     const contextPartnerId = contextSplit && contextTab ? (contextSplit.firstTabId === contextTab.id ? contextSplit.secondTabId : contextSplit.firstTabId) : undefined;
     const contextSiblings = contextTab ? model.browser.tabs.filter(tab => tab.parentId === contextTab.parentId && tab.pinned === contextTab.pinned && tab.id !== contextPartnerId) : [];
     const contextSiblingIndex = contextSiblings.findIndex(tab => tab.id === contextTab?.id);
-    const { pinned, regular, parents } = shellTabLayout(model.browser);
+    const { pinned, regular, parents, groupEnd } = shellTabLayout(model.browser);
     const activeSplit = splitFor(model.browser, active?.id);
     const openTabMenu = (tabId: string, x: number, y: number) => {
       controller.openTabMenu(tabId, Math.max(8, Math.min(x, window.innerWidth - 250)), Math.max(8, Math.min(y, window.innerHeight - 240)));
@@ -69,7 +69,7 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
     };
     const renderTabUnit = (unit: ReturnType<typeof tabUnits>[number]) => <div class={`tab-unit ${unit.tabs.every(tab => tab.pinned) ? 'pinned-tab-unit' : ''} ${unit.tabs.length === 2 ? 'split-tab' : ''}`}>{list(unit.tabs, tab => tab.id, tab => <div class={`tab ${unit.tabs.some(member => member.id === model.browser.activeTabId) ? 'active' : ''} ${tab.parentId ? 'tree-child' : ''} ${parents.has(tab.id) ? 'tree-root' : ''}`}
             data-group={tab.parentId ?? (parents.has(tab.id) ? tab.id : undefined)}
-            data-group-end={tab.parentId && model.browser.tabs[model.browser.tabs.indexOf(tab) + 1]?.parentId !== tab.parentId ? 'true' : undefined}
+            data-group-end={groupEnd.has(tab.id) ? 'true' : undefined}
             draggable={false} onAuxClick={event => { if (event.button === 1) { event.preventDefault(); controller.send({ type: 'tab.close', tabId: tab.id }); } }} onContextMenu={event => { event.preventDefault(); openTabMenu(tab.id, event.clientX, event.clientY); }}>
 
             <button type="button" role="tab" aria-label={tab.title || 'New tab'} aria-busy={tab.loading} data-tab-id={tab.id} onKeyDown={event => {

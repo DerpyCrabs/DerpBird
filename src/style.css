@@ -301,7 +301,7 @@ body.native-shell .shell #content-surface:not([data-new-tab]) {
   flex-shrink: 0;
 }
 .tab-placeholder { color: var(--derp-muted); }
-.tab-loading { color: var(--derp-accent); animation: tab-loading-spin 0.8s linear infinite; }
+.tab-loading { color: var(--derp-accent); animation: tab-loading-spin 0.8s steps(12) infinite; }
 @keyframes tab-loading-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .tab-loading { animation: none; } }
 
@@ -809,7 +809,8 @@ body.native-shell .shell.compact-chrome.tabs-right #content-surface {
 .horizontal .tab[data-drop=after] { box-shadow: 2px 0 var(--derp-accent); }
 
 .vertical .tabs { padding: 0; gap: 0; border-right: 0; }
-.vertical .tab-list { gap: 0; }
+.vertical .tab-list { gap: 0; flex: 1 1 auto; }
+.vertical .tab-list::after { content: ''; display: block; flex: 0 0 300px; pointer-events: none; }
 .vertical .tree-child > button:first-child { padding-left: 21px; }
 
 #sidebar-resize {

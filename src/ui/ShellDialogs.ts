@@ -44,12 +44,20 @@ export function mountShellDialogs(controller: ShellController) {
   cancel.onclick = () => answer(false);
   dialog.oncancel = event => { event.preventDefault(); answer(false); };
   dialog.querySelector('form')!.onsubmit = event => { event.preventDefault(); answer(true); };
+  let previousDialog: ReturnType<typeof controller.state>['browser']['dialog'];
+  let previousError: string | null | undefined;
   function update() {
     const { browser, error: reason } = controller.state();
-    error.hidden = !reason;
-    error.textContent = reason ?? '';
-    dialog.dataset.theme = browser.preferences.theme ?? 'dark';
+    if (previousError !== reason) {
+      previousError = reason;
+      error.hidden = !reason;
+      error.textContent = reason ?? '';
+    }
+    const theme = browser.preferences.theme ?? 'dark';
+    if (dialog.dataset.theme !== theme) dialog.dataset.theme = theme;
     const d = browser.dialog;
+    if (d === previousDialog) return;
+    previousDialog = d;
     updateProcesses(d);
     if (!d) {
       id = '';

@@ -175,8 +175,12 @@ const stopSidebarResize = observeSidebarResize(document, controller.previewSideb
 document.body.classList.add('native-shell');
 const stopChrome=mountBrowserChrome(controller);
 const downloads = createDownloadMenu([], (action, id) => controller.send({type:'download.action', action, id}));
+let previousDownloads: ReturnType<typeof controller.state>['browser']['downloads'];
 function updateDownloads() {
-  downloads.update((controller.state().browser.downloads ?? []).map(downloadEntry));
+  const files = controller.state().browser.downloads;
+  if (files === previousDownloads) return;
+  previousDownloads = files;
+  downloads.update((files ?? []).map(downloadEntry));
 }
 updateDownloads();
 const stopMenuWatch = controller.source.subscribe(state => { if (state.panel === 'menu') pageSourcePopup?.close(); });

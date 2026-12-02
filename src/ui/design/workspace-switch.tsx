@@ -20,7 +20,11 @@ export function mountWorkspaceSwitch(controller: ShellController) {
     owner.patch({open: false});
     controller.openWorkspaceEditor(id);
   };
-  const stop = controller.source.subscribe(state => owner.patch(props(state)));
+  const stop = controller.source.subscribe(state => {
+    const current = owner.read();
+    if (current.spaces !== state.browser.workspaces || current.layout !== state.layout)
+      owner.patch(props(state));
+  });
   const ui = mount(host, view<ReturnType<typeof owner.read>>(model => {
     const spaces = model.spaces;
     const active = spaces?.items.find(space => space.id === spaces?.active);

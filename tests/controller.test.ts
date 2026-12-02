@@ -198,3 +198,23 @@ test('local suggestions start immediately and coalesce queued edits independentl
     expect(f.commands.filter(command => command.type === 'browser.suggest').map(command => command.input)).toEqual(['e', 'example']);
   } finally { release(); await c.close(); }
 });
+
+test('key-only snapshots preserve validated images and unchanged download rows', async () => {
+  const f = fixture();
+  const controller = createController(f.port);
+  const png = 'data:image/png;base64,AAAA';
+  const base = snapshot();
+  const tab = {...base.tabs[0], faviconKey: 'icon'};
+  const file = {id: '1', name: 'image.png', path: '/image.png', received: 10, resumable: false, status: 'Finished', thumbnailKey: 'preview'};
+  try {
+    f.emit({...base, tabs: [{...tab, favicon: png}], downloads: [{...file, thumbnail: png}]});
+    const previous = controller.state().browser;
+    f.emit({...base, revision: 2, tabs: [tab], downloads: [file]});
+    expect(controller.state().browser.tabs[0]?.favicon).toBe(png);
+    expect(controller.state().browser.tabs[0]).toBe(previous.tabs[0]);
+    expect(controller.state().browser.downloads?.[0]?.thumbnail).toBe(png);
+    expect(controller.state().browser.downloads).toBe(previous.downloads);
+    f.emit({...base, revision: 3, tabs: [tab], downloads: [{...file, thumbnail: 'javascript:alert(1)'}]});
+    expect(controller.state().browser.revision).toBe(2);
+  } finally { await controller.close(); }
+});

@@ -47,6 +47,8 @@ export function createController(port?: NativePort) {
     owner.patch(value);
   };
   const report = (error: unknown) => { patch({ error: error instanceof Error ? error.message : String(error) }); resolveReady(); };
+  const favicons = new Map<string, string>();
+  const thumbnails = new Map<string, string>();
   const accept = (raw: unknown) => {
     if (disposed) return;
     try {
@@ -55,7 +57,23 @@ export function createController(port?: NativePort) {
       resolveReady();
       // Keep untouched tab objects stable across native snapshots to skip row rendering.
       const previous = new Map(state.browser.tabs.map(tab => [tab.id, tab]));
+      const files = next.downloads?.map(file => {
+        if (!file.thumbnailKey) return file;
+        if (file.thumbnail) thumbnails.set(file.thumbnailKey, file.thumbnail);
+        return {...file, thumbnail: thumbnails.get(file.thumbnailKey)};
+      });
+      const oldFiles = state.browser.downloads;
+      const downloads = files && oldFiles && files.length === oldFiles.length && files.every((file, i) => {
+        const old = oldFiles[i]!;
+        return Object.keys(old).length === Object.keys(file).length && (Object.keys(file) as (keyof typeof file)[]).every(key => file[key] === old[key]);
+      }) ? oldFiles : files;
+      const workspaces = JSON.stringify(next.workspaces) === JSON.stringify(state.browser.workspaces) ? state.browser.workspaces : next.workspaces;
+      const dialog = JSON.stringify(next.dialog) === JSON.stringify(state.browser.dialog) ? state.browser.dialog : next.dialog;
       const tabs = next.tabs.map(tab => {
+        if (tab.faviconKey) {
+          if (tab.favicon) favicons.set(tab.faviconKey, tab.favicon);
+          else tab = {...tab, favicon: favicons.get(tab.faviconKey) ?? ''};
+        }
         const old = previous.get(tab.id);
         return old && Object.keys(old).length === Object.keys(tab).length && (Object.keys(tab) as (keyof typeof tab)[]).every(key => old[key] === tab[key]) ? old : tab;
       });
@@ -66,7 +84,7 @@ export function createController(port?: NativePort) {
       if (activeChanged || navigationArrived) {
         pendingNavigation = null;
       }
-      patch({ ...(state.addressPaletteOpen && next.addressSuggestions?.query === state.addressQuery ? {paletteFilter: state.addressInput ?? ''} : {}), ...(activeChanged || navigationArrived || layoutChanged ? { addressPaletteOpen: false, addressInput: null, addressSuggestionsOpen: false, addressSelection: -1, addressQuery: state.addressQuery + 1 } : {}), ...next.preferences, chromeLayout: nextLayout, ...(state.sidebarResizeWidth === next.preferences.sidebarWidth ? { sidebarResizeWidth: null } : {}), browser: { ...next, tabs, addressSuggestions: next.addressSuggestions?.query === state.addressQuery ? next.addressSuggestions : state.browser.addressSuggestions }, connected: true, error: null, tabMenu: state.tabMenu && tabs.some(tab => tab.id === state.tabMenu!.tabId) ? state.tabMenu : null });
+      patch({ ...(state.addressPaletteOpen && next.addressSuggestions?.query === state.addressQuery ? {paletteFilter: state.addressInput ?? ''} : {}), ...(activeChanged || navigationArrived || layoutChanged ? { addressPaletteOpen: false, addressInput: null, addressSuggestionsOpen: false, addressSelection: -1, addressQuery: state.addressQuery + 1 } : {}), ...next.preferences, chromeLayout: nextLayout, ...(state.sidebarResizeWidth === next.preferences.sidebarWidth ? { sidebarResizeWidth: null } : {}), browser: { ...next, tabs, downloads, workspaces, dialog, addressSuggestions: next.addressSuggestions?.query === state.addressQuery ? next.addressSuggestions : state.browser.addressSuggestions }, connected: true, error: null, tabMenu: state.tabMenu && tabs.some(tab => tab.id === state.tabMenu!.tabId) ? state.tabMenu : null });
     } catch (error) { report(error); }
   };
   const send = (command: Command) => {
@@ -75,7 +93,7 @@ export function createController(port?: NativePort) {
     const replacePending = command.type === 'shell.viewport' || command.type === 'browser.suggest' || command.type === 'split.resize';
     const lane = command.type === 'split.resize' ? 'split-resize' : command.type === 'shell.viewport' ? 'viewport' : command.type === 'browser.suggest' ? 'autocomplete' : 'command';
     owner.run([lane],
-      Effect.tryPromise({ try: () => port.request(command), catch: error => error }).pipe(Effect.catch(error => Effect.sync(() => report(error)))), replacePending ? 'latest-queued' : 'queue');
+      Effect.tryPromise({ try: () => port.request(command.type === 'shell.viewport' ? {...command, imageDeltas: true} : command), catch: error => error }).pipe(Effect.catch(error => Effect.sync(() => report(error)))), replacePending ? 'latest-queued' : 'queue');
   };
   if (port) {
     if (port.version !== 1) report(new Error('Incompatible browser version'));

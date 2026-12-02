@@ -16,6 +16,7 @@ export interface Tab {
   readonly muted: boolean;
   readonly attention?: boolean;
   readonly zoom?: number;
+  readonly faviconKey?: string;
   readonly favicon?: string;
   readonly private: boolean;
 }
@@ -30,6 +31,7 @@ export interface BlockingLog { readonly tabId: string; readonly entries: readonl
 export interface CredentialAutofill { readonly token: string; readonly origin: string; readonly x: number; readonly y: number; readonly items: readonly Credential[] }
 export interface SplitView { readonly id: string; readonly firstTabId: string; readonly secondTabId: string; readonly axis: 'horizontal' | 'vertical'; readonly ratio: number }
 export interface BrowserDownload {
+  thumbnailKey?: string;
   thumbnail?: string;
   id: string; name: string; path: string; received: number; total?: number; startedAt?: number; finishedAt?: number; resumable: boolean;
   status: 'Downloading' | 'Paused' | 'Finished' | 'Canceled' | 'Failed';
@@ -84,7 +86,7 @@ export type Command =
   | { readonly type: 'shell.set-sidebar-width'; readonly width: number }
   | { readonly type: 'shell.set-wrap-tabs'; readonly value: boolean }
   | { readonly type: 'browser.open-page'; readonly page: BrowserPage }
-  | { readonly type: 'shell.viewport'; readonly captureInput?: boolean; readonly rect: SurfaceRect; readonly overlays: readonly SurfaceRect[] }
+  | { readonly type: 'shell.viewport'; readonly imageDeltas?: boolean; readonly captureInput?: boolean; readonly rect: SurfaceRect; readonly overlays: readonly SurfaceRect[] }
   | { readonly type: 'tab.create-input'; readonly url: string; readonly private: boolean }
   | { readonly type: 'tab.create' | 'window.new'; readonly url?: string; readonly private: boolean }
   | { readonly type: 'tab.activate'; readonly tabId: string; readonly focus?: 'tab' }
@@ -105,6 +107,20 @@ export interface NativePort {
   request(command: Command): Promise<void>;
   snapshot(): Promise<unknown>;
   subscribe(listener: (snapshot: unknown) => void): () => void;
+}
+
+const pngData = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
+const validatedFavicons = new Set<string>();
+function validFavicon(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 16384) return false;
+  if (validatedFavicons.has(value)) return true;
+  if (!pngData.test(value)) return false;
+  if (validatedFavicons.size >= 512) validatedFavicons.clear();
+  validatedFavicons.add(value);
+  return true;
+}
+function validKey(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 128;
 }
 
 export function decodeSnapshot(value: unknown): BrowserSnapshot {
@@ -129,10 +145,11 @@ export function decodeSnapshot(value: unknown): BrowserSnapshot {
     ids.add(t.id);
     for (const key of ['loading', 'canGoBack', 'canGoForward', 'pinned', 'audible', 'muted', 'private'])
       if (typeof t[key] !== 'boolean') throw new Error(`Invalid tab ${key}`);
-    if (t.favicon !== undefined && (typeof t.favicon !== 'string' || t.favicon.length > 16384 || (t.favicon !== '' && !/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(t.favicon)))) throw new Error('Invalid favicon');
+    if (t.faviconKey !== undefined && !validKey(t.faviconKey)) throw new Error('Invalid favicon key');
+    if (t.favicon !== undefined && t.favicon !== '' && !validFavicon(t.favicon)) throw new Error('Invalid favicon');
     if (t.zoom !== undefined && (typeof t.zoom !== 'number' || !Number.isFinite(t.zoom) || t.zoom <= 0 || t.zoom > 10)) throw new Error('Invalid tab zoom');
     if (t.parentId !== undefined && (typeof t.parentId !== 'string' || !t.parentId)) throw new Error('Invalid tab parent');
-    return Object.freeze({ ...(t.blankNewTab === true ? {blankNewTab:true} : {}), ...(t.parentId === undefined ? {} : { parentId: t.parentId }), favicon: t.favicon ?? '', zoom: t.zoom ?? 1, id: t.id, url: t.url, title: t.title, loading: t.loading, canGoBack: t.canGoBack,
+    return Object.freeze({ ...(t.blankNewTab === true ? {blankNewTab:true} : {}), ...(t.parentId === undefined ? {} : { parentId: t.parentId }), ...(t.faviconKey === undefined ? {} : {faviconKey: t.faviconKey}), favicon: t.favicon ?? '', zoom: t.zoom ?? 1, id: t.id, url: t.url, title: t.title, loading: t.loading, canGoBack: t.canGoBack,
       canGoForward: t.canGoForward, pinned: t.pinned, audible: t.audible, muted: t.muted, attention: t.attention === true, private: t.private }) as Tab;
   });
   const byId = new Map(tabs.map(tab => [tab.id, tab]));
@@ -199,7 +216,7 @@ export function decodeSnapshot(value: unknown): BrowserSnapshot {
   let addressSuggestions: BrowserSnapshot['addressSuggestions'];
   if (s.addressSuggestions != null) {
     const suggestions = s.addressSuggestions as NonNullable<BrowserSnapshot['addressSuggestions']>;
-    if (!Number.isSafeInteger(suggestions.query) || !Array.isArray(suggestions.items) || suggestions.items.length > 8 || suggestions.items.some(item => !item || typeof item.text !== 'string' || typeof item.title !== 'string' || item.text.length > 8192 || item.title.length > 8192 || (item.source !== undefined && !['search', 'history', 'bookmark', 'page', 'settings'].includes(item.source)) || (item.subtitle !== undefined && (typeof item.subtitle !== 'string' || item.subtitle.length > 8192)) || (item.favicon !== undefined && (typeof item.favicon !== 'string' || item.favicon.length > 16384 || !/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(item.favicon))))) throw new Error('Invalid address suggestions');
+    if (!Number.isSafeInteger(suggestions.query) || !Array.isArray(suggestions.items) || suggestions.items.length > 8 || suggestions.items.some(item => !item || typeof item.text !== 'string' || typeof item.title !== 'string' || item.text.length > 8192 || item.title.length > 8192 || (item.source !== undefined && !['search', 'history', 'bookmark', 'page', 'settings'].includes(item.source)) || (item.subtitle !== undefined && (typeof item.subtitle !== 'string' || item.subtitle.length > 8192)) || (item.favicon !== undefined && !validFavicon(item.favicon)))) throw new Error('Invalid address suggestions');
     addressSuggestions = suggestions;
   }
   let dialog: ShellDialog | undefined;
@@ -239,6 +256,8 @@ export function decodeSnapshot(value: unknown): BrowserSnapshot {
   }
   const downloads = s.downloads ?? [];
   if (!Array.isArray(downloads) || downloads.some(file => !file || typeof file.id !== 'string' || typeof file.name !== 'string'
+    || (file.thumbnailKey !== undefined && !validKey(file.thumbnailKey))
+    || (file.thumbnail !== undefined && (typeof file.thumbnail !== 'string' || !pngData.test(file.thumbnail)))
     || typeof file.path !== 'string' || !Number.isFinite(file.received) || (file.total !== undefined && !Number.isFinite(file.total))
     || [file.startedAt, file.finishedAt].some(time => time !== undefined && (!Number.isSafeInteger(time) || time <= 0 || time > 8.64e15))
     || typeof file.resumable !== 'boolean' || !['Downloading','Paused','Finished','Canceled','Failed'].includes(file.status)))
