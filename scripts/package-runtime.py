@@ -10,7 +10,7 @@ build = engine_build()
 stage = Path(sys.argv[1]) / 'usr/lib/derpbird'
 for directory in ('bin', 'lib', 'libexec'):
     (stage / directory).mkdir(parents=True, exist_ok=True)
-shutil.copy2(build / 'bin/Ladybird', stage / 'bin/Ladybird')
+shutil.copy2(build / 'bin/ladybird', stage / 'bin/ladybird')
 shutil.copy2(ROOT / 'artifacts/package/derpbird-mcp', stage / 'bin/derpbird-mcp')
 shutil.copy2(ROOT / 'artifacts/package/style-compiler.worker.js', stage / 'bin/style-compiler.worker.js')
 # An incremental build can retain services that upstream has removed.

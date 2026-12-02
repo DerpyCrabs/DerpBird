@@ -53,7 +53,7 @@ browser=None
 log=(output/'browser.log').open('w')
 def start():
     global browser
-    browser=subprocess.Popen([str(engine_build()/'bin/Ladybird'),'--profile-path',str(profile.resolve()),f'--devtools={devtools}','about:blank'],env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+    browser=subprocess.Popen([str(engine_build()/'bin/ladybird'),'--profile-path',str(profile.resolve()),f'--devtools={devtools}','about:blank'],env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
 def stop():
     if browser and browser.poll() is None:
         os.killpg(browser.pid,signal.SIGTERM)

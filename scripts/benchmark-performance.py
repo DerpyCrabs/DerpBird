@@ -107,7 +107,7 @@ def main():
                 if build.returncode:raise RuntimeError('Build failed; inspect build.log')
                 subprocess.run(['cmake','--build',str(native_build(True)),'--parallel',str(build_jobs()),'--target','benchmark-user-styles','benchmark-script-values'],stdout=log,stderr=subprocess.STDOUT,check=True,timeout=600)
         report['binaryHashes']={}
-        for binary in (suites_build()/'TestDerpBirdPerformance',engine_build()/'bin/Ladybird',engine_build()/'lib/liblagom-web.so'):
+        for binary in (suites_build()/'TestDerpBirdPerformance',engine_build()/'bin/ladybird',engine_build()/'lib/liblagom-web.so'):
             with binary.open('rb') as stream:report['binaryHashes'][str(binary)]=hashlib.file_digest(stream,'sha256').hexdigest()
         with FixtureServer() as server:
             for index,scenario in enumerate(selected):

@@ -44,7 +44,7 @@ def main():
         settings=out/'settings.json';settings.write_text(json.dumps({'firstRunComplete':True,'searchEngine':{'suggestions':False},'contentBlockers':{'enabled':False},'backgroundNetworking':{'enabled':False}}))
         with socket.socket() as probe:probe.bind(('127.0.0.1',0));port=probe.getsockname()[1]
         with FixtureServer() as fixture:
-            subprocess.run([sys.executable,str(ROOT/'scripts/benchmark-urlbar.py'),'--browser',str(engine_build()/'bin/Ladybird'),
+            subprocess.run([sys.executable,str(ROOT/'scripts/benchmark-urlbar.py'),'--browser',str(engine_build()/'bin/ladybird'),
                             '--environment',str(environment),'--settings',str(settings),'--output',str(out/'urlbar'),'--profile',str(Path(short.name)/'p'),
                             '--samples',str(args.samples),'--warmups',str(args.warmups),'--port',str(port),'--wayland-output','HEADLESS-1','--url',fixture.endpoint+'/page?count=200'],cwd=ROOT,check=True,timeout=180)
     finally:

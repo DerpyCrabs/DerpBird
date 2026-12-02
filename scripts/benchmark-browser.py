@@ -383,7 +383,7 @@ def check_sample(scenario, metrics):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=ROOT/'artifacts'/('browser-perf-'+time.strftime('%Y%m%d-%H%M%S')))
-    parser.add_argument('--browser', type=Path, default=engine_build()/'bin/Ladybird')
+    parser.add_argument('--browser', type=Path, default=engine_build()/'bin/ladybird')
     parser.add_argument('--scenario', action='append', choices=SCENARIOS)
     parser.add_argument('--list', action='store_true', help='List full-browser scenarios without launching a browser')
     parser.add_argument('--compare', type=Path, help='Successful report from the same fixture/machine/configuration')

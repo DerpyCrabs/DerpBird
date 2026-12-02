@@ -29,7 +29,7 @@ def check_page(hub, profile, url, size, expected, screenshot):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--hub", type=Path, default=engine_build() / "libexec/Hub")
+    parser.add_argument("--hub", type=Path, default=engine_build() / "libexec/ladybird-hub")
     args = parser.parse_args()
     gray = (48, 49, 52)
     # A blank iframe must still show its parent's background. A regular white

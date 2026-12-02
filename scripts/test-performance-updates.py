@@ -11,7 +11,7 @@ bench=importlib.util.module_from_spec(spec);spec.loader.exec_module(bench)
 
 def main():
     out=ROOT/'artifacts'/('performance-updates-'+time.strftime('%Y%m%d-%H%M%S'));out.mkdir()
-    with bench.Fixtures(out) as fixture, Desktop(out/'desktop',engine_build()/'bin/Ladybird',fixture.url) as desktop:
+    with bench.Fixtures(out) as fixture, Desktop(out/'desktop',engine_build()/'bin/ladybird',fixture.url) as desktop:
         window=desktop.windows()[0]['windowId']
         def rpc(payload):return desktop.connection.request('derpbird.request',windowId=window,payload=payload)
         def log():return rpc({'type':'snapshot'}).get('blockingLog',{}).get('entries',[])

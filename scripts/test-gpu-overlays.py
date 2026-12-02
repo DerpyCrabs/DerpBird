@@ -30,7 +30,7 @@ class GPUDesktop(Desktop):
 def main():
     out = ROOT/'artifacts'/('gpu-overlay-'+time.strftime('%Y%m%d-%H%M%S'))
     out.mkdir()
-    binary = engine_build()/'bin/Ladybird'
+    binary = engine_build()/'bin/ladybird'
     group = 'derpbird_overlay_'+str(os.getpid())
     symbols = {
         'readback': (engine_build()/'lib/liblagom-gfx.so', '_ZN3Gfx29read_linux_dmabuf_into_bitmapERKNS_13VulkanContextERKNS_17LinuxDmaBufHandleE'),

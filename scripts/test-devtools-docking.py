@@ -48,7 +48,7 @@ try:
  profile=out/'profile';(profile/'config').mkdir(parents=True);(profile/'data').mkdir();(profile/'data/ImportWelcomeSeen').write_text('1')
  (profile/'config/Settings.json').write_text(json.dumps({'firstRunComplete':True,'restorePreviousSession':False,'backgroundNetworking':{'enabled':False}}))
  with socket.socket() as s:s.bind(('127.0.0.1',0));port=s.getsockname()[1]
- browser=subprocess.Popen([str(engine_build()/'bin/Ladybird'),'--profile-path',str(profile),f'--devtools={port}',f'http://127.0.0.1:{server.server_port}/'],env=env,stdout=(out/'browser.log').open('w'),stderr=subprocess.STDOUT,start_new_session=True)
+ browser=subprocess.Popen([str(engine_build()/'bin/ladybird'),'--profile-path',str(profile),f'--devtools={port}',f'http://127.0.0.1:{server.server_port}/'],env=env,stdout=(out/'browser.log').open('w'),stderr=subprocess.STDOUT,start_new_session=True)
  class HandshakeClosed(Exception):pass
  def evaluate(code,role='tools'):
   deadline=time.monotonic()+3
@@ -220,7 +220,7 @@ try:
  rpc({'type':'command','command':{'type':'tab.inspect','tabId':tab}},'shell');until('!!document.querySelector(".dt")')
  rpc({'type':'devtools.dock','position':'left'});click_selector('[aria-label="Close developer tools"]');time.sleep(.3)
  os.killpg(browser.pid,signal.SIGTERM);browser.wait(timeout=5)
- browser=subprocess.Popen([str(engine_build()/'bin/Ladybird'),'--profile-path',str(profile),f'--devtools={port}',f'http://127.0.0.1:{server.server_port}/'],env=env,stdout=(out/'browser-restarted.log').open('w'),stderr=subprocess.STDOUT,start_new_session=True)
+ browser=subprocess.Popen([str(engine_build()/'bin/ladybird'),'--profile-path',str(profile),f'--devtools={port}',f'http://127.0.0.1:{server.server_port}/'],env=env,stdout=(out/'browser-restarted.log').open('w'),stderr=subprocess.STDOUT,start_new_session=True)
  until('!!document.querySelector(".tab.active")','shell');snapshot=rpc({'type':'snapshot'},'shell');tab=snapshot['activeTabId']
  rpc({'type':'command','command':{'type':'tab.inspect','tabId':tab}},'shell');until('!!document.querySelector(".dt")')
  assert rpc({'type':'devtools.bootstrap'})['dock']=='left','Restart lost position'

@@ -20,7 +20,7 @@ if args.uninstall:
         path.unlink(missing_ok=True)
     print('Removed DerpBird launcher; profiles and source files retained.')
     raise SystemExit
-if not (engine_build() / 'bin/Ladybird').is_file():
+if not (engine_build() / 'bin/ladybird').is_file():
     raise SystemExit('Build the engine first: bun run build:engine')
 for path in (launcher, desktop, icon):
     path.parent.mkdir(parents=True, exist_ok=True)

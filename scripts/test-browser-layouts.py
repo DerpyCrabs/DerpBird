@@ -30,7 +30,7 @@ try:
     mode = [flag for flag in modes if flag in sys.argv]
     if not mode and '--splits' not in sys.argv:
         mode = ['--layouts']
-    subprocess.run(['python3',str(root/'scripts/test-split-view.py'),'--environment',str(env_file),'--output',str(out/'checks'),*mode,'--browser',str(engine_build()/'bin/Ladybird')],cwd=root,check=True,timeout=240)
+    subprocess.run(['python3',str(root/'scripts/test-split-view.py'),'--environment',str(env_file),'--output',str(out/'checks'),*mode,'--browser',str(engine_build()/'bin/ladybird')],cwd=root,check=True,timeout=240)
 finally:
     if keyboard is not None:
         keyboard.terminate();keyboard.wait(timeout=5)

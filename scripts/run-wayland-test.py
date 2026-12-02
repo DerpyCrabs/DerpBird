@@ -36,7 +36,7 @@ print(f'Wayland socket accepts connections: {endpoint}', flush=True)
 if args.check_environment:
     raise SystemExit(0)
 
-binary = engine_build() / 'bin/Ladybird'
+binary = engine_build() / 'bin/ladybird'
 if not binary.is_file():
     raise SystemExit('Build Ladybird before running the Wayland test.')
 verify_built_ui(root)

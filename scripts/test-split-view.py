@@ -19,7 +19,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--environment', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--browser', type=Path, default=Path('vendor/ladybird/Build/release/bin/Ladybird'))
+    parser.add_argument('--browser', type=Path, default=Path('vendor/ladybird/Build/release/bin/ladybird'))
     parser.add_argument('--download-files', action='store_true')
     parser.add_argument('--close-only', action='store_true')
     parser.add_argument('--layouts', action='store_true')

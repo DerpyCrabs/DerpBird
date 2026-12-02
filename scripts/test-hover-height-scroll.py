@@ -86,7 +86,7 @@ def run(binary, instant, seconds):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--browser', type=Path, default=engine_build() / 'bin/Ladybird')
+    parser.add_argument('--browser', type=Path, default=engine_build() / 'bin/ladybird')
     parser.add_argument('--seconds', type=float, default=5)
     args = parser.parse_args()
     for instant in (True, False):
