@@ -1,4 +1,13 @@
 import { list } from 'effectweb';
+import {
+  CommandPaletteFooter,
+  CommandPaletteHeader,
+  CommandPaletteHint,
+  CommandPaletteList,
+  CommandPaletteOption,
+  cx,
+  Input,
+} from '@derpycrabs/ui';
 import { ShellDialog } from './Overlay';
 import { Button } from './button';
 import X from '@effectweb/lucide/icons/x';
@@ -32,11 +41,19 @@ export function AddressPalette({ model, controller }: Props) {
   const items = paletteItems(model);
   const isPrivate = !!model.browser.tabs.find(tab => tab.id === model.browser.activeTabId)?.private;
   const choose = (index: number) => controller.choosePaletteItem(index);
-  return <ShellDialog restoreFocus={false} class={items.length ? 'address-palette' : 'address-palette palette-empty'} aria-label="Search or enter address" trigger={() => document.getElementById('compact-location')} initialFocus={() => document.getElementById('palette-location')} onDismiss={() => controller.dismissAddress()}>
-    <form onSubmit={event => { event.preventDefault(); choose(model.addressSelection); }}>
-      <Search size={20}/><input id="palette-location" aria-label="Search or enter address" placeholder="Search or enter address" value={input} aria-activedescendant={model.addressSelection >= 0 ? `palette-option-${model.addressSelection}` : undefined} role="combobox" aria-expanded={items.length > 0} aria-controls="palette-results" autocomplete="off" spellcheck={false} onFocus={event => event.currentTarget.select()} onInput={event => { event.currentTarget.removeAttribute('aria-activedescendant'); controller.editAddress(event.currentTarget.value); }} onKeyDown={event => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); controller.selectPaletteItem(event.key === 'ArrowDown' ? 1 : -1); } }}/><Button type="button" variant="ghost" size="icon" aria-label="Close address palette" onClick={() => controller.dismissAddress()}><X size={16}/></Button>
-    </form>
-    <div id="palette-results" style={{height: `${8 + items.length * 46}px`}} role="listbox" aria-label="Suggestions">{list(items, item => item.key, (item, index) => { const favicon = paletteFavicon(item, isPrivate); return <button type="button" role="option" data-current-query={item.key === 'current-query'} id={`palette-option-${index}`} data-index={index} aria-selected={model.addressSelection === index} onClick={() => choose(index)}><span class="suggestion-icon" aria-hidden="true">{favicon ? <img class="suggestion-favicon" src={favicon} alt="" referrerpolicy="no-referrer" onLoad={e => e.currentTarget.dataset.loaded = 'true'} onError={e => delete e.currentTarget.dataset.loaded}/> : null}{item.source === 'history' ? <History size={17}/> : item.source === 'bookmark' ? <Bookmark size={17}/> : item.source === 'search' ? <Search size={17}/> : <Globe size={17}/>}</span><span class="suggestion-copy"><strong>{item.title}</strong><small>{item.detail}</small></span><span class="palette-action">{item.source === 'tab' ? 'Switch to tab' : 'Open'} ↵</span></button>; })}</div>
-    <footer><span><kbd>↑ ↓</kbd><span>Navigate</span></span><span><kbd>Enter</kbd><span>Open</span></span><span><kbd>Esc</kbd><span>Close</span></span></footer>
+  return <ShellDialog restoreFocus={false} class={cx('derp-palette address-palette', !items.length && 'palette-empty')} aria-label="Search or enter address" trigger={() => document.getElementById('compact-location')} initialFocus={() => document.getElementById('palette-location')} onDismiss={() => controller.dismissAddress()}>
+    <CommandPaletteHeader
+      icon={<Search size={20}/>}
+      onSubmit={event => { event.preventDefault(); choose(model.addressSelection); }}
+      trailing={<Button type="button" variant="ghost" size="icon" aria-label="Close address palette" onClick={() => controller.dismissAddress()}><X size={16}/></Button>}
+    >
+      <Input bare id="palette-location" aria-label="Search or enter address" placeholder="Search or enter address" value={input} aria-activedescendant={model.addressSelection >= 0 ? `palette-option-${model.addressSelection}` : undefined} role="combobox" aria-expanded={items.length > 0} aria-controls="palette-results" autocomplete="off" spellcheck={false} onFocus={event => event.currentTarget.select()} onInput={event => { event.currentTarget.removeAttribute('aria-activedescendant'); controller.editAddress(event.currentTarget.value); }} onKeyDown={event => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); controller.selectPaletteItem(event.key === 'ArrowDown' ? 1 : -1); } }}/>
+    </CommandPaletteHeader>
+    <CommandPaletteList id="palette-results" style={{height: `${8 + items.length * 46}px`}} role="listbox" aria-label="Suggestions">{list(items, item => item.key, (item, index) => { const favicon = paletteFavicon(item, isPrivate); return <CommandPaletteOption role="option" data-current-query={item.key === 'current-query'} id={`palette-option-${index}`} data-index={index} selected={model.addressSelection === index} onClick={() => choose(index)}><span class="suggestion-icon" aria-hidden="true">{favicon ? <img class="suggestion-favicon" src={favicon} alt="" referrerpolicy="no-referrer" onLoad={e => { e.currentTarget.dataset.loaded = 'true'; }} onError={e => { delete e.currentTarget.dataset.loaded; }}/> : null}{item.source === 'history' ? <History size={17}/> : item.source === 'bookmark' ? <Bookmark size={17}/> : item.source === 'search' ? <Search size={17}/> : <Globe size={17}/>}</span><span class="suggestion-copy"><strong>{item.title}</strong><small>{item.detail}</small></span><span class="palette-action">{item.source === 'tab' ? 'Switch to tab' : 'Open'} ↵</span></CommandPaletteOption>; })}</CommandPaletteList>
+    <CommandPaletteFooter>
+      <CommandPaletteHint keys="↑ ↓" label="Navigate"/>
+      <CommandPaletteHint keys="Enter" label="Open"/>
+      <CommandPaletteHint keys="Esc" label="Close"/>
+    </CommandPaletteFooter>
   </ShellDialog>;
 }

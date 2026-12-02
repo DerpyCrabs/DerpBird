@@ -23,9 +23,18 @@ export function projectTabMove(tabs: readonly Tab[], splits: readonly SplitView[
  const parentId=placement==='inside'?(targetPair?.firstTabId??target.parentId??targetId):target.parentId;
  const anchor=placement==='inside'?parentId!:targetId;
  let index=remaining.findIndex(tab=>tab.id===anchor);
- if(placement!=='before'){
+ if(placement==='before'){
+  if(targetPair && targetPair.secondTabId===targetId){
+   const firstIndex=remaining.findIndex(tab=>tab.id===targetPair.firstTabId);
+   if(firstIndex>=0)index=firstIndex;
+  }
+ }else{
   index++;
-  while(remaining[index]?.parentId===anchor)index++;
+  const groupRoot=placement==='inside'?anchor:(targetPair?.firstTabId??anchor);
+  if(placement==='inside' || !parentId){
+   if(targetPair && remaining[index]?.id===targetPair.secondTabId)index++;
+   while(remaining[index]?.parentId===groupRoot)index++;
+  }
  }
  remaining.splice(index,0,{...source,parentId},...tabs.filter(tab=>tab.parentId===id));
  return {tabs:remaining,splits:nextSplits};

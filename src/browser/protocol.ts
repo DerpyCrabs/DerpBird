@@ -135,18 +135,12 @@ export function decodeSnapshot(value: unknown): BrowserSnapshot {
       canGoForward: t.canGoForward, pinned: t.pinned, audible: t.audible, muted: t.muted, attention: t.attention === true, private: t.private }) as Tab;
   });
   const byId = new Map(tabs.map(tab => [tab.id, tab]));
-  let currentRoot: string | undefined;
-  for (const tab of tabs) {
-    if (!tab.parentId) { currentRoot = tab.id; continue; }
-    const parent = byId.get(tab.parentId);
-    if (!parent || parent.id === tab.id || parent.parentId || parent.pinned || tab.pinned || parent.private !== tab.private || currentRoot !== parent.id)
-      throw new Error('Invalid tab tree');
-  }
   if (!(s.activeTabId === null && tabs.length === 0) && !(typeof s.activeTabId === 'string' && ids.has(s.activeTabId)))
     throw new Error('Invalid active tab');
   const rawSplits = s.splits ?? [];
   if (!Array.isArray(rawSplits)) throw new Error('Invalid split views');
   const splitTabs = new Set<string>(), splitIds = new Set<string>();
+  const splitFirstBySecond = new Map<string, string>();
   const splits: SplitView[] = rawSplits.map((value: unknown) => {
     const split = value as SplitView;
     if (!split || typeof split.id !== 'string' || !split.id || splitIds.has(split.id)
@@ -157,8 +151,20 @@ export function decodeSnapshot(value: unknown): BrowserSnapshot {
     const first = byId.get(split.firstTabId)!, second = byId.get(split.secondTabId)!;
     if (first.private !== second.private || first.pinned || second.pinned) throw new Error('Invalid split members');
     splitIds.add(split.id); splitTabs.add(first.id); splitTabs.add(second.id);
+    splitFirstBySecond.set(second.id, first.id);
     return Object.freeze({id:split.id,firstTabId:first.id,secondTabId:second.id,axis:split.axis,ratio:split.ratio});
   });
+  let currentRoot: string | undefined;
+  for (const tab of tabs) {
+    if (!tab.parentId) {
+      const splitFirst = splitFirstBySecond.get(tab.id);
+      currentRoot = splitFirst && currentRoot === splitFirst ? splitFirst : tab.id;
+      continue;
+    }
+    const parent = byId.get(tab.parentId);
+    if (!parent || parent.id === tab.id || parent.parentId || parent.pinned || tab.pinned || parent.private !== tab.private || currentRoot !== parent.id)
+      throw new Error('Invalid tab tree');
+  }
   const rawCommands = s.scriptCommands ?? [];
   if (!Array.isArray(rawCommands) || rawCommands.length > 256) throw new Error('Invalid script commands');
   const commandIds = new Set<string>();

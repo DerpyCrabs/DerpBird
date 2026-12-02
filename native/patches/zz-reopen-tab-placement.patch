@@ -1,0 +1,64 @@
+--- a/UI/Qt/BrowserWindow.cpp
++++ b/UI/Qt/BrowserWindow.cpp
+@@ -1262,6 +1262,7 @@
+         if (parent_index >= 0) activate_tab(parent_index);
+     }
+     if (m_derpbird_chrome) {
++        if (keep_for_reopening == SessionStore::KeepForReopening::Yes) m_derpbird_chrome->remember_closed_tab(*tab);
+         auto detached = m_derpbird_chrome->detach_tree_tab(*tab);
+         if (detached.is_error()) { dbgln("Cannot update tab tree: {}", detached.error()); return false; }
+     }
+--- a/UI/Qt/SessionStore.h
++++ b/UI/Qt/SessionStore.h
+@@ -37,6 +37,7 @@
+ };
+ 
+ struct ClosedSessionTab {
++    SessionTabId previous_id { 0 };
+     URL::URL active_url;
+     Optional<WebView::SessionHistorySnapshot> history;
+     bool pinned { false };
+--- a/UI/Qt/SessionStore.cpp
++++ b/UI/Qt/SessionStore.cpp
+@@ -1415,6 +1415,7 @@
+         for (auto const& tab_row : tab_rows) {
+             auto history = load_session_history_snapshot(database, statements.snapshot_statements, tab_row.tab_id, tab_row.current_used_step_index);
+             tabs.append({
++                .previous_id = tab_row.tab_id,
+                 .active_url = tab_row.active_url,
+                 .history = history.is_error() ? Optional<WebView::SessionHistorySnapshot> {} : Optional<WebView::SessionHistorySnapshot> { history.release_value() },
+                 .pinned = tab_row.pinned,
+--- a/UI/Qt/SessionStore.cpp
++++ b/UI/Qt/SessionStore.cpp
+@@ -2473,7 +2473,7 @@
+     } else {
+         auto taken = m_transient_storage.take_closed_unit(unit_id).release_value();
+         for (auto& tab : taken.tabs)
+-            result.tabs.append({ .active_url = move(tab.active_url), .history = move(tab.history), .pinned = tab.pinned });
++            result.tabs.append({ .previous_id = tab.tab_id, .active_url = move(tab.active_url), .history = move(tab.history), .pinned = tab.pinned });
+     }
+ 
+     if (result.tabs.is_empty())
+--- a/UI/Qt/Application.cpp
++++ b/UI/Qt/Application.cpp
+@@ -2163,6 +2163,8 @@
+                 pinned_index = static_cast<int>(*unit.source_tab_index);
+             window->pin_tab(tab, pinned_index);
+         }
++        if (restoring_to_source_window && window->derpbird_chrome())
++            window->derpbird_chrome()->restore_closed_tab(tab, closed_tab.previous_id);
+         ++restored_tab_index;
+     }
+ 
+--- a/UI/Qt/BrowserWindow.cpp
++++ b/UI/Qt/BrowserWindow.cpp
+@@ -748,7 +748,8 @@
+     // NB: With the focus already in the selected tab's address field, its focus ring moves to the new tab's field as it
+     //     is, rather than fading in again.
+     auto focus_ring_transition = focus_is_in_location_edit_of(*this) ? Tab::FocusRingTransition::Immediate : Tab::FocusRingTransition::FadeIn;
+-    auto& tab = new_tab_from_url(Application::settings().new_tab_page_url(), Web::HTML::ActivateTab::Yes, TabLocation::end());
++    auto location = m_derpbird_chrome ? TabLocation::at_index(m_derpbird_chrome->new_tab_index()) : TabLocation::end();
++    auto& tab = new_tab_from_url(Application::settings().new_tab_page_url(), Web::HTML::ActivateTab::Yes, location);
+     tab.set_url_is_hidden(true);
+     tab.focus_location_editor(focus_ring_transition);
+ }

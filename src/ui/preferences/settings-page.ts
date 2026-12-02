@@ -1,5 +1,5 @@
 import palette from '../../../vendor/ladybird/Base/res/ladybird/ladybird.css?raw';
-import primitives from '../preferences-primitives.css?inline';
+import uiStyles from '@derpycrabs/ui/styles.css?inline';
 import layout from '../design/settings.css?inline';
 import study from './study.css?inline';
 import controls from './shared-controls.css?inline';
@@ -103,7 +103,7 @@ export function bindShellSettings(shell: SettingsShell) {
 
 export function mountSettingsPage() {
   const sheet = document.createElement('style');
-  sheet.textContent = [primitives, layout, study, controls].join('\n');
+  sheet.textContent = [uiStyles, layout, study, controls].join('\n');
   document.head.append(sheet);
   for (const [tab, template] of [
     ['tabs', 'tab-controls'],
@@ -245,9 +245,14 @@ export function mountSettingsPage() {
   compact.value = location.hash.slice(1) || 'appearance';
   const skin = document.createElement('style');
   document.head.prepend(skin);
+  let activeTheme = 'system';
+  const systemLight = matchMedia('(prefers-color-scheme: light)');
   function syncTheme(theme: string) {
-    document.body.dataset.theme =
-      theme === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : theme;
+    activeTheme = theme;
+    const resolved = theme === 'system' ? (systemLight.matches ? 'light' : 'dark') : theme;
+    document.body.dataset.theme = resolved;
+    document.documentElement.dataset.theme = resolved;
+    document.documentElement.classList.toggle('dark', resolved !== 'light');
     skin.textContent =
       theme === 'system'
         ? ''
@@ -258,6 +263,9 @@ export function mountSettingsPage() {
     document.querySelector('link[href$="ladybird.css"]')?.after(skin);
     document.documentElement.style.colorScheme = theme === 'system' ? 'light dark' : theme;
   }
+  systemLight.addEventListener('change', () => {
+    if (activeTheme === 'system') syncTheme('system');
+  });
   // A helper belongs in the field column. Preserve the native controls and their event handlers.
   let helpCount = 0;
   function alignHelp(row: Element) {

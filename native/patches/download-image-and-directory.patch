@@ -1,0 +1,130 @@
+--- a/UI/Qt/Application.cpp
++++ b/UI/Qt/Application.cpp
+@@ -135,6 +135,7 @@
+ #include <QSaveFile>
+ #include <QScreen>
+ #include <QShortcut>
++#include <QSettings>
+ #include <QStandardPaths>
+ #include <QTimer>
+ 
+@@ -2662,15 +2663,23 @@
+ 
+ void Application::ask_user_for_download_path(u64 request_id, ByteString const& file) const
+ {
+-    auto* dialog = new QFileDialog(nullptr, "Select save location", QStandardPaths::writableLocation(QStandardPaths::DownloadLocation));
++    auto settings_path = QString::fromUtf8(Application::the().derpbird_profile_paths().config.characters()) + "/DerpBirdChrome.ini";
++    QSettings settings(settings_path, QSettings::IniFormat);
++    auto directory = settings.value("downloads/lastDirectory").toString();
++    if (directory.isEmpty() || !QFileInfo(directory).isDir())
++        directory = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
++    auto* dialog = new QFileDialog(nullptr, "Select save location", directory);
+     dialog->setAttribute(Qt::WA_DeleteOnClose);
+     dialog->setAcceptMode(QFileDialog::AcceptSave);
+     dialog->selectFile(qstring_from_ak_string(file.view()));
+ 
+-    QObject::connect(dialog, &QDialog::finished, [request_id, dialog = QPointer { dialog }](auto result) {
++    QObject::connect(dialog, &QDialog::finished, [request_id, settings_path, dialog = QPointer { dialog }](auto result) {
+         Optional<ByteString> path;
+-        if (result == QDialog::Accepted && dialog && !dialog->selectedFiles().isEmpty())
+-            path = ak_byte_string_from_qstring(dialog->selectedFiles().first());
++        if (result == QDialog::Accepted && dialog && !dialog->selectedFiles().isEmpty()) {
++            auto selected = dialog->selectedFiles().first();
++            path = ak_byte_string_from_qstring(selected);
++            QSettings(settings_path, QSettings::IniFormat).setValue("downloads/lastDirectory", QFileInfo(selected).absolutePath());
++        }
+         if (auto* hub = HubConnection::the_if_connected())
+             hub->async_answer_download_path(request_id, move(path));
+     });
+--- a/Libraries/LibWeb/Page/EventHandler.cpp
++++ b/Libraries/LibWeb/Page/EventHandler.cpp
+@@ -4228,7 +4228,8 @@
+         if (auto request = image_element->current_request().shared_resource_request())
+             image_mime_type = request->image_mime_type();
+ 
+-        auto navigation = HTML::prepare_navigation_from_document(image_element->document(), image_url.release_value(), ReferrerPolicy::ReferrerPolicy::EmptyString);
++        auto policy = ReferrerPolicy::from_string(image_element->attribute(HTML::AttributeNames::referrerpolicy).value_or({})).value_or(ReferrerPolicy::ReferrerPolicy::EmptyString);
++        auto navigation = HTML::prepare_navigation_from_document(image_element->document(), image_url.release_value(), policy);
+         m_navigable->page().record_context_menu_request({}, { .kind = Page::ContextMenuRequest::Kind::Image, .target = *image_element, .position = page_viewport_position, .link_url = move(link_url), .image_mime_type = image_mime_type });
+         m_navigable->page().client().page_did_request_image_context_menu(local_root_id, page_viewport_position, move(navigation), "", modifiers, bitmap, move(link_navigation), move(image_mime_type));
+     } else if (link) {
+--- a/Libraries/LibWebView/ViewImplementation.h
++++ b/Libraries/LibWebView/ViewImplementation.h
+@@ -1058,6 +1058,8 @@
+     bool m_scales_frames_to_fit { false };
+ 
+     Optional<Web::HTML::CrossProcessId> m_derpbird_context_document;
++    Optional<URL::URL> m_context_image_url;
++    ByteString m_context_image_referrer;
+     u64 m_context_menu_request_id { 0 };
+     RefPtr<WebContentPage> m_media_context_menu_page;
+ 
+--- a/Libraries/LibWebView/FileDownloader.cpp
++++ b/Libraries/LibWebView/FileDownloader.cpp
+@@ -289,7 +289,10 @@
+ 
+     // Fetch-style credential stripping is permanent across this redirect chain.
+     if (active->custom_request_headers && !active->effective_url.origin().is_same_origin(redirect_url->origin()))
++    {
+         active->custom_request_headers->delete_("Authorization"sv);
++        active->custom_request_headers->delete_("Referer"sv);
++    }
+     stop_segment_request(*active, 0);
+ 
+     start_download_request(download_id, redirect_url.release_value());
+diff --git i/Libraries/LibWebView/ViewImplementation.cpp w/Libraries/LibWebView/ViewImplementation.cpp
+index 557e4d255e1..2990427f714 100644
+--- i/Libraries/LibWebView/ViewImplementation.cpp
++++ w/Libraries/LibWebView/ViewImplementation.cpp
+@@ -45,6 +45,7 @@
+ #include <LibWebView/TabPerformanceMonitor.h>
+ #include <LibWebView/URL.h>
+ #include <LibWebView/UserAgent.h>
++#include <LibHTTP/HeaderList.h>
+ #include <LibWebView/ViewImplementation.h>
+ #include <LibWebView/WebContentClient.h>
+ #include <LibWebView/WebDriverBiDi.h>
+@@ -6094,18 +6095,24 @@ void ViewImplementation::download_url(URL::URL const& url, PromptForPath prompt_
+     if (image_mime_type.has_value())
+         suggested_filename = image_filename_with_extension(move(suggested_filename), *image_mime_type);
+ 
++    auto headers = HTTP::HeaderList::create();
++    if (m_context_image_url == url) {
++        headers->set({ "Accept"sv, "image/avif,image/webp,image/*,*/*;q=0.8"sv });
++        if (!m_context_image_referrer.is_empty())
++            headers->set({ "Referer"sv, m_context_image_referrer });
++    }
+     if (prompt_for_path == PromptForPath::No) {
+         if (auto download_path = Application::the().default_path_for_downloaded_file(suggested_filename); !download_path.is_error())
+-            Application::the().file_downloader().download_file(is_private(), url, download_path.release_value(), FileDownloader::MayReplaceDestination::No, {}, view_id());
++            Application::the().file_downloader().download_file(is_private(), url, download_path.release_value(), FileDownloader::MayReplaceDestination::No, headers, view_id());
+         return;
+     }
+ 
+-    Application::the().path_for_downloaded_file(suggested_filename)->when_resolved([is_private = is_private(), url, source_view_id = view_id()](auto const& download_path) {
++    Application::the().path_for_downloaded_file(suggested_filename)->when_resolved([is_private = is_private(), url, headers, source_view_id = view_id()](auto const& download_path) {
+         // NB: A file at a path the user chose was there when the user chose to replace it, as saving asks before replacing.
+         auto may_replace_destination = FileSystem::exists(download_path.string())
+             ? FileDownloader::MayReplaceDestination::Yes
+             : FileDownloader::MayReplaceDestination::No;
+-        Application::the().file_downloader().download_file(is_private, url, download_path, may_replace_destination, {}, source_view_id);
++        Application::the().file_downloader().download_file(is_private, url, download_path, may_replace_destination, headers, source_view_id);
+     });
+ }
+ 
+@@ -6115,6 +6122,15 @@ void ViewImplementation::did_request_image_context_menu(Badge<WebContentPage>, G
+     ++m_context_menu_request_id;
+ 
+     ContextMenuRequest request;
++    m_context_image_url = navigation.url;
++    m_context_image_referrer = ByteString {};
++    using Policy = Web::ReferrerPolicy::ReferrerPolicy;
++    auto policy = navigation.referrer_policy == Policy::EmptyString ? navigation.source_snapshot_params.source_policy_container.referrer_policy : navigation.referrer_policy;
++    auto const& origin = navigation.initiator_origin_snapshot;
++    if (!origin.is_opaque() && (origin.scheme() == "https"sv || origin.scheme() == "http"sv) && (navigation.url.scheme() == "http"sv || navigation.url.scheme() == "https"sv)
++        && !(origin.scheme() == "https"sv && navigation.url.scheme() == "http"sv)
++        && policy != Policy::NoReferrer && (policy != Policy::SameOrigin || origin.is_same_origin(navigation.url.origin())))
++        m_context_image_referrer = ByteString::formatted("{}/", origin.serialize());
+     request.kind = ContextMenuKind::Image;
+     request.navigation = move(navigation);
+     request.image_bitmap = move(bitmap);

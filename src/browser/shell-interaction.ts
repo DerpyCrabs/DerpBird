@@ -1,3 +1,5 @@
+import { setInputMethod, watchInputMethod } from '@derpycrabs/ui/input-method';
+
 // The shell and web page are separate native views. A page click does not
 // bubble through this document: it deactivates the shell instead.
 type DismissalObserver = {
@@ -5,17 +7,18 @@ type DismissalObserver = {
 };
 let active = true;
 let keyboard = false;
-const setInputMethod = (fromKeyboard: boolean) => {
-  keyboard = fromKeyboard;
-  document.documentElement.dataset.inputMethod = keyboard ? 'keyboard' : 'pointer';
-};
-const onKey = (event: KeyboardEvent) => {
-  if (['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) return;
+let inputWatcher: ReturnType<typeof watchInputMethod> | null = null;
+const onKeyboardFocus = () => {
   active = true;
-  setInputMethod(true);
+  if (inputWatcher) inputWatcher.set('keyboard');
+  else {
+    keyboard = true;
+    setInputMethod(document, 'keyboard');
+  }
 };
-const onKeyboardFocus = () => { active = true; setInputMethod(true); };
-const onFocus = () => { active = true; };
+const onFocus = () => {
+  active = true;
+};
 // Opening a surface may focus its first control, but delayed work must never
 // reclaim focus after the user has moved into the page or another window.
 export function focusShellElement(target: HTMLElement | null | undefined) {
@@ -23,10 +26,6 @@ export function focusShellElement(target: HTMLElement | null | undefined) {
 }
 export const shouldRestoreShellFocus = () => active && keyboard;
 const observers = new Set<DismissalObserver>();
-const onPointer = (event: PointerEvent) => {
-  active = true;
-  setInputMethod(false);
-};
 const onDeactivate = () => {
   // The native pre-deactivation and subsequent window blur are one transition.
   // Clearing DOM focus can itself dispatch blur, so mark inactive first.
@@ -37,9 +36,13 @@ const onDeactivate = () => {
 };
 export function observeShellDismissal(observer: DismissalObserver): () => void {
   if (!observers.size) {
-    setInputMethod(false);
-    document.addEventListener('keydown', onKey, true);
-    document.addEventListener('pointerdown', onPointer, true);
+    inputWatcher = watchInputMethod(document, {
+      initial: 'pointer',
+      onChange: (method) => {
+        active = true;
+        keyboard = method === 'keyboard';
+      },
+    });
     window.addEventListener('focus', onFocus);
     window.addEventListener('derpbird-shell-keyboard-focus', onKeyboardFocus);
     window.addEventListener('derpbird-shell-deactivate', onDeactivate);
@@ -49,8 +52,8 @@ export function observeShellDismissal(observer: DismissalObserver): () => void {
   return () => {
     observers.delete(observer);
     if (!observers.size) {
-      document.removeEventListener('keydown', onKey, true);
-      document.removeEventListener('pointerdown', onPointer, true);
+      inputWatcher?.dispose();
+      inputWatcher = null;
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('derpbird-shell-keyboard-focus', onKeyboardFocus);
       window.removeEventListener('derpbird-shell-deactivate', onDeactivate);

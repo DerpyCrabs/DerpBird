@@ -2,9 +2,8 @@ import type {ShellController} from '../../browser/controller';
 import {observeTabMotion} from './tab-motion';
 import {observePinLayout} from './pin-layout';
 import {observeContour} from './contour';
-import {observeOverflow} from './overflow';
+import {observeOverflow} from '@derpycrabs/ui/overflow';
 import {mountWorkspaceSwitch} from './workspace-switch';
-import '../preferences-primitives.css';
 import './tabs.css';
 import './toolbar.css';
 
@@ -22,7 +21,10 @@ export function mountBrowserChrome(controller:ShellController){
  let overflow=observeOverflow(list,axis),frame=0;
  const appearance=()=>{
   const prefs=controller.state().browser.preferences;
-  document.body.dataset.theme=prefs.theme??'dark';
+  const theme=prefs.theme??'dark';
+  document.body.dataset.theme=theme;
+  document.documentElement.dataset.theme=theme;
+  document.documentElement.classList.toggle('dark',theme!=='light');
   document.body.classList.toggle('haz-always-close',prefs.alwaysClose!==false);
   document.body.classList.toggle('haz-quiet-close',prefs.alwaysClose===false);
  };

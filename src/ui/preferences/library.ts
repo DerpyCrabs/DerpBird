@@ -289,6 +289,7 @@ export function mountLibrary(
           model.setEnabled(item.id, enabled);
         };
         const edit = document.createElement('button');
+        edit.type = 'button';
         edit.className = 'tool-edit';
         const name = document.createElement('strong');
         name.textContent = item.name;
@@ -324,6 +325,7 @@ export function mountLibrary(
         ...m.directories.map((path) => {
           const li = document.createElement('li'),
             remove = document.createElement('button');
+          remove.type = 'button';
           remove.className = 'pref-button';
           remove.textContent = 'Disconnect';
           remove.onclick = () => model.folders('remove', path);

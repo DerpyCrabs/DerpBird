@@ -2,6 +2,7 @@
 """Exercise split tabs in a disposable native browser on an isolated compositor."""
 import argparse
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -19,11 +20,14 @@ def main():
     parser.add_argument('--environment', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--browser', type=Path, default=Path('vendor/ladybird/Build/release/bin/Ladybird'))
+    parser.add_argument('--download-files', action='store_true')
     parser.add_argument('--close-only', action='store_true')
     parser.add_argument('--layouts', action='store_true')
     parser.add_argument('--workspaces', action='store_true')
     args = parser.parse_args()
     env = dict(os.environ, **json.loads(args.environment.read_text()), DERPBIRD_UI='1')
+    if args.download_files:
+        env['QT_QPA_PLATFORMTHEME'] = 'generic'  # Keep the save dialog inside the test compositor.
     assert 'artifacts' in env['XDG_RUNTIME_DIR'], 'Use an isolated test compositor'
     args.output.mkdir(parents=True, exist_ok=True)
     profile = args.output / 'profile'
@@ -37,9 +41,20 @@ def main():
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     pointer = module.Pointer(env, [1280, 800])
     colors = {'Notes': '#e8e4da', 'Checklist': '#dce5ec', 'Release': '#f0e0d8'}
+    image_bytes = io.BytesIO()
+    Image.new('RGB', (64, 64), 'royalblue').save(image_bytes, format='PNG')
     class Fixture(BaseHTTPRequestHandler):
         def do_GET(self):
             name = self.path.strip('/')
+            if name == 'protected.png':
+                # A direct download without the source page gets an HTML landing page.
+                allowed = self.headers.get('Referer', '').startswith(f'http://127.0.0.1:{self.server.server_port}/')
+                payload = image_bytes.getvalue() if allowed else b'<html>Open the image page</html>'
+                self.send_response(200)
+                self.send_header('Content-Type', 'image/png' if allowed else 'text/html')
+                self.end_headers()
+                self.wfile.write(payload)
+                return
             body = ('<!doctype html><title>'+name+'</title><style>body{margin:24px;background:'+colors.get(name, '#ffffff')+';font:20px sans-serif}button{font:inherit}</style><h1>'+name+'</h1><button onclick="this.textContent=\'Clicked\'">Click me</button><p><a id=middle href="/'+name+'-middle">Middle click</a> <a id=target target=_blank href="/'+name+'-target">New tab link</a> <button id=script onclick="window.open(\'/'+name+'-script\')">Open tab</button></p>').encode()
             self.send_response(200); self.send_header('Content-Type', 'text/html'); self.end_headers(); self.wfile.write(body)
         def log_message(self, *_): pass
@@ -127,6 +142,8 @@ def main():
         until('document.querySelectorAll("[role=tab]").length==='+str(len(existing_ids)+1))
         after = snapshot()
         child = next(tab for tab in after['tabs'] if tab['id'] not in existing_ids)
+        if method == 'middle':
+            assert after['activeTabId'] == before['activeTabId'], 'Middle click took focus from the source page'
         parent = split['firstTabId'] if split else ids[name]
         assert child.get('parentId') == parent, {'source':name,'method':method,'child':child,'snapshot':after}
         assert after['splits'] == before['splits'], 'Opening a child dissolved or changed its split'
@@ -137,6 +154,50 @@ def main():
             until('document.querySelectorAll("[role=tab]").length==='+str(len(existing_ids)))
             command({'type':'tab.activate','tabId':ids[name]})
         return child['id']
+    def download_cases():
+        folder = args.output.resolve() / 'chosen-download-directory'
+        folder.mkdir()
+        command({'type':'tab.activate','tabId':next(t['id'] for t in snapshot()['tabs'] if t['url']==urls['Notes'])})
+        evaluate("document.body.innerHTML='<img id=pic src=/protected.png>'", urls['Notes'])
+        until('document.querySelector("#pic").naturalWidth===64', urls['Notes'])
+        page = bounds('#content-surface')
+        rect = json.loads(evaluate('JSON.stringify(document.querySelector("#pic").getBoundingClientRect().toJSON())', urls['Notes']))
+        def keys(*args):
+            subprocess.run(['wtype', *args], env=env, check=True)
+        def save_as(filename):
+            click(page['x']+180, page['y']+100)
+            pointer.move(page['x']+rect['x']+20, page['y']+rect['y']+20)
+            time.sleep(.15)
+            for pressed in [1, 0]:
+                pointer.send(5, 2, int(time.monotonic()*1000)&0xffffffff, 273, pressed)
+                pointer.send(5, 4)
+            time.sleep(.3)
+            keys(*(['-k','Down']*5), '-k','Return')
+            time.sleep(.5)
+            keys('-M','ctrl','a','-m','ctrl',str(filename))
+            time.sleep(.25)
+            keys('-k','Return')
+            expected = folder / filename
+            deadline = time.monotonic()+10
+            while not expected.exists() and time.monotonic()<deadline: time.sleep(.1)
+            assert expected.read_bytes() == image_bytes.getvalue(), expected
+        save_as(folder/'first.png')
+        save_as('second.png')
+        # A repaired on-disk file must get another thumbnail attempt on the next open.
+        try: command({'type':'window.close'})
+        except (subprocess.CalledProcessError, AssertionError): pass
+        assert browser.wait(timeout=15)==0
+        (folder/'first.png').write_bytes(b'<html>Invalid image</html>')
+        launch(list(urls.values()))
+        r=bounds('#downloads-indicator')
+        click(r['x']+r['width']/2,r['y']+r['height']/2)
+        loaded = 'Array.from(document.querySelectorAll(".transfer-row .download-icon img")).filter(i=>i.naturalWidth>0).length'
+        until(loaded+'===1')
+        keys('-k','Escape')
+        (folder/'first.png').write_bytes(image_bytes.getvalue())
+        click(r['x']+r['width']/2,r['y']+r['height']/2)
+        until(loaded+'===2')
+        capture('verified-image-downloads')
     def close_cases():
         def create():
             before = {tab['id'] for tab in snapshot()['tabs']}
@@ -175,10 +236,73 @@ def main():
         close(parent, True)
         assert all(tab.get('parentId') != parent for tab in snapshot()['tabs'])
         close(child, True)
+        # Nested links share a visual group, but closing follows their direct opener.
+        root = create()
+        def new_child(source):
+            before = {t['id'] for t in snapshot()['tabs']}
+            command({'type':'tab.new-child','tabId':source})
+            return next(t['id'] for t in snapshot()['tabs'] if t['id'] not in before)
+        parent = new_child(root)
+        unrelated = new_child(root)
+        siblings = [new_child(parent) for _ in range(4)]
+        ids = [t['id'] for t in snapshot()['tabs']]
+        start = ids.index(parent)
+        assert ids[start:start+6] == [parent, *siblings, unrelated]
+        # An explicit New tab starts at the top level, after the active group.
+        for preset, use_button in [('classic', False), ('classic', True), ('compact', False), ('compact', True)]:
+            command({'type':'shell.set-chrome-layout','layout':{'preset':preset,'side':'left','address':'top'}})
+            command({'type':'tab.activate','tabId':siblings[1]})
+            if use_button:
+                button = bounds('.new-tab')
+                click(button['x']+button['width']/2, button['y']+button['height']/2)
+            else:
+                subprocess.run(['wtype','-M','ctrl','t','-m','ctrl'], env=env, check=True)
+            if preset == 'compact':
+                until('document.activeElement?.id==="palette-location"')
+                subprocess.run(['wtype',urls['Notes']+'-new','-k','Return'],env=env,check=True)
+            until('document.querySelectorAll("[role=tab]").length==='+str(len(ids)+1))
+            opened = snapshot()
+            new_id = opened['activeTabId']
+            ordered = [t['id'] for t in opened['tabs']]
+            assert ordered[ordered.index(unrelated)+1] == new_id
+            assert not next(t for t in opened['tabs'] if t['id']==new_id).get('parentId')
+            subprocess.run(['wtype','-M','ctrl','w','-m','ctrl'], env=env, check=True)
+            until('document.querySelectorAll("[role=tab]").length==='+str(len(ids)))
+        command({'type':'shell.set-chrome-layout','layout':{'preset':'sidebar','side':'left','address':'top'}})
+        restore_url = urls['Notes'] + '-reopen'
+        command({'type':'tab.navigate','tabId':siblings[1],'url':restore_url})
+        until('document.readyState==="complete"', restore_url)
+        before = snapshot()
+        close(siblings[1], True)
+        assert snapshot()['activeTabId'] == siblings[2]
+        subprocess.run(['wtype','-M','ctrl','-M','shift','t','-m','shift','-m','ctrl'], env=env, check=True)
+        until('document.querySelectorAll("[role=tab]").length==='+str(len(before['tabs'])))
+        restored = snapshot()
+        reopened = restored['activeTabId']
+        assert [t['id'] if t['id'] != reopened else siblings[1] for t in restored['tabs']] == [t['id'] for t in before['tabs']]
+        assert next(t for t in restored['tabs'] if t['id']==reopened)['parentId'] == root
+        close(reopened, True)
+        for index in [2, 3, 0]:
+            assert snapshot()['activeTabId'] == siblings[index]
+            close(siblings[index], True)
+        assert snapshot()['activeTabId'] == parent
         # Final-tab closure must terminate cleanly, not dereference a missing page.
         while len(snapshot()['tabs']) > 1: close(snapshot()['tabs'][-1]['id'], True)
         r = bounds('.close-tab'); click(r['x']+r['width']/2, r['y']+r['height']/2)
         assert browser.wait(timeout=15) == 0, 'Browser crashed while closing its final tab'
+        launch(list(urls.values()))
+        # Reopen a pinned tab after switching to another workspace.
+        pinned = [create(), create()]
+        for tab_id in pinned:
+            command({'type':'tab.pin','tabId':tab_id,'value':True})
+        original = snapshot()
+        command({'type':'tab.close','tabId':pinned[0]})
+        command({'type':'workspace.create','name':'Other','icon':'home','color':'peach'})
+        subprocess.run(['wtype','-M','ctrl','-M','shift','t','-m','shift','-m','ctrl'], env=env, check=True)
+        until('document.querySelectorAll("[role=tab]").length==='+str(len(original['tabs'])))
+        restored = snapshot()
+        assert restored['workspaces']['active'] == original['workspaces']['active']
+        assert [(t['url'], t['pinned']) for t in restored['tabs']] == [(t['url'], t['pinned']) for t in original['tabs']]
     def layout_cases():
         arrangements = [dict(preset='classic', side='left', address='top'), dict(preset='bottom', side='left', address='bottom')]
         for side in ['left', 'right']:
@@ -382,9 +506,13 @@ def main():
         if args.workspaces:
             workspace_cases()
             return
+        if args.download_files:
+            download_cases()
+            print('Download bytes, directory reuse and thumbnails passed')
+            return
         if args.close_only:
             close_cases()
-            (args.output/'report.json').write_text(json.dumps({'passed':True,'checks':['ordinary foreground/background close','both split halves with children','group parent close','final tab close']}))
+            (args.output/'report.json').write_text(json.dumps({'passed':True,'checks':['ordinary foreground/background close','both split halves with children','group parent close','nested opening and close order','classic and compact Ctrl+T','Ctrl+Shift+T group position','workspace and pinned position','final tab close']}))
             print('Native close regression passed:',args.output)
             return
         state = snapshot()

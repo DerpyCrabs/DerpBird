@@ -1,1 +1,1 @@
-export * from '../../../src/ui/design/overflow';
+export { observeOverflow } from '@derpycrabs/ui/overflow';

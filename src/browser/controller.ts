@@ -125,7 +125,9 @@ export function createController(port?: NativePort) {
       else if (action === 'mute') send({ type: 'tab.mute', tabId: tab.id, value: !tab.muted });
       else if (action === 'new-child' || action === 'ungroup' || action === 'close-group' || action === 'close' || action === 'duplicate' || action === 'close-others' || action === 'close-right') send({ type: `tab.${action}`, tabId: tab.id });
       else {
-        const siblings = state.browser.tabs.filter(item => item.parentId === tab.parentId && item.pinned === tab.pinned);
+        const split = state.browser.splits?.find(pair => pair.firstTabId === tab.id || pair.secondTabId === tab.id);
+        const partnerId = split ? (split.firstTabId === tab.id ? split.secondTabId : split.firstTabId) : undefined;
+        const siblings = state.browser.tabs.filter(item => item.parentId === tab.parentId && item.pinned === tab.pinned && item.id !== partnerId);
         const siblingIndex = siblings.findIndex(item => item.id === tab.id);
         const neighbor = siblings[siblingIndex + (action === 'previous' ? -1 : 1)];
         if (neighbor) send({ type: 'tab.move', tabId: tab.id, index: state.browser.tabs.indexOf(neighbor) });

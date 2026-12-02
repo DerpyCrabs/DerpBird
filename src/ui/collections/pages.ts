@@ -1,7 +1,6 @@
 import { collectionDialog } from './dialogs';
 import { mountBookmarkActions } from './bookmark-actions';
-import primitives from '../preferences-primitives.css?inline';
-import tabRows from '../design/tab-row.css?inline';
+import uiStyles from '@derpycrabs/ui/styles.css?inline';
 import branches from '../design/tree-branches.css?inline';
 import skin from './pages.css?inline';
 
@@ -39,6 +38,7 @@ function mountBookmarkNavigation(doc: Document) {
     }
     const parents: HTMLAnchorElement[] = [];
     for (const [i, link] of links.entries()) {
+      for (const guide of link.querySelectorAll('.folder-ancestor-guide')) guide.remove();
       const depth = levels[i];
       parents.length = depth;
       for (let level = 1; level < depth; level++) {
@@ -77,9 +77,22 @@ function mountBookmarkNavigation(doc: Document) {
 }
 
 export function mountCollectionUI(doc: Document, page: string) {
+  const lightMedia = doc.defaultView?.matchMedia?.('(prefers-color-scheme: light)');
+  const applyTheme = (themeName: 'light' | 'dark') => {
+    doc.body.dataset.theme = themeName;
+    doc.documentElement.dataset.theme = themeName;
+    doc.documentElement.classList.toggle('dark', themeName !== 'light');
+  };
+  const explicitTheme = doc.body.dataset.theme || doc.documentElement.dataset.theme;
+  applyTheme(explicitTheme === 'light' || (!explicitTheme && !!lightMedia?.matches) ? 'light' : 'dark');
+  if (!explicitTheme) {
+    lightMedia?.addEventListener?.('change', (event) => {
+      applyTheme(event.matches ? 'light' : 'dark');
+    });
+  }
   doc.body.classList.add("preferences-theme", page);
   const style = doc.createElement("style");
-  style.textContent = [primitives, branches, skin, tabRows].join("\n");
+  style.textContent = [uiStyles, branches, skin].join("\n");
   doc.head.append(style);
   if (page === 'bookmarks') {
     mountBookmarkNavigation(doc);
@@ -95,6 +108,7 @@ export function mountCollectionUI(doc: Document, page: string) {
             [text.startsWith('Forget') ? 'Forget site' : 'Remove', 'confirm'],
           ]) {
             const btn = doc.createElement('button');
+            btn.type = 'button';
             btn.className = 'pref-button';
             btn.textContent = label;
             btn.onclick = () => dialog.close(value);
@@ -110,6 +124,7 @@ export function mountCollectionUI(doc: Document, page: string) {
   const search = doc.querySelector<HTMLInputElement>('.search-field input, .search-container input')!;
   const field = search.closest('label')!;
   const searchButton = doc.createElement('button');
+  searchButton.type = 'button';
   searchButton.className = 'collection-search-toggle pref-icon-button';
   searchButton.setAttribute('aria-label', search.placeholder);
   searchButton.setAttribute('aria-controls', search.id);

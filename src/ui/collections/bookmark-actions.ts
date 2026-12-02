@@ -99,6 +99,7 @@ export function mountBookmarkActions(doc: Document) {
           dialog.close();
         };
         const close = doc.createElement('button');
+        close.type = 'button';
         close.className = 'pref-button';
         close.textContent = 'Done';
         close.onclick = () => dialog.close();
@@ -110,6 +111,7 @@ export function mountBookmarkActions(doc: Document) {
     ]);
     for (const [label, action] of actions) {
       const b = doc.createElement('button');
+      b.type = 'button';
       b.className = 'menu-item';
       b.textContent = label;
       b.setAttribute('role', 'menuitem');

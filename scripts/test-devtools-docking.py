@@ -29,11 +29,19 @@ try:
  image_buffer=io.BytesIO();image.save(image_buffer,format='JPEG');image_data=image_buffer.getvalue()
  class Fixture(BaseHTTPRequestHandler):
   def do_GET(self):
+   if self.path=='/securities.json':
+    row=json.dumps({'description':'я'*496},ensure_ascii=False).encode()+b','
+    self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers()
+    self.wfile.write(b'{"securities":[')
+    for _ in range(40):self.wfile.write(row*1024)
+    self.wfile.write(b'{"symbol":"FINAL-SYMBOL"}]}')
+    return
    if self.path=='/preview.jpg':
     self.send_response(200);self.send_header('Content-Type','image/jpeg');self.end_headers();self.wfile.write(image_data);return
    if self.path in ['/theme.css','/page.js']:
     self.send_response(200);self.send_header('Content-Type','text/css' if self.path.endswith('.css') else 'text/javascript');self.end_headers();self.wfile.write(b'body{color:#123}' if self.path.endswith('.css') else b'console.log("image fixture")');return
    body=b'<!doctype html><title>Docking fixture</title><link rel="stylesheet" href="/theme.css"><script src="/page.js"></script><style>body{margin:0;background:#f2f4f6;font:20px sans-serif}#probe{margin:40px;padding:20px;background:#abc;color:rgb(12,34,56);width:140px}</style><div id="probe">Pick this element</div><img src="/preview.jpg" width="210" height="140">'
+   body+=b'<div data-long="'+b'x'*350+b'"></div>'
    self.send_response(200);self.send_header('Content-Type','text/html');self.end_headers();self.wfile.write(body)
   def log_message(self,*_):pass
  server=ThreadingHTTPServer(('127.0.0.1',0),Fixture);Thread(target=server.serve_forever,daemon=True).start()
@@ -41,7 +49,15 @@ try:
  (profile/'config/Settings.json').write_text(json.dumps({'firstRunComplete':True,'restorePreviousSession':False,'backgroundNetworking':{'enabled':False}}))
  with socket.socket() as s:s.bind(('127.0.0.1',0));port=s.getsockname()[1]
  browser=subprocess.Popen([str(engine_build()/'bin/Ladybird'),'--profile-path',str(profile),f'--devtools={port}',f'http://127.0.0.1:{server.server_port}/'],env=env,stdout=(out/'browser.log').open('w'),stderr=subprocess.STDOUT,start_new_session=True)
+ class HandshakeClosed(Exception):pass
  def evaluate(code,role='tools'):
+  deadline=time.monotonic()+3
+  while True:
+   try:return evaluate_once(code,role)
+   except HandshakeClosed:
+    if time.monotonic()>=deadline:raise
+    time.sleep(.05)
+ def evaluate_once(code,role):
   with socket.create_connection(('127.0.0.1',port),3) as s:
    s.settimeout(4)
    def recv():
@@ -62,7 +78,9 @@ try:
      if v.get('error'):raise RuntimeError(v)
      if pred(v):return v
     raise RuntimeError('No response')
-   recv();send({'to':'root','type':'listTabs'});tabs=wait(lambda x:'tabs'in x)['tabs']
+   try:recv()
+   except (RuntimeError,ConnectionResetError) as error:raise HandshakeClosed() from error
+   send({'to':'root','type':'listTabs'});tabs=wait(lambda x:'tabs'in x)['tabs']
    (out/'tabs.json').write_text(json.dumps(tabs));tabs=sorted([t for t in tabs if t['url']=='about:derpbird'],key=lambda t:t['browserId']);assert tabs,'No tools document'
    tab=tabs[0] if role=='shell' else tabs[-1]
    if role=='tools':assert len(tabs)>1,'Tools not open'
@@ -154,9 +172,19 @@ try:
  pointer.send(5,3,int(time.monotonic()*1000)&0xffffffff,0,600*256);pointer.send(5,4)
  results['scrollTop']=until('document.querySelector(".dt-rule").scrollTop>0&&document.querySelector(".dt-rule").scrollTop')
  capture('picked-and-scrolled')
+ # Drag the horizontal thumb where DOM rows reach the bottom of the scrollport.
+ dom=json.loads(evaluate('JSON.stringify(document.querySelector(".dt-dom-scroll").getBoundingClientRect().toJSON())'))
+ thumb_x=tools_x+dom['left']+10
+ thumb_y=content['y']+dom['bottom']-4
+ pointer.move(thumb_x,thumb_y-20);pointer.move(thumb_x,thumb_y);time.sleep(.2)
+ pointer.button(True)
+ for distance in range(5,86,5):
+  pointer.move(thumb_x+distance,thumb_y);time.sleep(.025)
+ pointer.button(False)
+ results['domHorizontalDrag']=until('document.querySelector(".dt-dom-scroll").scrollLeft')
  # Reload after capture starts, then preview the captured JPEG without refetching it.
  rpc({'type':'command','command':{'type':'tab.reload','tabId':tab}},'shell')
- until('document.querySelector(\'.dt-dom-row\')?.textContent.includes("document")')
+ until('document.querySelector(".dt-rule")?.textContent.includes("#document") && Array.from(document.querySelectorAll(".dt-dom-row")).some(row => row.textContent.includes("Docking fixture"))')
  evaluate('Array.from(document.querySelectorAll("[role=tab]")).find(b=>b.textContent==="Network").click();true')
  until('document.querySelector(\'[aria-label="GET preview.jpg"]\')')
  click_selector('[aria-label="GET preview.jpg"]')
@@ -165,6 +193,22 @@ try:
  results['resourceColors']=json.loads(evaluate('JSON.stringify(Array.from(new Set(Array.from(document.querySelectorAll(".dt-kind[data-resource-type]")).map(e=>getComputedStyle(e).color))))'))
  assert len(results['resourceColors'])>=3,results['resourceColors']
  capture('image-preview')
+ rpc({'type':'devtools.evaluate','expression':'void fetch("/securities.json").then(r=>r.arrayBuffer())'})
+ until('Array.from(document.querySelectorAll(".dt-request")).some(r=>r.title.endsWith("/securities.json") && !r.innerText.includes("Pending"))')
+ evaluate('window.pageSizes=[];document.addEventListener("WebUIMessage",e=>{if(e.detail.name==="derpbird.response" && e.detail.data.value?.rows)pageSizes.push(JSON.stringify(e.detail.data.value).length)})')
+ click_selector('[aria-label="GET securities.json"]')
+ until('!!document.querySelector(".dt-preview") && document.querySelector(".dt-preview").innerText.includes("Array(40961)")')
+ evaluate('let field=document.querySelector(".dt-find input");field.value="FINAL-SYMBOL";field.dispatchEvent(new Event("input",{bubbles:true}));true')
+ until('document.querySelector(".current-match .dt-json-key")?.textContent==="symbol"')
+ results['largeResponseRowsRendered']=evaluate('document.querySelectorAll(".dt-json-row").length')
+ assert 0<results['largeResponseRowsRendered']<100
+ capture('large-json-preview')
+ assert evaluate('window.pageSizes.length>0 && Math.max(...window.pageSizes)<256*1024'), 'Preview should transfer only visible rows'
+ click_selector('.dt-detail-tabs button:nth-child(4)')
+ until('document.querySelector(".dt-preview-footer")?.innerText.includes("Response body") && !!document.querySelector(".current-match mark")')
+ assert evaluate('document.querySelector(".current-match").innerText.includes("FINAL-SYMBOL")')
+ assert evaluate('document.querySelector(".dt-preview").textContent.length<256*1024'), 'Raw response must also be paged'
+
  click_selector('[aria-label="Close developer tools"]');time.sleep(.4)
  rpc({'type':'command','command':{'type':'tab.inspect','tabId':tab}},'shell');until('!!document.querySelector(".dt")')
  assert rpc({'type':'devtools.bootstrap'})['dock']=='right'

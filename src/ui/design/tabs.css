@@ -1,6 +1,7 @@
-@import './tab-row.css';
+@import '@derpycrabs/ui/tab-row.css';
 @import './tree-branches.css';
-/* Shared reference behavior. Borders never participate in the scroll mask. */
+
+/* Shared reference overflow behavior. Borders never participate in the scroll mask. */
 .haz-overflow-host {
   position: relative;
 }
@@ -19,11 +20,7 @@
   --direction: to bottom;
 }
 .haz-overflow[data-before='false'][data-after='true'] {
-  mask-image: linear-gradient(
-    var(--direction),
-    #000 calc(100% - 38px),
-    transparent
-  );
+  mask-image: linear-gradient(var(--direction), #000 calc(100% - 38px), transparent);
 }
 .haz-overflow[data-before='true'][data-after='false'] {
   mask-image: linear-gradient(var(--direction), transparent, #000 38px);
@@ -44,11 +41,11 @@
   width: 28px;
   height: 28px;
   padding: 5px;
-  border: 1px solid #444449;
+  border: 1px solid var(--derp-line-strong);
   border-radius: 7px;
-  background: #27272a;
-  color: #ededf0;
-  box-shadow: 0 1px 3px #0004;
+  background: var(--derp-panel);
+  color: var(--derp-text);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 35%);
   cursor: default;
   opacity: 0;
   visibility: hidden;
@@ -90,7 +87,7 @@
   }
 }
 .haz-scroll:hover {
-  background: #38383d;
+  background: var(--derp-raised);
 }
 .haz-contour {
   position: absolute;
@@ -101,34 +98,34 @@
   overflow: hidden;
 }
 .haz-contour path {
-  fill: #222225;
-  stroke: #3b3b40;
+  fill: var(--haz-tab-surface, var(--derp-panel));
+  stroke: var(--haz-tab-line, var(--derp-line-strong));
   stroke-width: 1;
   vector-effect: non-scaling-stroke;
 }
-/* Browser proposal: the real shell, with one neutral opt-in surface system. */
-body.haz-proposal {
-  background: var(--pref-bg);
-  color: var(--pref-text);
+
+/* Browser chrome surface tokens (dark matte obsidian default, crisp light override) */
+.haz-proposal {
+  --haz-tab-bg: var(--derp-bg);
+  --haz-tab-surface: var(--derp-panel);
+  --haz-tab-line: var(--derp-line-strong);
+  --haz-tab-muted: var(--derp-muted);
+  --haz-tab-text: var(--derp-text);
 }
-.haz-proposal .shell {
-  background: var(--pref-bg);
+.haz-proposal[data-theme='light'] {
+  --haz-tab-bg: #e7e7eb;
+  --haz-tab-surface: #ffffff;
+  --haz-tab-line: #d6d6dc;
+  --haz-tab-muted: #606069;
+  --haz-tab-text: #202024;
 }
-.haz-proposal .navigation {
-  background: var(--pref-bg);
-  border-color: var(--pref-line);
-  padding: 5px 8px;
-  color: var(--pref-muted);
-}
-.haz-proposal .navigation button {
-  border-radius: 6px;
-}
-.haz-proposal .navigation button:hover {
-  background: var(--pref-hover);
-  color: var(--pref-text);
+
+body.haz-proposal:not(.native-shell) {
+  background: var(--derp-bg);
+  color: var(--derp-text);
 }
 .haz-proposal .tabs {
-  background: var(--pref-bg);
+  background: var(--derp-bg);
   padding: 8px;
   gap: 6px;
   overflow: hidden;
@@ -149,41 +146,59 @@ body.haz-proposal {
   text-overflow: ellipsis;
   mask-image: none;
 }
+
+/* Always-visible, calm close buttons on tabs */
 .haz-proposal .close-tab {
   display: flex;
-  opacity: 0.6;
+  opacity: 0.7;
   align-self: center;
   margin: 0 8px 0 0;
-  width: 24px;
-  min-width: 24px;
-  height: 24px;
+  width: 22px;
+  min-width: 22px;
+  height: 22px;
   padding: 4px;
+  border-radius: 5px;
+  color: var(--derp-muted);
   justify-content: center;
   align-items: center;
+  transition:
+    background-color var(--derp-motion-control) var(--derp-ease),
+    color var(--derp-motion-control) var(--derp-ease),
+    opacity var(--derp-motion-control) var(--derp-ease);
 }
 .haz-proposal.haz-quiet-close .tab:not(:hover):not(:focus-within) .close-tab {
   opacity: 0;
 }
 .haz-proposal .tab:hover .close-tab,
-.haz-proposal .tab:focus-within .close-tab,
-.haz-proposal.haz-always-close .close-tab {
+.haz-proposal .tab:focus-within .close-tab {
+  opacity: 0.9;
+}
+.haz-proposal.haz-always-close .tab:not(:hover) .close-tab {
   opacity: 0.7;
 }
 .haz-proposal .tab .close-tab:hover {
   opacity: 1;
-  background: #ffffff12;
+  background: rgb(255 255 255 / 10%);
+  color: var(--derp-text);
   border-radius: 5px;
 }
+.haz-proposal[data-theme='light'] .tab .close-tab:hover {
+  background: rgb(0 0 0 / 8%);
+}
+
+/* ── Vertical Tabs ── */
 .haz-proposal .shell.vertical .tabs {
   padding: 0;
+  gap: 4px;
 }
 .haz-proposal .shell.vertical .tab-list {
   flex: 0 1 auto;
-  padding: 0;
+  padding: 2px 0 4px;
+  gap: 2px;
   overflow-x: hidden;
 }
 .haz-proposal .shell.vertical .tab-list > .tab-unit:first-child {
-  margin-top: 6px;
+  margin-top: 4px;
 }
 .haz-proposal .shell.vertical .tab-list > .tab-unit {
   margin-left: var(--tab-rail-inset);
@@ -193,224 +208,219 @@ body.haz-proposal {
   display: flex;
   flex-wrap: wrap;
   justify-content: start;
-  margin: var(--tab-rail-inset) var(--tab-rail-inset) calc(var(--tab-rail-inset) - var(--tab-row-gap));
-  padding: 0;
+  margin: 4px var(--tab-rail-inset) 8px;
+  padding: 0 0 8px;
   border: 0;
-  gap: var(--tab-rail-inset);
+  border-bottom: 1px solid var(--derp-line);
+  gap: 6px;
 }
 .haz-proposal .shell.vertical .pinned-tab-unit {
   flex: 1 0 var(--haz-pin-basis, 34px);
   width: 0;
   height: 34px;
 }
-.haz-proposal .shell .pinned-tabs .tab {
-  width: 34px;
+.haz-proposal .shell.vertical .pinned-tabs .tab {
+  width: 100%;
   height: 34px;
   min-height: 34px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
+  border: 0;
+  border-radius: var(--derp-radius-item);
+  background: var(--derp-panel);
   box-shadow: none;
+  transition: background-color var(--derp-motion-control) var(--derp-ease);
 }
-.haz-proposal .shell .pinned-tabs .tab:hover:not(.active) {
-  background: #ffffff09;
+.haz-proposal .shell.vertical .pinned-tabs .tab:hover:not(.active) {
+  background: var(--derp-raised);
 }
-.haz-proposal .shell .pinned-tabs .tab.active {
-  background: var(--pref-raised);
+.haz-proposal .shell.vertical .pinned-tabs .tab.active {
+  background: var(--derp-hover);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 7%);
 }
-.haz-proposal .shell .pinned-tabs .tab > button {
+.haz-proposal .shell.vertical .pinned-tabs .tab > button:first-child {
   padding: 8px;
   border-radius: 0;
+  justify-content: center;
+}
+
+.haz-proposal .shell.vertical .tab-unit:not(.pinned-tab-unit):not(.split-tab) > .tab {
+  height: 32px;
+  border-radius: var(--derp-radius-item);
+  border: 0;
+  background: transparent;
+  color: var(--derp-muted);
+  transition:
+    background-color var(--derp-motion-control) var(--derp-ease),
+    color var(--derp-motion-control) var(--derp-ease);
+}
+.haz-proposal .shell.vertical .tab-unit:not(.pinned-tab-unit):not(.split-tab) > .tab:hover {
+  background: rgb(255 255 255 / 4.5%);
+  color: var(--derp-text);
+}
+.haz-proposal[data-theme='light'] .shell.vertical .tab-unit:not(.pinned-tab-unit):not(.split-tab) > .tab:hover {
+  background: rgb(0 0 0 / 4.5%);
+}
+.haz-proposal .shell.vertical .tab-unit:not(.pinned-tab-unit):not(.split-tab) > .tab.active {
+  background: var(--derp-raised);
+  color: var(--derp-text);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 6%);
+}
+.haz-proposal .shell.vertical .tab > button:first-child {
+  padding-left: var(--tab-content-inset);
+  padding-right: 4px;
+}
+.haz-proposal .shell.vertical .tab .close-tab {
+  margin-right: 4px;
+}
+.haz-proposal .shell.vertical .tree-child {
+  position: relative;
+  margin-left: var(--tab-child-indent);
+}
+.haz-proposal .shell.vertical .tree-child > button:first-child {
+  padding-left: var(--tab-content-inset);
+}
+.haz-proposal .shell.vertical .new-tab {
+  margin: 2px var(--tab-rail-inset) 4px;
+  padding: 5px 8px;
+  height: 32px;
+  min-height: 32px;
+  border-radius: var(--derp-radius-item);
+  color: var(--derp-muted);
+  font-size: 13px;
+  gap: 6px;
+  transition:
+    background-color var(--derp-motion-control) var(--derp-ease),
+    color var(--derp-motion-control) var(--derp-ease);
+}
+.haz-proposal .shell.vertical .new-tab:hover {
+  background: rgb(255 255 255 / 4.5%);
+  color: var(--derp-text);
+}
+.haz-proposal[data-theme='light'] .shell.vertical .new-tab:hover {
+  background: rgb(0 0 0 / 4.5%);
+}
+
+/* Vertical split tab container */
+.haz-proposal .shell.vertical .split-tab {
+  flex-direction: column;
+  border: 1px solid var(--derp-line);
+  border-radius: 9px;
+  background: var(--derp-panel);
+  overflow: hidden;
+}
+.haz-proposal .shell.vertical .split-tab > .tab {
+  width: auto;
+  height: 32px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--derp-muted);
+  box-shadow: none;
+  transition:
+    background-color var(--derp-motion-control) var(--derp-ease),
+    color var(--derp-motion-control) var(--derp-ease);
+}
+.haz-proposal .shell.vertical .split-tab > .tab > button:first-child {
+  padding-left: 9px;
+}
+.haz-proposal .shell.vertical .split-tab > .tab .close-tab {
+  margin-right: 5px;
+}
+.haz-proposal .shell.vertical .split-tab > .tab + .tab {
+  border-left: 0;
+  border-top: 1px solid var(--derp-line);
+}
+.haz-proposal .shell.vertical .split-tab > .tab:hover:not(:has([aria-selected='true'])) {
+  background: rgb(255 255 255 / 4.5%);
+  color: var(--derp-text);
+}
+.haz-proposal[data-theme='light'] .shell.vertical .split-tab > .tab:hover:not(:has([aria-selected='true'])) {
+  background: rgb(0 0 0 / 4.5%);
+}
+.haz-proposal .shell.vertical .split-tab > .tab:has([aria-selected='true']) {
+  background: var(--derp-raised);
+  color: var(--derp-text);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 6%);
+}
+
+/* ── Horizontal Tabs (with SVG contour fusion) ── */
+.haz-proposal .shell.horizontal {
+  grid-template-rows: 38px 40px minmax(0, 1fr);
+}
+.haz-proposal .shell.horizontal.address-bottom {
+  grid-template-rows: 38px minmax(0, 1fr) 40px;
+}
+.haz-proposal .shell.horizontal.wrap-tabs {
+  grid-template-rows: auto 40px minmax(0, 1fr);
+}
+.haz-proposal .shell.horizontal.wrap-tabs.address-bottom {
+  grid-template-rows: auto minmax(0, 1fr) 40px;
 }
 .haz-proposal .shell.horizontal .tabs {
   padding: 4px 6px;
   gap: 4px;
 }
-.haz-proposal .shell.horizontal {
-  grid-template-rows: 38px 40px minmax(0, 1fr);
-}
 .haz-proposal .shell.horizontal .tab {
   height: 34px;
   width: 200px;
-  border-radius: 8px;
+  border-radius: var(--derp-radius-item);
+  border-color: transparent;
   box-shadow: none;
+  color: var(--haz-tab-muted);
+  transition:
+    background-color var(--derp-motion-control) var(--derp-ease),
+    color var(--derp-motion-control) var(--derp-ease);
+}
+.haz-proposal .shell.horizontal .tab.active {
+  color: var(--haz-tab-text);
+}
+.haz-proposal .shell.horizontal .tab:hover:not(.active) {
+  background: rgb(255 255 255 / 4.5%);
+  color: var(--haz-tab-text);
+}
+.haz-proposal[data-theme='light'] .shell.horizontal .tab:hover:not(.active) {
+  background: rgb(0 0 0 / 5%);
 }
 .haz-proposal .shell.horizontal .tab:after {
   display: none;
 }
-.haz-proposal .shell.horizontal.wrap-tabs {
-  grid-template-rows: auto 40px minmax(0, 1fr);
-}
-.haz-proposal .shell .content-surface {
-  border: 0;
-  border-left: 1px solid var(--pref-line);
-  border-radius: 0;
-  background: var(--pref-panel);
-}
-.haz-proposal .shell.horizontal .content-surface {
-  border-left: 0;
-}
-.haz-proposal .address input {
-  background: #18181b;
-  color: var(--pref-text);
-  border-color: transparent;
-  border-radius: 7px;
-  box-shadow: none;
-}
-.haz-proposal .address input:focus-visible {
-  border-color: var(--pref-focus);
-  outline: 1px solid var(--pref-focus);
-  outline-offset: 0;
-}
-.haz-proposal .new-tab {
-  border-radius: 7px;
-  color: var(--pref-muted);
-  min-height: 34px;
-  padding-left: 8px;
-}
-.haz-proposal .new-tab:hover {
-  background: var(--pref-hover);
-  color: var(--pref-text);
-}
-.haz-proposal .workspace-shortcuts {
-  padding-top: 10px;
-  border-top: 1px solid var(--pref-line);
-  gap: 8px;
-}
-.haz-proposal .workspace-shortcuts button {
-  border-radius: 7px;
-  width: 30px;
-  height: 30px;
-  color: var(--pref-muted);
-}
-.haz-proposal .workspace-shortcuts button[aria-pressed='true'] {
-  color: var(--pref-text);
-  background: var(--pref-raised);
-}
-.haz-proposal .workspace-shortcuts button:hover {
-  background: var(--pref-hover);
-}
-.haz-proposal
-  :is(
-    .browser-menu,
-    .tab-menu,
-    .workspace-popover,
-    .address-palette,
-    .address-suggestions
-  ) {
-  background: var(--pref-panel);
-  color: var(--pref-text);
-  border: 1px solid var(--pref-line);
-  border-radius: 12px;
-  padding: 4px;
-  box-shadow: 0 12px 40px #0006;
-}
-.haz-proposal :is(.browser-menu, .tab-menu) button {
-  border-radius: 7px;
-  min-height: 32px;
-  padding: 7px 10px;
-}
-.haz-proposal :is(.browser-menu, .tab-menu) button:hover {
-  background: var(--pref-hover);
-}
-.haz-proposal :is(.browser-menu, .tab-menu) hr {
-  border-color: var(--pref-line);
-  margin: 4px 6px;
-}
-.haz-proposal .workspace-popover {
-  padding: 16px;
-}
-.haz-proposal .workspace-popover input {
-  background: var(--pref-raised);
-  border-color: var(--pref-control-edge);
-  border-radius: 8px;
-  color: var(--pref-text);
-}
-.haz-proposal .workspace-popover footer .workspace-primary {
-  background: #ededf0;
-  color: #202024;
-  border-color: #ededf0;
-  border-radius: 7px;
-}
-.haz-proposal .shell button:focus-visible,
-.haz-proposal .workspace-popover button:focus-visible {
-  outline: 2px solid var(--pref-focus);
-  outline-offset: -2px;
-}
-.haz-proposal .tab[data-drop='inside'] {
-  outline-color: var(--pref-focus);
-  background: var(--pref-hover);
-}
-.haz-proposal #sidebar-resize:hover {
-  border-color: var(--pref-focus);
-}
-.haz-proposal .tab[data-drop='before'] {
-  box-shadow: 0 -2px var(--pref-focus);
-}
-.haz-proposal .tab[data-drop='after'] {
-  box-shadow: 0 2px var(--pref-focus);
-}
-@media (pointer: coarse) {
-  .haz-proposal .close-tab {
-    opacity: 0.7;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .haz-overflow {
-    scroll-behavior: auto;
-  }
-}
-.haz-proposal .shell.horizontal .tab[data-drop='before'] {
-  box-shadow: -2px 0 var(--pref-focus);
-}
-.haz-proposal .shell.horizontal .tab[data-drop='after'] {
-  box-shadow: 2px 0 var(--pref-focus);
-}
 .haz-proposal .shell.horizontal .tab[data-group]:before {
-  background: var(--pref-control-edge);
+  display: none;
 }
-.haz-proposal .tab-loading {
-  color: var(--pref-text);
+.haz-proposal .shell.horizontal .tab-unit:not(.pinned-tab-unit) {
+  width: 200px;
 }
-.haz-proposal #sidebar-resize[data-resizing],
-.haz-proposal #sidebar-resize:focus-visible {
-  border-color: var(--pref-focus);
-}
-.haz-proposal :is(.browser-menu, .tab-menu) summary:focus-visible {
-  outline-color: var(--pref-focus);
-}
-.haz-proposal .workspace-popover input:focus {
-  outline-color: var(--pref-focus);
-}
-
-/* Keep the real shell's broad button resets from flattening the overflow controls. */
-.haz-proposal .tabs > .haz-scroll {
-  appearance: none;
-  width: 28px;
-  height: 28px;
-  min-height: 28px;
-  padding: 5px;
-  border-radius: 7px;
-  align-items: center;
-  justify-content: center;
-  transform: translateX(var(--haz-entrance, 0px));
-  transition:
-    opacity 160ms ease,
-    transform 160ms ease,
-    background-color 160ms ease;
+.haz-proposal .shell.horizontal .tab-unit.split-tab {
+  width: 400px;
 }
 .haz-proposal .tabs > .haz-contour {
   display: none;
 }
 .haz-proposal .shell.horizontal:not(.wrap-tabs) .tabs {
+  background: var(--haz-tab-bg);
+  border-radius: 12px 12px 0 0;
   padding: 0 4px;
   gap: 2px;
   border-bottom: 0;
   isolation: isolate;
 }
+body.native-shell .shell.horizontal:not(.wrap-tabs) .tabs {
+  border-radius: 0;
+}
+.haz-proposal .shell.horizontal:not(.wrap-tabs) .navigation {
+  background: var(--haz-tab-surface);
+}
 .haz-proposal .shell.horizontal:not(.wrap-tabs) .tabs > .haz-contour {
   display: block;
   z-index: 0;
+}
+.haz-proposal .haz-tab-frame {
+  fill: none;
+  stroke: var(--haz-tab-line);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+.haz-proposal .shell.horizontal .haz-contour line {
+  stroke: var(--haz-tab-line);
 }
 .haz-proposal .shell.horizontal:not(.wrap-tabs) .tab-list {
   height: 38px;
@@ -424,54 +434,73 @@ body.haz-proposal {
   border-radius: 12px 12px 0 0;
   background: transparent;
   position: relative;
+  isolation: isolate;
+}
+.haz-proposal .shell.horizontal:not(.wrap-tabs) .tab > button:first-child {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+.haz-proposal .shell.horizontal:not(.wrap-tabs) .tab .close-tab {
+  margin-bottom: 0;
 }
 .haz-proposal .shell.horizontal:not(.wrap-tabs) .tab.active {
   background: transparent;
   box-shadow: none;
 }
-.haz-proposal .shell.horizontal:not(.wrap-tabs) .tab {
-  isolation: isolate;
+.haz-proposal .shell.horizontal.wrap-tabs .tab.active {
+  background: var(--derp-panel);
+  color: var(--derp-text);
 }
-.haz-proposal .shell.horizontal:not(.wrap-tabs) .tab:hover:not(.active) {
+.haz-proposal .shell.horizontal:not(.wrap-tabs) .split-tab > .tab {
+  border: 0;
+  border-radius: 0;
+}
+.haz-proposal .shell.horizontal:not(.wrap-tabs) .split-tab > .tab:hover:not(:has([aria-selected='true'])) {
+  background: rgb(255 255 255 / 4.5%);
+  color: var(--haz-tab-text);
+}
+.haz-proposal[data-theme='light'] .shell.horizontal:not(.wrap-tabs) .split-tab > .tab:hover:not(:has([aria-selected='true'])) {
+  background: rgb(0 0 0 / 5%);
+}
+.haz-proposal .split-tab > .tab:not(:has([aria-selected='true'])) {
+  color: var(--derp-muted);
+}
+.haz-proposal .split-tab:hover > .tab:not(:hover):not(:has([aria-selected='true'])) {
   background: transparent;
 }
-.haz-proposal
-  .shell.horizontal:not(.wrap-tabs)
-  .tab
-  > button:first-child:before {
+.haz-proposal .shell.horizontal:not(.wrap-tabs) .tab:after,
+.haz-proposal .shell.horizontal .split-tab > .tab + .tab:before,
+.haz-proposal .shell.horizontal .haz-workspace-switch:before {
   content: '';
   position: absolute;
-  inset: 4px 2px;
-  z-index: -1;
-  border-radius: 7px;
-  background: #ffffff0b;
-  opacity: 0;
-  transition: opacity 160ms ease;
-  pointer-events: none;
-}
-.haz-proposal
-  .shell.horizontal:not(.wrap-tabs)
-  .tab:hover:not(.active)
-  > button:first-child:before {
-  opacity: 1;
+  top: 50%;
+  bottom: auto;
+  height: 14px;
+  width: 0;
+  border: 0;
+  border-left: 1px solid var(--haz-tab-line);
+  background: none;
+  transform: translateY(-50%);
 }
 .haz-proposal .shell.horizontal:not(.wrap-tabs) .tab:after {
   display: block;
-  top: 11px;
-  bottom: 11px;
-  background: var(--pref-line);
+}
+.haz-proposal .shell.horizontal .split-tab > .tab + .tab:before {
+  left: 0;
+}
+.haz-proposal .shell.horizontal .split-tab > .tab + .tab:after {
+  display: none;
 }
 .haz-proposal .shell.horizontal .tab:hover:after,
-.haz-proposal
-  .shell.horizontal
-  .tab-unit:has(+ .tab-unit .tab:hover)
-  .tab:after,
-.haz-proposal
-  .shell.horizontal
-  .tab-unit:has(+ .tab-unit .tab.active)
-  .tab:after {
+.haz-proposal .shell.horizontal .tab-unit:has(+ .tab-unit .tab:hover) .tab:after,
+.haz-proposal .shell.horizontal .tab-unit:has(+ .tab-unit .tab.active) .tab:after,
+.haz-proposal .shell.horizontal .tabs[data-contour-animating='true'] .tab:after,
+.haz-proposal .shell.horizontal .tabs[data-contour-animating='true'] .split-tab > .tab + .tab:before,
+.haz-proposal .shell.horizontal .tab-list[data-tab-layout-animating='true'] .tab:after,
+.haz-proposal .shell.horizontal .tab-list[data-tab-layout-animating='true'] .split-tab > .tab + .tab:before {
   visibility: hidden;
 }
+
 .haz-proposal .shell.horizontal .pinned-tabs {
   display: flex;
   align-items: flex-start;
@@ -492,362 +521,17 @@ body.haz-proposal {
   border: 0;
   border-radius: 12px 12px 0 0;
 }
-.haz-proposal .shell.horizontal .pinned-tabs .tab > button {
+.haz-proposal .shell.horizontal .pinned-tabs .tab > button:first-child {
   padding: 11px 12px;
   justify-content: center;
 }
-.haz-proposal .shell.horizontal .pinned-tabs .tab:hover:not(.active) {
-  background: transparent;
-}
-
+.haz-proposal .shell.horizontal .pinned-tabs .tab:hover:not(.active),
 .haz-proposal .shell.horizontal .pinned-tabs .tab.active {
   background: transparent;
 }
 .haz-proposal .shell.horizontal .pinned-tabs .tab:after {
   display: none;
 }
-.haz-proposal .shell.horizontal .new-tab,
-.haz-proposal .shell.horizontal .workspace-shortcuts {
-  align-self: center;
-}
-.haz-proposal .shell.horizontal .tabs > .haz-scroll {
-  margin-top: 2px;
-}
-.haz-proposal .tab,
-.haz-proposal .close-tab {
-  transition:
-    background-color 150ms ease,
-    color 150ms ease,
-    opacity 150ms ease;
-}
-@media (prefers-reduced-motion: reduce) {
-  .haz-proposal .tab,
-  .haz-proposal .close-tab,
-  .haz-proposal .tabs > .haz-scroll {
-    transition: none;
-  }
-}
-
-/* Vertical lists already have a familiar scrollbar; do not float arrows over rows. */
-.haz-proposal .haz-overflow[data-axis='vertical'] {
-  mask-image: none;
-  scrollbar-width: none;
-  scrollbar-color: #45454c transparent;
-  scroll-padding: 8px;
-}
-.haz-proposal .haz-overflow[data-axis='vertical']::-webkit-scrollbar {
-  display: none;
-  width: 0;
-}
-.haz-proposal .haz-overflow[data-axis='vertical']::-webkit-scrollbar-thumb {
-  background: #45454c;
-  border-radius: 4px;
-}
-@media (any-pointer: fine) {
-  .haz-proposal .tabs > .haz-scroll {
-    display: flex;
-  }
-}
-.haz-proposal .shell.horizontal:not(.wrap-tabs) .tab-list,
-.haz-proposal .shell.horizontal:not(.wrap-tabs) .tabs > .new-tab,
-.haz-proposal .shell.horizontal:not(.wrap-tabs) .tabs > .workspace-shortcuts {
-  position: relative;
-  z-index: 1;
-}
-
-.haz-proposal .shell.horizontal .workspace-shortcuts {
-  display: none;
-}
-.haz-workspace-switch {
-  display: none;
-}
-.haz-proposal .shell.horizontal .haz-workspace-switch {
-  display: flex;
-  align-items: center;
-  flex: 0 0 auto;
-  z-index: 5;
-}
-.haz-proposal .tabs .haz-workspace-trigger {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 30px;
-  max-width: 160px;
-  padding: 0 9px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  color: var(--pref-muted);
-  background: transparent;
-  transition:
-    background-color 160ms ease,
-    color 160ms ease;
-}
-.haz-workspace-trigger span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-}
-.haz-workspace-trigger svg {
-  flex-shrink: 0;
-}
-.haz-proposal .tabs .haz-workspace-trigger:hover,
-.haz-proposal .tabs .haz-workspace-trigger[aria-expanded='true'] {
-  background: #ffffff09;
-  color: var(--pref-text);
-}
-.haz-workspace-menu {
-  width: 220px;
-  padding: 5px;
-  border: 1px solid var(--pref-line);
-  border-radius: 12px;
-  background: var(--pref-panel);
-  color: var(--pref-text);
-  box-shadow: 0 12px 40px #0006;
-}
-.haz-proposal .haz-workspace-menu button {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  min-height: 34px;
-  border: 0;
-  border-radius: 7px;
-  padding: 7px 10px;
-  font-size: 13px;
-  text-align: left;
-  transition: background-color 160ms ease;
-}
-.haz-workspace-menu button span:first-child {
-  flex: 1;
-}
-.haz-workspace-menu button:hover,
-.haz-workspace-menu button:focus-visible {
-  background: #ffffff09;
-}
-.haz-workspace-menu hr {
-  margin: 5px 7px;
-  border-color: var(--pref-line);
-}
-.haz-proposal .tabs > .haz-scroll[aria-disabled='false'],
-.haz-proposal .tabs > .haz-scroll[aria-disabled='true']:hover {
-  transform: translateX(0);
-  transition-delay: 0s;
-}
-@media (prefers-reduced-motion: reduce) {
-  .haz-scroll,
-  .haz-proposal .tabs > .haz-scroll,
-  .haz-proposal .shell.horizontal .tab > button:first-child:before {
-    transition: none;
-  }
-}
-.haz-proposal .shell.vertical .workspace-shortcuts {
-  flex-wrap: wrap;
-}
-.haz-proposal .workspace-symbols button[aria-pressed='true'] {
-  color: var(--pref-text);
-  background: var(--pref-raised);
-}
-
-.haz-proposal .shell.horizontal .tab-unit:not(.pinned-tab-unit) {
-  width: 200px;
-}
-.haz-proposal .shell.vertical .tab > button:first-child {
-  padding-left: var(--tab-content-inset);
-  padding-right: 4px;
-}
-.haz-proposal .shell.vertical .tree-child {
-  position: relative;
-  margin-left: var(--tab-child-indent);
-}
-.haz-proposal .shell.vertical .tree-child > button:first-child {
-  padding-left: var(--tab-content-inset);
-}
-.haz-proposal .shell.horizontal .tab[data-group]:before {
-  display: none;
-}
-
-/* A pair keeps both page names and both close actions readable. */
-.haz-proposal .shell.vertical .split-tab {
-  flex-direction: column;
-  border: 1px solid var(--pref-line);
-  border-radius: 9px;
-  overflow: hidden;
-}
-.haz-proposal .shell.vertical .split-tab > .tab {
-  width: auto;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-.haz-proposal .shell.vertical .split-tab > .tab + .tab {
-  border-top: 1px solid var(--pref-line);
-}
-.haz-proposal .shell.vertical .split-tab > .tab:has([aria-selected='true']) {
-  background: var(--pref-raised);
-}
-.haz-proposal .split-tab > .tab:not(:has([aria-selected='true'])) {
-  color: var(--pref-muted);
-}
-.haz-proposal
-  .split-tab:hover
-  > .tab:not(:hover):not(:has([aria-selected='true'])) {
-  background: transparent;
-}
-.haz-proposal .shell.horizontal .tab-unit.split-tab {
-  width: 400px;
-}
-.haz-proposal .shell.horizontal:not(.wrap-tabs) .split-tab > .tab {
-  border: 0;
-  border-radius: 0;
-}
-.haz-proposal .shell.horizontal .split-tab > .tab + .tab:after {
-  display: none;
-}
-.haz-proposal .shell.horizontal .split-tab > .tab + .tab:before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 11px;
-  bottom: 11px;
-  width: 1px;
-  height: auto;
-  background: var(--pref-line);
-}
-.haz-proposal .split-divider {
-  background: var(--pref-line);
-  transition: background-color 150ms ease;
-}
-.haz-proposal .split-divider:hover,
-.haz-proposal .split-divider:focus-visible {
-  background: #777780;
-}
-.haz-proposal
-  .shell.vertical
-  .split-tab
-  > .tab:hover:not(:has([aria-selected='true'])) {
-  background: #ffffff09;
-}
-.haz-proposal
-  .shell.horizontal:not(.wrap-tabs)
-  .split-tab
-  > .tab:hover:not(:has([aria-selected='true']))
-  > button:first-child:before {
-  opacity: 1;
-}
-
-/* Keep the fixed actions compact and make clipped rows read as overflow. */
-.haz-proposal .shell.vertical .workspace-shortcuts {
-  display: none;
-}
-.haz-proposal .shell.vertical .haz-workspace-switch {
-  display: flex;
-  flex: 0 0 auto;
-  margin: auto 6px 6px;
-  padding: 0;
-  border: 0;
-  min-width: 0;
-}
-.haz-proposal .shell.vertical .haz-workspace-trigger {
-  width: 100%;
-  max-width: none;
-  justify-content: flex-start;
-  padding: 0 12px;
-  height: 30px;
-}
-.haz-proposal .shell.vertical .haz-workspace-trigger span {
-  flex: 1;
-  text-align: left;
-}
-.haz-proposal .shell.vertical .tabs {
-  gap: 4px;
-}
-.haz-proposal .shell.vertical .new-tab {
-  margin: 0 6px;
-  padding: 5px 8px;
-  min-height: 30px;
-  font-size: 13px;
-  gap: 6px;
-}
-.haz-proposal
-  .haz-overflow[data-axis='vertical'][data-before='false'][data-after='true'] {
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent);
-}
-.haz-proposal
-  .haz-overflow[data-axis='vertical'][data-before='true'][data-after='false'] {
-  mask-image: linear-gradient(to bottom, transparent, #000 18px);
-}
-.haz-proposal
-  .haz-overflow[data-axis='vertical'][data-before='true'][data-after='true'] {
-  mask-image: linear-gradient(
-    to bottom,
-    transparent,
-    #000 18px,
-    #000 calc(100% - 18px),
-    transparent
-  );
-}
-
-.haz-proposal .shell.horizontal:not(.wrap-tabs) .tab > button:first-child {
-  padding-top: 0;
-  padding-bottom: 0;
-}
-.haz-proposal .shell.horizontal:not(.wrap-tabs) .tab .close-tab {
-  margin-bottom: 0;
-}
-.haz-proposal .shell.horizontal .pinned-tabs .tab > button:first-child {
-  padding: 11px 12px;
-}
-
-.haz-proposal .shell.vertical .pinned-tabs .tab > button:first-child {
-  padding: 8px;
-  justify-content: center;
-}
-
-.haz-proposal .shell.horizontal .tabs > .new-tab {
-  align-self: center;
-  display: flex;
-  width: 28px;
-  min-width: 28px;
-  height: 28px;
-  min-height: 28px;
-  margin: 0 3px 0 0;
-  padding: 6px;
-  justify-content: center;
-  align-items: center;
-}
-.haz-proposal .shell.horizontal .haz-workspace-switch {
-  align-self: flex-start;
-  margin-top: 4px;
-  margin-left: auto;
-  padding-left: 4px;
-}
-
-.haz-proposal[data-theme='light'] .address input {
-  background: #f0f0f2;
-  box-shadow: none;
-}
-
-.haz-proposal .chrome-layout .navigation > .compact-address {
-  background: var(--pref-raised);
-  box-shadow: none;
-  border-radius: 7px;
-  color: var(--pref-text);
-  margin: 4px 2px 0;
-  padding: 0 8px;
-  flex-basis: calc(100% - 4px);
-  width: calc(100% - 4px);
-}
-.haz-proposal .chrome-layout .navigation > .compact-address:hover {
-  background: var(--pref-hover);
-}
-.haz-proposal .compact-address kbd {
-  color: var(--pref-muted);
-}
-.haz-proposal .shell.horizontal.address-bottom {
-  grid-template-rows: 38px minmax(0, 1fr) 40px;
-}
-/* Wrapped rows use the ordinary tab surface rather than the connected contour. */
 .haz-proposal .shell.horizontal.wrap-tabs .pinned-tabs {
   height: 34px;
   padding: 0;
@@ -858,125 +542,85 @@ body.haz-proposal {
   border: 1px solid transparent;
   border-radius: 7px;
 }
-.haz-proposal
-  .shell.horizontal.wrap-tabs
-  .pinned-tabs
-  .tab
-  > button:first-child {
+.haz-proposal .shell.horizontal.wrap-tabs .pinned-tabs .tab > button:first-child {
   padding: 8px 10px;
 }
 .haz-proposal .shell.horizontal.wrap-tabs .pinned-tabs .tab.active {
-  background: var(--pref-raised);
+  background: var(--derp-raised);
 }
 .haz-proposal .shell.horizontal.wrap-tabs .pinned-tabs .tab:hover:not(.active) {
-  background: #ffffff09;
+  background: rgb(255 255 255 / 4.5%);
 }
-
-.haz-proposal .shell.vertical .pinned-tabs .tab {
-  width: 100%;
-}
-.haz-proposal .shell.vertical .pinned-tabs .tab {
-  background: var(--pref-panel);
+.haz-proposal .shell.horizontal .tabs > .new-tab {
+  align-self: center;
+  display: flex;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  min-height: 28px;
+  margin: 0 3px 0 0;
+  padding: 6px;
   border-radius: 7px;
+  justify-content: center;
+  align-items: center;
 }
-.haz-proposal .shell.vertical .pinned-tabs .tab:hover:not(.active) {
-  background: var(--pref-raised);
+.haz-proposal .shell.horizontal .tabs > .new-tab:hover {
+  background: var(--derp-raised);
+  color: var(--derp-text);
 }
-.haz-proposal .shell.vertical .pinned-tabs .tab.active {
-  background: var(--pref-raised);
-}
-
-/* Reference palette and a single separator geometry for the whole strip. */
-.haz-proposal {
-  --haz-tab-bg: #0c0e12;
-  --haz-tab-surface: #202226;
-  --haz-tab-line: #35373b;
-  --haz-tab-muted: #cdcfd3;
-  --haz-tab-text: #fff;
-}
-.haz-proposal .shell.horizontal:not(.wrap-tabs) .tabs {
-  background: var(--haz-tab-bg);
-  border-radius: 12px 12px 0 0;
-}
-.haz-proposal .shell.horizontal:not(.wrap-tabs) .navigation {
-  background: var(--haz-tab-surface);
-}
-.haz-proposal .shell.horizontal:not(.wrap-tabs) .haz-contour path {
-  fill: var(--haz-tab-surface);
-  stroke: var(--haz-tab-line);
-}
-.haz-proposal .haz-tab-frame {
-  fill: none;
-  stroke: var(--haz-tab-line);
-  stroke-width: 1;
-  vector-effect: non-scaling-stroke;
-}
-.haz-proposal .shell.horizontal .haz-contour line {
-  stroke: var(--haz-tab-line);
-}
-.haz-proposal .shell.horizontal .tab {
-  color: var(--haz-tab-muted);
-}
-.haz-proposal .shell.horizontal .tab.active {
-  color: var(--haz-tab-text);
-}
-.haz-proposal .shell.horizontal:not(.wrap-tabs) .tab:after,
-.haz-proposal .shell.horizontal .split-tab > .tab + .tab:before {
-  top: 50%;
-  bottom: auto;
-  height: 14px;
-  width: 1px;
-  transform: translateY(-50%);
-  border: 0;
-  background: var(--haz-tab-line);
-}
-.haz-proposal .shell.horizontal .tabs[data-contour-animating='true'] .tab:after,
-.haz-proposal
-  .shell.horizontal
-  .tabs[data-contour-animating='true']
-  .split-tab
-  > .tab
-  + .tab:before,
-.haz-proposal
-  .shell.horizontal
-  .tab-list[data-tab-layout-animating='true']
-  .tab:after {
-  visibility: hidden;
-}
-
-.haz-proposal .shell.horizontal .haz-workspace-switch {
-  border-left: 0;
+.haz-proposal .shell.horizontal:not(.wrap-tabs) .tab-list,
+.haz-proposal .shell.horizontal:not(.wrap-tabs) .tabs > .new-tab {
   position: relative;
-}
-.haz-proposal .shell.horizontal .haz-workspace-switch:before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 50%;
-  width: 1px;
-  height: 14px;
-  transform: translateY(-50%);
-  background: var(--haz-tab-line);
+  z-index: 1;
 }
 
-.haz-proposal .shell.horizontal:not(.wrap-tabs) .tab:after,
-.haz-proposal .shell.horizontal .split-tab > .tab + .tab:before,
-.haz-proposal .shell.horizontal .haz-workspace-switch:before {
+/* Overflow scroll controls & custom vertical thumb */
+.haz-proposal .tabs > .haz-scroll {
+  appearance: none;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 5px;
+  border-radius: 7px;
+  align-items: center;
+  justify-content: center;
+  transform: translateX(var(--haz-entrance, 0px));
+  transition:
+    opacity 160ms ease,
+    transform 160ms ease,
+    background-color 160ms ease;
+}
+.haz-proposal .shell.horizontal .tabs > .haz-scroll {
+  margin-top: 2px;
+}
+.haz-proposal .tabs > .haz-scroll[aria-disabled='false'],
+.haz-proposal .tabs > .haz-scroll[aria-disabled='true']:hover {
+  transform: translateX(0);
+  transition-delay: 0s;
+}
+@media (any-pointer: fine) {
+  .haz-proposal .tabs > .haz-scroll {
+    display: flex;
+  }
+}
+.haz-proposal .haz-overflow[data-axis='vertical'] {
+  mask-image: none;
+  scrollbar-width: none;
+  scroll-padding: 8px;
+}
+.haz-proposal .haz-overflow[data-axis='vertical']::-webkit-scrollbar {
+  display: none;
   width: 0;
-  border: 0;
-  border-left: 1px solid var(--haz-tab-line);
-  background: none;
 }
-.haz-proposal
-  .shell.horizontal
-  .tab-list[data-tab-layout-animating='true']
-  .split-tab
-  > .tab
-  + .tab:before {
-  visibility: hidden;
+.haz-proposal .haz-overflow[data-axis='vertical'][data-before='false'][data-after='true'] {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent);
 }
-
-/* Narrow painted thumb with an six-pixel drag target at the list edge. */
+.haz-proposal .haz-overflow[data-axis='vertical'][data-before='true'][data-after='false'] {
+  mask-image: linear-gradient(to bottom, transparent, #000 18px);
+}
+.haz-proposal .haz-overflow[data-axis='vertical'][data-before='true'][data-after='true'] {
+  mask-image: linear-gradient(to bottom, transparent, #000 18px, #000 calc(100% - 18px), transparent);
+}
 .haz-scroll-track {
   position: absolute;
   width: 6px;
@@ -993,77 +637,150 @@ body.haz-proposal {
 .haz-scroll-thumb {
   width: 4px;
   margin-left: 1px;
-  background: #45454c;
+  background: rgb(255 255 255 / 16%);
   border-radius: 2px;
   pointer-events: none;
   transition: background-color 150ms ease;
 }
 .haz-scroll-track:hover .haz-scroll-thumb {
-  background: #606068;
+  background: rgb(255 255 255 / 28%);
 }
-
+[data-theme='light'] .haz-scroll-thumb {
+  background: rgb(0 0 0 / 18%);
+}
+[data-theme='light'] .haz-scroll-track:hover .haz-scroll-thumb {
+  background: rgb(0 0 0 / 32%);
+}
 .haz-scroll-track[data-scrolling='true'] {
   opacity: 1;
   pointer-events: auto;
 }
-@media (prefers-reduced-motion: reduce) {
-  .haz-scroll-track {
-    transition: none;
-  }
-}
 
-.haz-proposal .shell.vertical .tab .close-tab {
-  margin-right: 4px;
-}
-.haz-proposal .shell.vertical .split-tab > .tab > button:first-child {
-  padding-left: 9px;
-}
-.haz-proposal .shell.vertical .split-tab > .tab .close-tab {
-  margin-right: 5px;
-}
-
-.haz-proposal .address {
-  display: flex;
-  align-items: center;
-}
-.haz-proposal .address[hidden] {
+/* ── Named Workspace Switcher & Menu ── */
+.haz-proposal .shell.vertical .workspace-shortcuts,
+.haz-proposal .shell.horizontal .workspace-shortcuts {
   display: none;
 }
-.haz-proposal .address input {
-  display: block;
+.haz-workspace-switch {
+  display: none;
 }
-
-.haz-proposal .shell.compact-chrome {
-  grid-template-rows: 78px minmax(0, 1fr);
-}
-.haz-proposal .shell.compact-chrome .navigation {
-  padding: 4px 4px 8px;
-}
-.haz-proposal .shell.compact-chrome:has(.pinned-tabs) {
-  grid-template-rows: auto minmax(0, 1fr);
-}
-.haz-proposal .shell.compact-chrome:has(.pinned-tabs) .navigation {
-  padding-bottom: 0;
-}
-.haz-proposal .shell.compact-chrome .navigation > button:not(.compact-address) {
-  width: min(28px, calc((100% - 12px) / 7));
+.haz-proposal .shell.vertical .haz-workspace-switch {
+  display: flex;
   flex: 0 0 auto;
   min-width: 0;
-  padding-inline: 0;
+  border-top: 1px solid var(--derp-line);
+  margin: auto 0 0;
+  padding: 6px var(--tab-rail-inset);
 }
-
-/* Native page pixels must remain visible beneath translucent dialogs. */
-body.native-shell,
-body.native-shell .shell,
-body.native-shell .shell .content-surface {
+.haz-proposal .shell.horizontal .haz-workspace-switch {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  flex: 0 0 auto;
+  z-index: 5;
+  position: relative;
+  margin: 0 0 0 auto;
+  padding: 0 0 0 6px;
+  border-top: 0;
+  border-left: 0;
+}
+.haz-proposal .shell.horizontal .haz-workspace-switch:before {
+  left: 0;
+}
+.haz-proposal .shell .tabs .haz-workspace-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  max-width: 160px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--derp-radius-item);
   background: transparent;
+  color: var(--derp-muted);
+  font-size: 13px;
+  font-weight: 500;
+  transition:
+    background-color var(--derp-motion-control) var(--derp-ease),
+    color var(--derp-motion-control) var(--derp-ease);
+}
+.haz-proposal .shell.vertical .tabs .haz-workspace-trigger {
+  width: 100%;
+  max-width: none;
+  justify-content: flex-start;
+  padding: 0 9px;
+}
+.haz-proposal .shell.horizontal .tabs .haz-workspace-trigger {
+  height: 30px;
+}
+.haz-workspace-trigger span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.haz-proposal .shell.vertical .haz-workspace-trigger span {
+  flex: 1;
+  text-align: left;
+}
+.haz-workspace-trigger svg {
+  flex-shrink: 0;
+}
+.haz-workspace-trigger svg:first-child {
+  color: var(--badge-color);
+}
+.haz-proposal .shell .tabs .haz-workspace-trigger:hover,
+.haz-proposal .shell .tabs .haz-workspace-trigger[aria-expanded='true'] {
+  background: var(--derp-raised);
+  color: var(--derp-text);
 }
 
-.haz-proposal #content-surface[data-new-tab] {
-  background: #303134;
+.haz-workspace-menu {
+  width: 220px;
+  padding: var(--derp-inset-surface);
+  border: 1px solid var(--derp-line-strong);
+  border-radius: var(--derp-radius-surface);
+  background: var(--derp-panel);
+  color: var(--derp-text);
+  box-shadow: var(--derp-shadow-popover);
 }
-
-.haz-workspace-trigger svg:first-child { color: var(--badge-color); }
+.haz-workspace-menu [role^='menuitem'] {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 32px;
+  border: 0;
+  border-radius: var(--derp-radius-item);
+  padding: 5px 10px;
+  font-size: 13px;
+  font-weight: 450;
+  color: var(--derp-text);
+  text-align: left;
+  transition: background-color 120ms var(--derp-ease), color 120ms var(--derp-ease);
+}
+.haz-workspace-menu [role^='menuitem'] span:first-child {
+  flex: 1;
+}
+.haz-workspace-menu [role^='menuitem']:hover:not(:disabled) {
+  background: var(--derp-raised);
+}
+:root[data-input-method='keyboard'] .haz-workspace-menu [role^='menuitem']:focus-visible {
+  outline: none;
+  background: var(--derp-raised);
+  box-shadow: inset 0 0 0 1px var(--derp-focus-ring);
+}
+.haz-workspace-menu [aria-checked='true'] {
+  background: var(--derp-raised);
+  color: var(--derp-text);
+}
+.haz-workspace-menu [aria-checked='true'] svg {
+  color: var(--derp-accent);
+}
+.haz-workspace-menu hr {
+  border: 0;
+  border-top: 1px solid var(--derp-line);
+  margin: 5px 6px;
+}
 .haz-workspace-menu [data-workspace-id]::before {
   content: '';
   width: 10px;
@@ -1071,4 +788,50 @@ body.native-shell .shell .content-surface {
   border-radius: 50%;
   background: var(--badge-color);
 }
-.haz-proposal .haz-workspace-menu [data-drop="workspace"] { background: var(--badge-bg); }
+.haz-workspace-menu [data-drop='workspace'] {
+  background: var(--badge-bg);
+}
+
+/* Compact chrome adjustments */
+.haz-proposal .shell.compact-chrome {
+  grid-template-rows: 78px minmax(0, 1fr);
+}
+.haz-proposal .shell.compact-chrome:has(.pinned-tabs) {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.haz-proposal .shell.compact-chrome .navigation > button:not(.compact-address) {
+  width: min(28px, calc((100% - 12px) / 7));
+  height: 28px;
+  flex: 0 0 auto;
+  min-width: 0;
+  padding-inline: 0;
+}
+
+.pinned-tabs [role='tab'] {
+  position: relative;
+}
+.pinned-tabs .tab-audio {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 10px;
+  height: 10px;
+}
+
+@media (pointer: coarse) {
+  .haz-proposal .close-tab {
+    opacity: 0.7;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .haz-overflow {
+    scroll-behavior: auto;
+  }
+  .haz-proposal .tab,
+  .haz-proposal .close-tab,
+  .haz-scroll,
+  .haz-proposal .tabs > .haz-scroll,
+  .haz-scroll-track {
+    transition: none;
+  }
+}

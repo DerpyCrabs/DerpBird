@@ -6,6 +6,7 @@ import type { SourceKind } from '../browser/page-sources';
 import { type tabUnits, shellTabLayout, splitFor } from '../browser/splits';
 import type { CapturedCredential } from '../browser/credential-protocol';
 import { list, view } from 'effectweb';
+import { Kbd } from '@derpycrabs/ui';
 import { Button } from './button';
 import ArrowLeft from '@effectweb/lucide/icons/arrow-left';
 import ArrowRight from '@effectweb/lucide/icons/arrow-right';
@@ -38,11 +39,12 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
     const blocked = model.panel === 'blocking' && log?.tabId === active?.id ? log?.entries.filter(row => `${row.url} ${row.kind} ${row.rule ?? ''}`.toLocaleLowerCase().includes(query)).toReversed() ?? [] : [];
     const contextIndex = model.tabMenu ? model.browser.tabs.findIndex(tab => tab.id === model.tabMenu?.tabId) : -1;
     const contextTab = model.browser.tabs[contextIndex];
-    const contextSiblings = contextTab ? model.browser.tabs.filter(tab => tab.parentId === contextTab.parentId && tab.pinned === contextTab.pinned) : [];
+    const contextSplit = splitFor(model.browser, contextTab?.id);
+    const contextPartnerId = contextSplit && contextTab ? (contextSplit.firstTabId === contextTab.id ? contextSplit.secondTabId : contextSplit.firstTabId) : undefined;
+    const contextSiblings = contextTab ? model.browser.tabs.filter(tab => tab.parentId === contextTab.parentId && tab.pinned === contextTab.pinned && tab.id !== contextPartnerId) : [];
     const contextSiblingIndex = contextSiblings.findIndex(tab => tab.id === contextTab?.id);
     const { pinned, regular, parents } = shellTabLayout(model.browser);
     const activeSplit = splitFor(model.browser, active?.id);
-    const contextSplit = splitFor(model.browser, contextTab?.id);
     const openTabMenu = (tabId: string, x: number, y: number) => {
       controller.openTabMenu(tabId, Math.max(8, Math.min(x, window.innerWidth - 250)), Math.max(8, Math.min(y, window.innerHeight - 240)));
 
@@ -55,7 +57,7 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
             data-group-end={tab.parentId && model.browser.tabs[model.browser.tabs.indexOf(tab) + 1]?.parentId !== tab.parentId ? 'true' : undefined}
             draggable={false} onAuxClick={event => { if (event.button === 1) { event.preventDefault(); controller.send({ type: 'tab.close', tabId: tab.id }); } }} onContextMenu={event => { event.preventDefault(); openTabMenu(tab.id, event.clientX, event.clientY); }}>
 
-            <button role="tab" aria-label={tab.title || 'New tab'} aria-busy={tab.loading} data-tab-id={tab.id} onKeyDown={event => {
+            <button type="button" role="tab" aria-label={tab.title || 'New tab'} aria-busy={tab.loading} data-tab-id={tab.id} onKeyDown={event => {
               if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
                 event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); openTabMenu(tab.id, rect.left, rect.bottom);
                 return;
@@ -74,9 +76,9 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
               if (tabId) controller.send({ type: 'tab.activate', tabId, focus: 'tab' });
             }} tabindex={tab.id === model.browser.activeTabId ? 0 : -1} aria-selected={tab.id === model.browser.activeTabId} onClick={() => controller.send({ type: 'tab.activate', tabId: tab.id })} title={model.tabMenu ? undefined : `${tab.title || 'New tab'}\n${tab.url}`}>
               <span class="tab-icon" aria-hidden="true">{tab.loading ? <LoaderCircle class="tab-loading" size={16}/> : tab.favicon ? <img class="tab-favicon" src={tab.favicon} alt=""/> : <File class="tab-placeholder" size={16}/>}</span>
-              <span class="tab-title">{tab.title || 'New tab'}</span>{tab.muted ? <VolumeX size={13} aria-label="Muted"/> : tab.audible ? <Volume2 size={13} aria-label="Playing audio"/> : null}{tab.private ? <span aria-label="Private">◈</span> : null}
+              <span class="tab-title">{tab.title || 'New tab'}</span>{tab.muted ? <VolumeX class="tab-audio" size={13} aria-label="Muted"/> : tab.audible ? <Volume2 class="tab-audio" size={13} aria-label="Playing audio"/> : null}{tab.private ? <span aria-label="Private">◈</span> : null}
             </button>
-            {!tab.pinned ? <button class="close-tab" aria-label={`Close ${tab.title || 'tab'}`} onClick={() => controller.send({ type: 'tab.close', tabId: tab.id })}><X size={13}/></button> : null}
+            {!tab.pinned ? <button type="button" class="close-tab" aria-label={`Close ${tab.title || 'tab'}`} onClick={() => controller.send({ type: 'tab.close', tabId: tab.id })}><X size={13}/></button> : null}
           </div>)}</div>;
     const pins = pinned.length;
     // Compact puts the eight navigation buttons in the sidebar above the address.
@@ -101,7 +103,7 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
         {model.browser.credentialProposal && openCredentials ? <Button variant="ghost" class="credential-suggestion" title={`Password for ${model.browser.credentialProposal.origin}`} onClick={() => openCredentials(model.browser.credentialProposal!)}>Save password?</Button> : null}
         <Button variant="ghost" size="icon" class="proxy-switcher-button" aria-label="Proxy switcher" aria-haspopup="dialog" title={`Proxy · ${model.browser.proxyProfile === 'direct' ? 'Direct connection' : model.browser.proxyProfile === 'system' || !model.browser.proxyProfile ? 'System proxy' : model.browser.proxyProfile}`} disabled={!model.connected || !openProxy || !!active?.private} onClick={() => { controller.setPanel(null); openProxy?.(); }}><Globe size={17}/>{model.browser.proxyProfile && !['direct', 'system'].includes(model.browser.proxyProfile) ? <span class="proxy-active-dot"/> : null}</Button>
         <Button variant="ghost" size="icon" aria-label="Menu" aria-controls="browser-menu-popup" aria-expanded={model.panel === 'menu'} onClick={() => controller.setPanel(model.panel ? null : 'menu')}><Menu size={17}/></Button>
-        {compact ? <button class="compact-address" id="compact-location" aria-label="Open address palette" title={active?.url || 'Search or enter address'} onClick={() => controller.openAddressPalette()}><Globe size={15}/><span>{active?.url && active.url !== 'about:blank' ? active.url.replace(/^https?:\/\//, '').split('/')[0] : 'Search or enter address'}</span><kbd>Ctrl L</kbd></button> : null}
+        {compact ? <button type="button" class="compact-address" id="compact-location" aria-label="Open address palette" title={active?.url || 'Search or enter address'} onClick={() => controller.openAddressPalette()}><Globe size={15}/><span>{active?.url && active.url !== 'about:blank' ? active.url.replace(/^https?:\/\//, '').split('/')[0] : 'Search or enter address'}</span><Kbd>Ctrl L</Kbd></button> : null}
       </header>
       <aside class="tabs" aria-label="Tabs">
         <div class="tab-list" role="tablist" aria-orientation={model.layout}>
@@ -145,9 +147,9 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
         const command=model.browser.scriptCommands?.find(command=>command.accessKey && command.accessKey.toLocaleLowerCase()===event.key.toLocaleLowerCase());
         if(command){event.preventDefault();controller.executeScriptCommand(command,event);}
       }}>
-        <Button role="menuitem" variant="ghost" aria-label="New window" disabled={!model.connected} onClick={() => { controller.send({ type: 'window.new', private: false }); controller.setPanel(null); }}>New window <kbd>Ctrl N</kbd></Button>
-        <Button role="menuitem" variant="ghost" aria-label="Private window" disabled={!model.connected} onClick={() => { controller.send({ type: 'window.new', private: true }); controller.setPanel(null); }}>Private window <kbd>Ctrl Shift N</kbd></Button>
-        <Button role="menuitem" variant="ghost" disabled={!model.connected} onClick={() => { controller.send({ type: 'tab.reopen' }); controller.setPanel(null); }}>Reopen closed tab <kbd>Ctrl Shift T</kbd></Button>
+        <Button role="menuitem" variant="ghost" aria-label="New window" disabled={!model.connected} onClick={() => { controller.send({ type: 'window.new', private: false }); controller.setPanel(null); }}>New window <Kbd>Ctrl N</Kbd></Button>
+        <Button role="menuitem" variant="ghost" aria-label="Private window" disabled={!model.connected} onClick={() => { controller.send({ type: 'window.new', private: true }); controller.setPanel(null); }}>Private window <Kbd>Ctrl Shift N</Kbd></Button>
+        <Button role="menuitem" variant="ghost" disabled={!model.connected} onClick={() => { controller.send({ type: 'tab.reopen' }); controller.setPanel(null); }}>Reopen closed tab <Kbd>Ctrl Shift T</Kbd></Button>
         {model.browser.workspaces ? <Button role="menuitem" variant="ghost" aria-label="New workspace" onClick={() => { controller.setPanel(null); controller.openWorkspaceEditor(); }}>New workspace</Button> : null}
         <hr/>
         <div class="zoom-controls" role="group" aria-label="Page zoom">
@@ -155,9 +157,9 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
           <Button role="menuitem" variant="ghost" disabled={!active} title="Reset zoom" onClick={() => tabCommand('tab.zoom-reset')}>{Math.round((active?.zoom ?? 1) * 100)}%</Button>
           <Button role="menuitem" variant="ghost" disabled={!active} aria-label="Zoom in" onClick={() => tabCommand('tab.zoom-in')}>+</Button>
         </div>
-        <Button role="menuitem" variant="ghost" disabled={!active} onClick={() => { controller.setPanel(null); tabCommand('tab.find'); }}>Find in page <kbd>Ctrl F</kbd></Button>
-        <Button role="menuitem" variant="ghost" disabled={!active} onClick={() => { controller.setPanel(null); tabCommand('tab.bookmark'); }}>Bookmark page <kbd>Ctrl D</kbd></Button>
-        <Button role="menuitem" variant="ghost" aria-label="Inspect" disabled={!active || !model.connected} onClick={() => { controller.setPanel(null); tabCommand('tab.inspect'); }}>Inspect <kbd>F12</kbd></Button>
+        <Button role="menuitem" variant="ghost" disabled={!active} onClick={() => { controller.setPanel(null); tabCommand('tab.find'); }}>Find in page <Kbd>Ctrl F</Kbd></Button>
+        <Button role="menuitem" variant="ghost" disabled={!active} onClick={() => { controller.setPanel(null); tabCommand('tab.bookmark'); }}>Bookmark page <Kbd>Ctrl D</Kbd></Button>
+        <Button role="menuitem" variant="ghost" aria-label="Inspect" disabled={!active || !model.connected} onClick={() => { controller.setPanel(null); tabCommand('tab.inspect'); }}>Inspect <Kbd>F12</Kbd></Button>
         {list(['styles', 'scripts'] as const, kind => {
           const page = model.pageSources;
           const count = page && page.tabId === active?.id && page.url === active?.url ? page[kind].filter(item => item.enabled).length : 0;
@@ -174,12 +176,12 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
         {model.browser.scriptCommands?.length ? <details class="script-command-menu">
           <summary role="menuitem">Script commands <span>{model.browser.scriptCommands.length}</span></summary>
           <div>{list(model.browser.scriptCommands,command=>command.id,command=><Button role="menuitem" variant="ghost" title={command.title || command.script} onClick={event=>controller.executeScriptCommand(command,event)}>
-            <span><strong>{command.label}</strong><small>{command.script}</small></span>{command.accessKey?<kbd>{command.accessKey}</kbd>:null}
+            <span><strong>{command.label}</strong><small>{command.script}</small></span>{command.accessKey?<Kbd>{command.accessKey}</Kbd>:null}
           </Button>)}</div>
         </details> : null}
         <hr/>
-        <Button role="menuitem" variant="ghost" aria-label="History" disabled={!model.connected} onClick={() => controller.openPage('history')}>History <kbd>Ctrl H</kbd></Button>
-        <Button role="menuitem" variant="ghost" aria-label="Downloads" disabled={!model.connected} onClick={() => controller.openPage('downloads')}>Downloads <kbd>Ctrl J</kbd></Button>
+        <Button role="menuitem" variant="ghost" aria-label="History" disabled={!model.connected} onClick={() => controller.openPage('history')}>History <Kbd>Ctrl H</Kbd></Button>
+        <Button role="menuitem" variant="ghost" aria-label="Downloads" disabled={!model.connected} onClick={() => controller.openPage('downloads')}>Downloads <Kbd>Ctrl J</Kbd></Button>
         <Button role="menuitem" variant="ghost" aria-label="Bookmarks" disabled={!model.connected} onClick={() => controller.openPage('bookmarks')}>Bookmarks</Button>
         <Button role="menuitem" variant="ghost" disabled={!model.connected || !openImport || !!active?.private} onClick={() => { controller.setPanel(null); openImport?.(); }}>Import browser data</Button>
         <Button role="menuitem" variant="ghost" aria-label="Passwords" disabled={!model.connected || !openCredentials || !!active?.private} onClick={() => { controller.setPanel(null); openCredentials?.(); }}>Passwords</Button>
@@ -205,7 +207,7 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
           <Button type="submit">Save rule</Button><Button type="button" variant="ghost" onClick={() => controller.send({ type: 'blocking.picker-cancel', tabId: model.browser.filterProposal!.tabId })}>Cancel</Button>
         </form>
       </ShellDialog> : null}
-      {model.error ? <div class="error" role="alert"><span>{model.error}</span><button aria-label="Dismiss notification" onClick={controller.dismissError}><X size={15}/></button></div> : null}
+      {model.error ? <div class="error" role="alert"><span>{model.error}</span><button type="button" aria-label="Dismiss notification" onClick={controller.dismissError}><X size={15}/></button></div> : null}
     </main>;
   });
 }

@@ -44,6 +44,7 @@
     "test:agent:captures": "bun scripts/test-agent-captures.ts"
   },
   "dependencies": {
+    "@derpycrabs/ui": "file:../DerpUI",
     "@effectweb/base-ui": "0.16.1",
     "@effectweb/lucide": "0.16.1",
     "@effectweb/shadcn": "0.16.1",

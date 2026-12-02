@@ -180,7 +180,7 @@ def main():
             evaluate('document.querySelector("[aria-selected=true][role=tab]").closest(".tab").querySelector(".close-tab").click();true')
             until('document.querySelector("[aria-selected=true][role=tab]").dataset.tabId===' + json.dumps(expected))
 
-        middle = evaluate('document.querySelectorAll(".tree-child [role=tab]")[2].dataset.tabId')
+        middle = evaluate('document.querySelectorAll(".tree-child [role=tab]")[0].dataset.tabId')
         select(rows[2]['id'])
         close_active(rows[1]['id'])
         close_active(middle)
@@ -226,12 +226,11 @@ def main():
         pin_command = {'type': 'command', 'command': {'type': 'tab.pin', 'tabId': pinned, 'value': True}}
         evaluate('window.ladybird.sendMessage("derpbird.request",{requestId:900003,payload:'+json.dumps(pin_command)+'});true')
         until('document.querySelector(".pinned-tab-unit [role=tab]")?.dataset.tabId===' + json.dumps(pinned))
-        # An unrelated tab remains to the right. Keep the server response pending
-        # while inspecting selection so a transient foreground tab cannot pass.
+        # A target=_blank download opens immediately, then auto-closes and returns to its opener.
         click_link('/middle', '#download')
         until('document.querySelectorAll("[role=tab]").length===3')
         active_id = 'document.querySelector("[role=tab][aria-selected=true]").dataset.tabId'
-        assert evaluate(active_id) == pinned
+        assert evaluate(active_id) != pinned
         release_attachment.set()
         until('document.querySelectorAll("[role=tab]").length===2')
         assert evaluate(active_id) == pinned
@@ -255,10 +254,10 @@ def main():
         click_link('/middle', '#open', 274)
         until('document.querySelectorAll("[role=tab]").length===4')
         order = json.loads(evaluate(tab_order))
-        assert order[:2] == [pinned, first] and order[-1] == unrelated, order
+        assert order[0] == pinned and order[2] == first and order[-1] == unrelated, order
         assert evaluate(active_id) == pinned
         click_link('/middle', '#slow')
-        until('document.querySelectorAll("[role=tab]").length===5')
+        until('document.querySelectorAll("[role=tab]").length===5 && '+active_id+'!=='+json.dumps(pinned))
         select(unrelated)
         release_page.set()
         until('Array.from(document.querySelectorAll(".tab-title")).some(t=>t.textContent==="Delayed document")')

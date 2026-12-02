@@ -16,6 +16,12 @@ target_link_libraries(test-content-surface PRIVATE Qt6::Core Qt6::Gui)
 target_compile_options(test-content-surface PRIVATE -Wall -Wextra -Werror)
 add_test(NAME content-surface-lifecycle COMMAND test-content-surface)
 
+add_executable(test-tab-policy tab-policy.cpp)
+target_include_directories(test-tab-policy PRIVATE ../../native/Qt)
+target_link_libraries(test-tab-policy PRIVATE Qt6::Core)
+target_compile_options(test-tab-policy PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+add_test(NAME tab-lifecycle-policy COMMAND test-tab-policy)
+
 set(DERPBIRD_ENGINE_BUILD "" CACHE PATH "Configured Ladybird build with compiled LibURL and AK")
 if(DERPBIRD_ENGINE_BUILD)
     set(ENGINE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../vendor/ladybird")

@@ -1,4 +1,4 @@
-import type { ConsoleRecord, DevToolsPort, DOMRecord, RequestRecord, SourceRecord, DevToolsUpdate } from './model';
+import type { ConsoleRecord, DevToolsPort, DOMRecord, RequestRecord, SourceRecord, DevToolsUpdate, PreviewOptions, PreviewPage } from './model';
 
 export interface DevToolsTransport {
   devtoolsRequest(payload: Record<string, unknown>): Promise<unknown>;
@@ -111,8 +111,23 @@ export async function connectDevTools(transport: DevToolsTransport, onAppDownloa
     if(initial===null){unsubscribe();return null;}
     port={requests:[],elements:[],sources:[],messages:[],
       ...(record(initial).dock!==undefined?{setDock:async(position: import("./model").DockPosition)=>{await transport.devtoolsRequest({type:"devtools.dock",position});},pickElement:async()=>{await transport.devtoolsRequest({type:"devtools.pick"});},dismiss:async()=>{await transport.devtoolsRequest({type:"devtools.dismiss"});}}:{}),
+      ...(record(initial).pagedPreview===true ? {preview:async(id:string, options:PreviewOptions)=>{
+        const result=await transport.devtoolsRequest({type:'devtools.preview',id,...options});
+        return result as PreviewPage | null;
+      }} : {}),
       response:async id=>{
-        const value=await transport.devtoolsRequest({type:'devtools.response',id});
+        let value=await transport.devtoolsRequest({type:'devtools.response',id,offset:0});
+        const parts:string[]=[];
+        let offset=0;
+        while(typeof value!=='string' && typeof record(value).text==='string'){
+          const chunk=record(value);
+          parts.push(chunk.text);
+          if(chunk.complete===true)return parts.join('');
+          if(!chunk.text.length || chunk.complete!==false)throw Error('Incomplete response chunk');
+          offset+=chunk.text.length;
+          value=await transport.devtoolsRequest({type:'devtools.response',id,offset});
+        }
+        if(parts.length)throw Error('Invalid response chunk');
         if(typeof value==='string')return value;
         const image=record(value);
         if(image.encoding!=='base64'||!/^image\/[a-z0-9.+-]+$/.test(text(image.mimeType))||typeof image.bytes!=='number'||image.bytes<0||image.bytes>8388608||(text(image.data).length%4!==0||! /^[A-Za-z0-9+/]*={0,2}$/.test(image.data)))throw Error('Invalid image response');
@@ -121,6 +136,7 @@ export async function connectDevTools(transport: DevToolsTransport, onAppDownloa
       evaluate:async expression=>text(await transport.devtoolsRequest({type:'devtools.evaluate',expression})),
       source:async id=>text(await transport.devtoolsRequest({type:'devtools.source',id})),
       setPanel:async panel=>{await transport.devtoolsRequest({type:'devtools.panel',panel});},
+      clearHighlight:async()=>{await transport.devtoolsRequest({type:"devtools.clearHighlight"});},
       selectElement:async id=>{await transport.devtoolsRequest({type:'devtools.select',id});},
       clearRequests:async()=>{await transport.devtoolsRequest({type:'devtools.clear'});requests.clear();},
       refresh:async()=>{await transport.devtoolsRequest({type:'devtools.refresh'});},

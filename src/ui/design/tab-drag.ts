@@ -120,9 +120,15 @@ export function tabDragPreview(controller: ShellController) {
       if (inside && !tabId && y >= area.bottom && !source.pinned) {
         tabId = browser.tabs.findLast(tab => !tab.pinned && !tab.parentId && tab.id !== sourceId)?.id;
       } else if (tabId) {
+        const targetTab = browser.tabs.find(t => t.id === tabId);
         const before = browser.tabs.findIndex(t => t.id === tabId) < browser.tabs.indexOf(source);
         placement = before ? 'before' : 'after';
         if (!source.pinned && x-downX >= 24 && canDropTab(browser.tabs, sourceId, tabId, 'inside')) placement = 'inside';
+        else if (!source.parentId && targetTab?.parentId) {
+          // Keep top-level vertical drags out of groups unless the user explicitly indents right.
+          tabId = targetTab.parentId;
+          placement = before ? 'before' : 'after';
+        }
       }
       if (!tabId || !canDropTab(browser.tabs, sourceId, tabId, placement)) tabId = undefined;
       draw(tabId, placement);

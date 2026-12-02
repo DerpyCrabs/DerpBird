@@ -52,6 +52,7 @@ export function openCredentialManager(
           .filter((item) => item.origin === capture.origin && item.username === capture.username)
           .map((item) => {
             const button = document.createElement('button');
+            button.type = 'button';
             button.className = 'pref-button';
             button.textContent = 'Update password for ' + (item.username || 'unnamed login');
             button.disabled = m.busy;
@@ -71,7 +72,7 @@ export function openCredentialManager(
         ...matches.slice(0, 100).map((item) => {
           const row = document.createElement('div');
           row.className = 'tool-item';
-          row.innerHTML = '<button class="tool-edit"><strong></strong><small></small></button>';
+          row.innerHTML = '<button type="button" class="tool-edit"><strong></strong><small></small></button>';
           row.querySelector('strong')!.textContent = item.origin.startsWith('http://')
             ? item.origin
             : new URL(item.origin).host;
@@ -97,6 +98,7 @@ export function openCredentialManager(
         ...exceptions.slice(0, 100).map((origin) => {
           const row = document.createElement('div');
           const button = document.createElement('button');
+          button.type = 'button';
           button.className = 'pref-button';
           button.textContent = 'Allow';
           button.setAttribute('aria-label', 'Allow prompts for ' + origin);

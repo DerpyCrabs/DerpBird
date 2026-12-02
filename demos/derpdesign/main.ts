@@ -46,7 +46,9 @@ runScenario(async ({conditions})=>{
  const proxyFixture=conditions.proxyDemo?createProxyFixture(conditions):undefined;
  let downloads: Awaited<ReturnType<typeof import('./collections/download-menu').mountDownloads>> | undefined;
  const port={...fixture.port,request:async(command:any)=>{if(command.type==='browser.open-page' && command.page==='downloads' && downloads){downloads.open();return;}if(command.type==='tab.inspect'){await openTools();return;}if(command.type==='tab.reload')proxyFixture?.reload();const result=await fixture.port.request(command);if(command.type==='tab.create'&&!command.url)focusAddress(document,controller);return result;}};
- let proxy:any={revision:1,active:'system',options:{schemaVersion:2,'+Office':{name:'Office',profileType:'FixedProfile',color:'#6b94c4',fallbackProxy:{scheme:'http',host:'proxy.example.test',port:8080},bypassList:[]}}};
+ let proxy:any=conditions.proxySettingsRich
+  ? {revision:1,active:'Auto Switch',options:{schemaVersion:2,'+Auto Switch':{name:'Auto Switch',profileType:'SwitchProfile',color:'#8ebaa5',defaultProfileName:'direct',rules:[{condition:{conditionType:'HostWildcardCondition',pattern:'*.internal.example.test'},profileName:'Office'},{condition:{conditionType:'HostWildcardCondition',pattern:'*.cdn.example.net'},profileName:'Office'},{condition:{conditionType:'UrlWildcardCondition',pattern:'*://api.example.test/v2/*'},profileName:'Office'},{condition:{conditionType:'HostWildcardCondition',pattern:'localhost'},profileName:'direct'}]},'+Office':{name:'Office',profileType:'FixedProfile',color:'#6b94c4',fallbackProxy:{scheme:'http',host:'proxy.example.test',port:8080},bypassList:[{conditionType:'BypassCondition',pattern:'<local>'}]}}}
+  : {revision:1,active:'system',options:{schemaVersion:2,'+Office':{name:'Office',profileType:'FixedProfile',color:'#6b94c4',fallbackProxy:{scheme:'http',host:'proxy.example.test',port:8080},bypassList:[]}}};
  let manager:any;
  const show=()=>{if(manager){manager.toggle();return;}manager=openProxyManager(document.querySelector('#style-manager-host')!,proxyFixture?.port??{get:async()=>structuredClone(proxy),replace:async(s:any)=>{proxy={...structuredClone(s),revision:proxy.revision+1};return structuredClone(proxy)}},()=>{manager=undefined},'https://example.test/0')};
  if(conditions.workspaceDemo)fixture.enableWorkspaces(conditions.singleDefault===true,conditions.pinCount===9?9:3);
@@ -66,7 +68,7 @@ runScenario(async ({conditions})=>{
  const mounted=mount(document.querySelector('#app')!,shellView(controller,sources?()=>sources.manage('styles'):undefined,sources?()=>sources.manage('scripts'):undefined,passwords?.open,undefined,undefined,show,sources?.open),controller.source);
  await controller.ready;
  sources?.refresh();
- const beginTabDrag = conditions.interactiveTabDrag
+ const beginTabDrag = conditions.interactiveTabDrag !== false
   ? (await import('@bird/ui/design/tab-drag')).tabDragPreview(controller)
   : undefined;
  const stopInteractions=observeSplitInteractions(document,controller,beginTabDrag,fixture.moveToWorkspace);
@@ -88,5 +90,11 @@ runScenario(async ({conditions})=>{
  const stopGallery=typeof conditions.dialogGroup==='string'?(await import('./dialogs/gallery')).mountGallery(conditions.dialogGroup,controller,fixture.setDialog):undefined;
  passwords?.open();
  if(conditions.manager)show();
+ if(conditions.openMenu==='menu')controller.setPanel('menu');
+ if(conditions.openMenu==='palette')controller.openAddressPalette();
+ if(conditions.openMenu==='tab-menu'){const id=controller.state().browser.activeTabId;if(id)controller.openTabMenu(id,170,130);}
+ if(conditions.openMenu==='scripts'){setTimeout(()=>sources?.open('scripts'),150);}
+ if(conditions.openFailedRequests){setTimeout(()=>document.querySelector<HTMLButtonElement>('#site-proxy-failures')?.click(),180);}
+ if(conditions.openProxySettings){setTimeout(()=>document.querySelector<HTMLButtonElement>('.proxy-popup-settings')?.click(),180);}
  return()=>{stopGallery?.();passwords?.dispose();downloads?.dispose();stopSettingsTab?.();stopMenuWatch();sources.dispose();browserUI();stopInteractions();stopResize();stopDismissal();document.removeEventListener('keydown',focusKey);layoutDemo?.();activityDemo?.();tools?.dispose();splitDemo?.();manager?.dispose();mounted.dispose();void controller.close();fixture.dispose()};
 });

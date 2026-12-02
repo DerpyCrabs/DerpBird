@@ -4,12 +4,13 @@ import Search from '@effectweb/lucide/icons/search';
 import ChevronRight from '@effectweb/lucide/icons/chevron-right';
 import Settings from '@effectweb/lucide/icons/settings';
 import ArrowLeft from '@effectweb/lucide/icons/arrow-left';
+import { Kbd } from '@derpycrabs/ui';
 import { LayoutSettings as renderLayoutSettings } from '../BrowserLayout';
 import {
-  PreferenceSection as renderSection,
-  PreferenceField as renderField,
-  PreferenceCheckbox as renderCheckbox,
-  PreferencesDialog as renderDialog,
+  PreferenceSection,
+  PreferenceField,
+  PreferenceCheckbox,
+  PreferencesDialog,
 } from '../PreferencesPrimitives';
 import type { ShellController, ChromeLayout } from '../../browser/controller';
 import '../browser-layout-settings.css';
@@ -17,11 +18,7 @@ import './tabs.css';
 import './settings.css';
 import './toolbar.css';
 
-const LayoutSettings = view(renderLayoutSettings),
-  PreferenceSection = view(renderSection),
-  PreferenceField = view(renderField),
-  PreferenceCheckbox = view(renderCheckbox),
-  PreferencesDialog = view(renderDialog);
+const LayoutSettings = view(renderLayoutSettings);
 
 type BrowserPage = 'start' | 'appearance' | 'tabs' | 'workspaces';
 interface BrowserPageOptions {
@@ -131,6 +128,7 @@ export function mountBrowserPages(
             <header>
               <span class="haz-wordmark">DerpBird</span>
               <button
+                type="button"
                 class="pref-icon-button"
                 aria-label="Open settings"
                 onClick={() =>
@@ -146,16 +144,18 @@ export function mountBrowserPages(
               <p class="haz-eyebrow">{m.name}</p>
               <h1>Where to next?</h1>
               <button
+                type="button"
                 class="haz-search"
                 onClick={() => controller.openAddressPalette()}
               >
                 <Search size={18} />
                 <span>Search or enter address</span>
-                <kbd>Ctrl L</kbd>
+                <Kbd>Ctrl L</Kbd>
               </button>
               <nav class="haz-favorites" aria-label="Pinned sites">
                 {list(m.tabs.filter((t) => t.pinned), t => t.id, (t) => (
                     <button
+                      type="button"
                       onClick={() =>
                         controller.send({ type: 'tab.activate', tabId: t.id })
                       }
@@ -169,6 +169,7 @@ export function mountBrowserPages(
               <div class="haz-reading-list">
                 {list(m.tabs.filter((t) => !t.pinned).slice(0, 5), t => t.id, (t) => (
                     <button
+                      type="button"
                       onClick={() =>
                         controller.send({ type: 'tab.activate', tabId: t.id })
                       }
@@ -188,6 +189,7 @@ export function mountBrowserPages(
             <header class="haz-settings-heading">
               <div>
                 <button
+                  type="button"
                   class="pref-icon-button"
                   aria-label="Back to new tab"
                   onClick={() =>
@@ -206,6 +208,7 @@ export function mountBrowserPages(
               <nav class="haz-settings-nav" aria-label="Settings categories">
                 {list(categories, ([id]) => id, ([id, label]) => (
                   <button
+                    type="button"
                     aria-current={m.page === id ? 'page' : undefined}
                     onClick={() => owner.patch({ page: id })}
                   >
@@ -213,7 +216,7 @@ export function mountBrowserPages(
                   </button>
                 ))}
                 {options.onOpenAllSettings ? (
-                  <button onClick={options.onOpenAllSettings}>
+                  <button type="button" onClick={options.onOpenAllSettings}>
                     All browser settings
                   </button>
                 ) : null}
@@ -248,6 +251,7 @@ export function mountBrowserPages(
                       >
                         {list(['dark', 'light'] as const, (t) => (
                           <button
+                            type="button"
                             aria-pressed={m.theme === t}
                             onClick={() => setTheme(t)}
                           >
@@ -336,6 +340,7 @@ export function mountBrowserPages(
                           <p>{m.tabs.length} tabs</p>
                         </div>
                         <button
+                          type="button"
                           id="rename-workspace"
                           class="pref-button"
                           onClick={openRename}
@@ -348,6 +353,7 @@ export function mountBrowserPages(
                       <div class="haz-workspace-list">
                         {list(m.workspaces?.items ?? [], w => w.id, (w) => (
                             <button
+                              type="button"
                               class="pref-button"
                               onClick={() => controller.switchWorkspace(w.id)}
                               aria-pressed={

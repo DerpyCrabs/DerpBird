@@ -5,6 +5,7 @@
     "": {
       "name": "derpbird",
       "dependencies": {
+        "@derpycrabs/ui": "file:../DerpUI",
         "@effectweb/base-ui": "0.16.1",
         "@effectweb/lucide": "0.16.1",
         "@effectweb/shadcn": "0.16.1",
@@ -36,6 +37,8 @@
   },
   "packages": {
     "@derpdesign/harness": ["@derpdesign/harness@file:../DerpDesign/packages/harness", {}],
+
+    "@derpycrabs/ui": ["@derpycrabs/ui@file:../DerpUI", { "devDependencies": { "@effectweb/base-ui": "0.16.1", "@effectweb/lucide": "0.16.1", "@types/bun": "1.4.4", "effect": "4.1.0", "effectweb": "0.16.1", "happy-dom": "21.0.4", "typescript": "7.0.2" }, "peerDependencies": { "@effectweb/base-ui": ">=0.16.0", "@effectweb/lucide": ">=0.16.0", "effectweb": ">=0.16.0" }, "optionalPeers": ["@effectweb/base-ui", "@effectweb/lucide", "effectweb"] }],
 
     "@effectweb/base-ui": ["@effectweb/base-ui@0.16.1", "", { "peerDependencies": { "effect": "^4.0.0", "effectweb": "0.16.1" } }, "sha512-s4G34P27mNUV18lyo1x4jvmgrPtfHVsGX+S2dCN0NFVBcCBBjCLifAR6mhq90VG6jydYDEATqYIOVK3sL7YlIQ=="],
 

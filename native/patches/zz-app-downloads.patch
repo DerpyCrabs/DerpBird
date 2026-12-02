@@ -57,26 +57,6 @@
 -        move(on_response_finished));
 +        move(on_response_finished), view().view_id());
      if (!is_download_in_progress(file_downloader, download_id))
---- a/Libraries/LibWebView/ViewImplementation.cpp
-+++ b/Libraries/LibWebView/ViewImplementation.cpp
-@@ -6098,7 +6098,7 @@
-         if (auto download_path = Application::the().default_path_for_downloaded_file(suggested_filename); !download_path.is_error())
--            Application::the().file_downloader().download_file(is_private(), url, download_path.release_value(), FileDownloader::MayReplaceDestination::No);
--        return;
--    }
--
--    Application::the().path_for_downloaded_file(suggested_filename)->when_resolved([is_private = is_private(), url](auto const& download_path) {
-+            Application::the().file_downloader().download_file(is_private(), url, download_path.release_value(), FileDownloader::MayReplaceDestination::No, {}, view_id());
-+        return;
-+    }
-+
-+    Application::the().path_for_downloaded_file(suggested_filename)->when_resolved([is_private = is_private(), url, source_view_id = view_id()](auto const& download_path) {
-         // NB: A file at a path the user chose was there when the user chose to replace it, as saving asks before replacing.
-@@ -6107,3 +6107,3 @@
-             : FileDownloader::MayReplaceDestination::No;
--        Application::the().file_downloader().download_file(is_private, url, download_path, may_replace_destination);
-+        Application::the().file_downloader().download_file(is_private, url, download_path, may_replace_destination, {}, source_view_id);
-     });
 --- a/Services/Hub/HubClient.ipc
 +++ b/Services/Hub/HubClient.ipc
 @@ -100,2 +100,3 @@

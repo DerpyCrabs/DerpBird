@@ -2,7 +2,6 @@ import { mountProcessTable } from './ShellProcessTable';
 import { mountValuePicker } from './ShellValuePicker';
 import { mountBookmarkFields } from './ShellBookmarkFields';
 import type { ShellController } from '../browser/controller';
-import './preferences-primitives.css';
 import './shell-dialog.css';
 
 export function mountShellDialogs(controller: ShellController) {

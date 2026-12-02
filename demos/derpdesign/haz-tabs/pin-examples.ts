@@ -4,7 +4,6 @@ import {createController} from '@bird/browser/controller';
 import {canDropTab} from '@bird/browser/tab-tree';
 import {createBirdFixture} from '../fixture';
 import {observePinLayout} from './pin-layout';
-import '@bird/ui/preferences-primitives.css';
 import './tabs.css';
 import './pin-examples.css';
 export async function mountPinExamples(root:HTMLElement){

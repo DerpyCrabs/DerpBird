@@ -10,20 +10,25 @@
 .haz-proposal .shell.vertical .drag-projection { overflow: hidden; scrollbar-width: none; }
 .haz-proposal .shell.vertical .tab.drag-lifted {
   z-index: 101;
-  color: var(--pref-text);
-  background: var(--pref-raised);
-  box-shadow: 0 3px 10px #0005;
-  opacity: .94;
+  border-radius: var(--derp-radius-item);
+  color: var(--derp-text);
+  background: var(--derp-raised);
+  box-shadow: 0 10px 28px rgb(0 0 0 / 48%), inset 0 1px 0 rgb(255 255 255 / 8%);
+  opacity: 0.94;
 }
 .haz-proposal .drag-pin .tab-title { display: none; }
 .haz-proposal .drag-pin > button:first-child { justify-content: center; }
 .haz-proposal .shell.vertical .drag-projection .drag-slot {
-  background: var(--pref-raised);
-  opacity: .55;
+  border-radius: var(--derp-radius-item);
+  background: rgb(255 255 255 / 5%);
+  opacity: 1;
   border-color: transparent;
 }
+[data-theme='light'] .haz-proposal .shell.vertical .drag-projection .drag-slot {
+  background: rgb(0 0 0 / 5%);
+}
 .haz-proposal .drag-slot > * { visibility: hidden; }
-.haz-proposal .shell.vertical .drag-projection [data-drag-parent] { background: var(--pref-hover); }
+.haz-proposal .shell.vertical .drag-projection [data-drag-parent] { background: var(--derp-hover); }
 .haz-proposal .drag-landing { opacity: 0; }
 /* Hit-test the row throughout the gesture. Its buttons have native tooltips. */
 .haz-proposal .drag-original .tab > button { pointer-events: none; }

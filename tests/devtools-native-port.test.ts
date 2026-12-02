@@ -60,3 +60,16 @@ test('whitespace mutation targets remain indexed when not rendered',async()=>{
  t.emit({domMutations:[{id:2,type:'text',text:'now visible'}]});
  expect(p.elements[1]?.text).toBe('now visible');p.dispose();
 });
+
+test('assembles response chunks using UTF-16 offsets', async () => {
+ const base=transport({requests:[],sources:[],dom:{},messages:[]});
+ const offsets:unknown[]=[];
+ const port=await connectDevTools({...base,async devtoolsRequest(payload){
+   if(payload.type!=='devtools.response')return base.devtoolsRequest(payload);
+   offsets.push(payload.offset);
+   return payload.offset===0 ? {text:'a😀',complete:false} : {text:'конец',complete:true};
+ }});
+ expect(await port!.response('large')).toBe('a😀конец');
+ expect(offsets).toEqual([0,3]);
+ port!.dispose();
+});
