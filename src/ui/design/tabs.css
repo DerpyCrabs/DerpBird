@@ -192,10 +192,16 @@ body.haz-proposal:not(.native-shell) {
   gap: 4px;
 }
 .haz-proposal .shell.vertical .tab-list {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   padding: 2px 0 4px;
   gap: 2px;
   overflow-x: hidden;
+}
+.haz-proposal .shell.vertical .tab-list:not(.drag-projection)::after {
+  content: '';
+  display: block;
+  flex: 0 0 320px;
+  pointer-events: none;
 }
 .haz-proposal .shell.vertical .tab-list > .tab-unit:first-child {
   margin-top: 4px;
