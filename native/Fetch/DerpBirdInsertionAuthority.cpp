@@ -1,11 +1,11 @@
-#include <LibWeb/Page/DerpBirdInsertionAuthority.h>
+#include <LibFetch/Loader/DerpBirdInsertionAuthority.h>
 #include <AK/HashMap.h>
 #include <AK/NeverDestroyed.h>
 #include <AK/NumericLimits.h>
 
 namespace Web {
 
-// One registry in LibWeb, shared by its embedding executables. It owns no
+// One registry in LibFetch, shared by its embedding executables. It owns no
 // authorities; each destructor removes its entry. Identities are never reused.
 static auto& authorities()
 {

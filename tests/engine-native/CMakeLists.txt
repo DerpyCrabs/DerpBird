@@ -6,7 +6,8 @@ set(DERPBIRD_ENGINE_BUILD "" CACHE PATH "Configured and built Ladybird engine")
 if(NOT EXISTS "${DERPBIRD_ENGINE_BUILD}/CMakeCache.txt")
     message(FATAL_ERROR "Build the selected engine before configuring its suites")
 endif()
-get_filename_component(ENGINE_SOURCE "../../vendor/ladybird" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+load_cache("${DERPBIRD_ENGINE_BUILD}" READ_WITH_PREFIX ENGINE_ CMAKE_HOME_DIRECTORY)
+set(ENGINE_SOURCE "${ENGINE_CMAKE_HOME_DIRECTORY}")
 add_library(derpbird-test-runtime STATIC
     "${ENGINE_SOURCE}/Tests/LibWebView/HeadlessTest.cpp"
     "${ENGINE_SOURCE}/Libraries/LibWeb/DOM/IDLEventListener.cpp"
@@ -19,7 +20,7 @@ target_include_directories(derpbird-test-runtime PUBLIC
     "${DERPBIRD_ENGINE_BUILD}/Libraries" "${DERPBIRD_ENGINE_BUILD}/Services")
 # Use the existing engine libraries, without compiling the hundreds of upstream
 # test translation units included in TestLibWeb and TestLibWebView.
-foreach(library IN ITEMS test webview web webcommon compositing gfx gc core ak url
+foreach(library IN ITEMS test webview web fetch webcommon compositing gfx gc core ak url
         filesystem ipc threading requests http imagedecoderclient imagedecoders gamepad
         crypto regex unicode textcodec database dns)
     target_link_libraries(derpbird-test-runtime PUBLIC "${DERPBIRD_ENGINE_BUILD}/lib/liblagom-${library}.so")
@@ -27,7 +28,7 @@ endforeach()
 target_compile_options(derpbird-test-runtime PUBLIC -Og -g1 -Wno-invalid-offsetof)
 enable_testing()
 file(GLOB suites CONFIGURE_DEPENDS "../../native/Tests/Test*.cpp" "../../native/EngineTests/Test*.cpp")
-list(APPEND suites "${ENGINE_SOURCE}/Tests/LibWeb/TestContentBlocker.cpp")
+list(APPEND suites "${ENGINE_SOURCE}/Tests/LibFetch/TestContentBlocker.cpp")
 foreach(source IN LISTS suites)
     get_filename_component(suite "${source}" NAME_WE)
     add_executable(${suite} "${source}")

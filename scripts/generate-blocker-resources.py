@@ -74,7 +74,7 @@ html_runtime = '\n'.join([
 ])
 assert '"####' not in html_runtime and len(html_runtime) < 256 * 1024
 output += 'const DERPBIRD_HTML_FILTER_RUNTIME: &str = r####"' + html_runtime + '"####;\n'
-target = root / 'vendor/ladybird/Libraries/LibWeb/ContentBlocker/Rust/src/derpbird_resources.rs'
+target = root / 'vendor/ladybird/Libraries/LibFetch/ContentBlocker/Rust/src/derpbird_resources.rs'
 if not target.exists() or target.read_text() != output:
     if args.check:
         raise SystemExit('Embedded redirect resources are stale; run prepare-engine.py')

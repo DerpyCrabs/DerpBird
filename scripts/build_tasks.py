@@ -20,7 +20,7 @@ def build_engine(targets=('Ladybird',)):
 
 
 def suite_sources():
-    return sorted((ROOT / 'native/EngineTests').glob('Test*.cpp')) + sorted((ROOT / 'native/Tests').glob('Test*.cpp')) + [ROOT / 'vendor/ladybird/Tests/LibWeb/TestContentBlocker.cpp']
+    return sorted((ROOT / 'native/EngineTests').glob('Test*.cpp')) + sorted((ROOT / 'native/Tests').glob('Test*.cpp')) + [ROOT / 'vendor/ladybird/Tests/LibFetch/TestContentBlocker.cpp']
 
 
 def suites_build():

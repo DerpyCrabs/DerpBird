@@ -24,7 +24,7 @@ class EngineSourceTest(unittest.TestCase):
 
     def test_deployed_content_blocker_dependency_matches_source(self):
         source = ROOT / 'third_party/adblock'
-        deployed = ENGINE / 'Libraries/LibWeb/ContentBlocker/Rust/adblock'
+        deployed = ENGINE / 'Libraries/LibFetch/ContentBlocker/Rust/adblock'
         for file in source.rglob('*'):
             if 'target' not in file.relative_to(source).parts and '.git' not in file.relative_to(source).parts and file.is_file():
                 self.assertEqual(file.read_bytes(), (deployed / file.relative_to(source)).read_bytes(), str(file))
@@ -34,7 +34,7 @@ class EngineSourceTest(unittest.TestCase):
                        check=True, capture_output=True)
 
     def test_deployed_native_files_match_source(self):
-        for directory, destination in [('HTTP', 'Libraries/LibHTTP'), ('WebUI', 'Libraries/LibWebView/WebUI'), ('Qt', 'UI/Qt'), ('Tests', 'Tests/LibWebView'), ('EngineTests', 'Tests/LibWeb'), ('WebContent', 'Libraries/LibWeb/Page')]:
+        for directory, destination in [('Fetch', 'Libraries/LibFetch/Loader'), ('HTTP', 'Libraries/LibHTTP'), ('WebUI', 'Libraries/LibWebView/WebUI'), ('Qt', 'UI/Qt'), ('Tests', 'Tests/LibWebView'), ('EngineTests', 'Tests/LibWeb'), ('WebContent', 'Libraries/LibWeb/Page')]:
             for source in (ROOT / 'native' / directory).glob('*'):
                 self.assertEqual(source.read_bytes(), (ENGINE / destination / source.name).read_bytes(), str(source))
 

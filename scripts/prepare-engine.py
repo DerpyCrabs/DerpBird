@@ -20,7 +20,7 @@ for patch in sorted((root / 'native/patches').glob('*.patch')):
     subprocess.run(['git', '-C', str(source), 'apply', str(patch)], check=True)
 
 subprocess.run(['python3', str(root / 'scripts/generate-json-response-runtime.py')], check=True)
-for directory, destination in [('HTTP', 'Libraries/LibHTTP'), ('WebUI', 'Libraries/LibWebView/WebUI'), ('Qt', 'UI/Qt'), ('Tests', 'Tests/LibWebView'), ('EngineTests', 'Tests/LibWeb'), ('WebContent', 'Libraries/LibWeb/Page')]:
+for directory, destination in [('Fetch', 'Libraries/LibFetch/Loader'), ('HTTP', 'Libraries/LibHTTP'), ('WebUI', 'Libraries/LibWebView/WebUI'), ('Qt', 'UI/Qt'), ('Tests', 'Tests/LibWebView'), ('EngineTests', 'Tests/LibWeb'), ('WebContent', 'Libraries/LibWeb/Page')]:
     for file in (root / 'native' / directory).glob('*'):
         target = source / destination / file.name
         if not target.exists() or target.read_bytes() != file.read_bytes():
@@ -33,7 +33,7 @@ if not icon_target.exists() or icon_target.read_bytes() != icon_source.read_byte
     shutil.copyfile(icon_source, icon_target)
 # The content-blocker fork is source-controlled, not a mutable Cargo cache.
 blocker_source = root / 'third_party/adblock'
-blocker_target = source / 'Libraries/LibWeb/ContentBlocker/Rust/adblock'
+blocker_target = source / 'Libraries/LibFetch/ContentBlocker/Rust/adblock'
 for directory, subdirectories, filenames in os.walk(blocker_source):
     subdirectories[:] = [name for name in subdirectories if name not in ('target', '.git')]
     for filename in filenames:

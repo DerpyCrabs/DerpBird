@@ -4,15 +4,15 @@
 #include <AK/RefCounted.h>
 #include <AK/NonnullRefPtr.h>
 #include <AK/RefPtr.h>
-#include <LibWeb/Export.h>
-#include <LibGC/CaptureTraits.h>
+#include <LibFetch/Export.h>
+#include <LibGC/HoldsNoCellEdges.h>
 
 namespace Web {
 
 // Native-only authority. Rust style workers may copy identity(), never a native
 // pointer. Creation, resolution and destruction are on the LibWeb main thread.
 // The active callback holds a weak owner, so it cannot prolong the document.
-class WEB_API DerpBirdInsertionAuthority final : public RefCounted<DerpBirdInsertionAuthority> {
+class FETCH_API DerpBirdInsertionAuthority final : public RefCounted<DerpBirdInsertionAuthority> {
 public:
     GC_HOLDS_NO_CELL_EDGES;
     static NonnullRefPtr<DerpBirdInsertionAuthority> create(Function<bool()> active);
