@@ -1,25 +1,30 @@
 type Position={element:HTMLElement;tab:HTMLElement;icon:HTMLElement|null;rect:DOMRect;iconRect:DOMRect|null;pinned:boolean;width:number};
 /** Animate the actual tab nodes across the pinned/regular DOM groups. */
 export function observeTabMotion(list:HTMLElement){
- let positions=new Map<string,Position>(),frame=0,pending=0;
+ let positions=new Map<string,Position>(),frame=0,pending=0,refreshFrame=0;
  let measuredScrollX=list.scrollLeft,measuredScrollY=list.scrollTop;
  let restore:Array<()=>void>=[];
- let observed=new Set<HTMLElement>();
+ let observedPins:HTMLElement|null=null;
  const measure=()=>{
   measuredScrollX=list.scrollLeft;measuredScrollY=list.scrollTop;
   const result=new Map<string,Position>();
   list.querySelectorAll<HTMLElement>('[role=tab][data-tab-id]').forEach(button=>{
    const tab=button.closest<HTMLElement>('.tab')!,element=tab.closest<HTMLElement>('.tab-unit')!,icon=tab.querySelector<HTMLElement>('.tab-icon');
-   result.set(button.dataset.tabId!,{element,tab,icon,rect:element.getBoundingClientRect(),iconRect:icon?.getBoundingClientRect()??null,pinned:!!element.closest('.pinned-tabs'),width:tab.getBoundingClientRect().width});
+   const rect=element.getBoundingClientRect();
+   const width=element.classList.contains('split-tab')?tab.getBoundingClientRect().width:rect.width;
+   result.set(button.dataset.tabId!,{element,tab,icon,rect,iconRect:icon?.getBoundingClientRect()??null,pinned:!!element.closest('.pinned-tabs'),width});
   });
-  const elements=new Set([...result.values()].map(p=>p.element));
-  for(const element of observed)if(!elements.has(element))resize.unobserve(element);
-  for(const element of elements)if(!observed.has(element))resize.observe(element);
-  observed=elements;return result;
+  const pins=list.querySelector<HTMLElement>('.pinned-tabs');
+  if(pins!==observedPins){
+   if(observedPins)resize.unobserve(observedPins);
+   observedPins=pins;
+   if(observedPins)resize.observe(observedPins);
+  }
+  return result;
  };
- const finish=(remeasure=true)=>{cancelAnimationFrame(frame);frame=0;restore.forEach(fn=>fn());restore=[];list.dataset.tabLayoutAnimating='false';if(remeasure)positions=measure();};
+ const finish=(remeasure=true)=>{cancelAnimationFrame(frame);frame=0;cancelAnimationFrame(refreshFrame);refreshFrame=0;restore.forEach(fn=>fn());restore=[];list.dataset.tabLayoutAnimating='false';if(remeasure)positions=measure();};
  const update=()=>{
-  pending=0;translatePositions();const next=measure();
+  pending=0;cancelAnimationFrame(refreshFrame);refreshFrame=0;translatePositions();const next=measure();
   const changed=[...next].filter(([id,p])=>positions.has(id)&&positions.get(id)!.pinned!==p.pinned);
   if(!changed.length||matchMedia('(prefers-reduced-motion: reduce)').matches){positions=next;return;}
   const previous=positions;finish(false);
@@ -70,7 +75,7 @@ export function observeTabMotion(list:HTMLElement){
    ? structural(record.oldValue??'')!==structural((record.target as Element).getAttribute('class')??'')
    : record.target===list||(record.target as Element).matches?.('.pinned-tabs,.tab-unit')))schedule();
  });mutation.observe(list,{childList:true,subtree:true,attributes:true,attributeFilter:['class'],attributeOldValue:true});
- const refresh=()=>{if(!frame&&!pending)positions=measure();};
+ const refresh=()=>{if(!frame&&!pending&&!refreshFrame)refreshFrame=requestAnimationFrame(()=>{refreshFrame=0;if(!frame&&!pending)positions=measure();});};
  const resize=new ResizeObserver(refresh);resize.observe(list);
  const translatePositions=()=>{
   // Scrolling translates cached viewport coordinates without changing layout.
@@ -82,5 +87,5 @@ export function observeTabMotion(list:HTMLElement){
   measuredScrollX=list.scrollLeft;measuredScrollY=list.scrollTop;
  };
  positions=measure();
- return()=>{mutation.disconnect();resize.disconnect();cancelAnimationFrame(pending);finish(false);delete list.dataset.tabLayoutAnimating;};
+ return()=>{mutation.disconnect();resize.disconnect();cancelAnimationFrame(pending);cancelAnimationFrame(refreshFrame);finish(false);delete list.dataset.tabLayoutAnimating;};
 }

@@ -5,13 +5,32 @@ export function pinRows(count:number,capacity=6):number[]{
  return Array.from({length:rows},(_,i)=>base+(i<extra?1:0));
 }
 export function observePinLayout(shell:HTMLElement){
+ const list=shell.querySelector<HTMLElement>('.tab-list');
  let host:HTMLElement|null=null;
- const update=()=>{
-  const next=shell.querySelector<HTMLElement>('.pinned-tabs');
-  if(next!==host){if(host)resize.unobserve(host);host=next;if(host)resize.observe(host);}
+ let cachedGap:number|null=null;
+ const mutation=new MutationObserver(records=>{
+  if(records.some(record=>record.target===host||(record.target as Element).matches?.('.tab-list')||[...record.addedNodes,...record.removedNodes].some(node=>node.nodeType===1&&((node as Element).matches('.pinned-tabs,.tab-list')||(node as Element).querySelector('.pinned-tabs')))))update(false);
+ });
+ const observe=()=>{
+  mutation.disconnect();
+  if(list){
+   mutation.observe(list,{childList:true});
+   if(host)mutation.observe(host,{childList:true});
+  }else mutation.observe(shell,{subtree:true,childList:true});
+ };
+ const update=(recomputeGap=true)=>{
+  const next=(list??shell).querySelector<HTMLElement>('.pinned-tabs');
+  if(next!==host){
+   if(host)resize.unobserve(host);
+   host=next;
+   cachedGap=null;
+   if(host)resize.observe(host);
+   observe();
+  }
   if(!host)return;
   const width=host.clientWidth;
-  const gap=parseFloat(host.ownerDocument.defaultView!.getComputedStyle(host).columnGap)||0;
+  if(recomputeGap||cachedGap===null)cachedGap=parseFloat(host.ownerDocument.defaultView!.getComputedStyle(host).columnGap)||0;
+  const gap=cachedGap;
   const minPinWidth=28;
   const capacity=Math.max(1,Math.min(6,Math.floor((width+gap)/(minPinWidth+gap))));
   const rows=pinRows(host.children.length,capacity),columns=rows[0]??1;
@@ -19,9 +38,7 @@ export function observePinLayout(shell:HTMLElement){
   if(host.style.getPropertyValue('--haz-pin-basis')!==basis)host.style.setProperty('--haz-pin-basis',basis);
   if(host.dataset.pinRows!==signature)host.dataset.pinRows=signature;
  };
- const resize=new ResizeObserver(update);
- const mutation=new MutationObserver(records=>{
-  if(records.some(record=>record.target===host||(record.target as Element).matches?.('.tab-list')||[...record.addedNodes,...record.removedNodes].some(node=>node.nodeType===1&&((node as Element).matches('.pinned-tabs,.tab-list')||(node as Element).querySelector('.pinned-tabs')))))update();
- });mutation.observe(shell,{subtree:true,childList:true});
- update();return()=>{resize.disconnect();mutation.disconnect();};
+ const resize=new ResizeObserver(()=>update(true));
+ observe();
+ update(true);return()=>{resize.disconnect();mutation.disconnect();};
 }

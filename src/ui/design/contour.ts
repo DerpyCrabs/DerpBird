@@ -53,7 +53,11 @@ export function observeContour(host: HTMLElement, list: HTMLElement, active: () 
  };
  const schedule=()=>{if(!frame)frame=requestAnimationFrame(draw);};
  const resize=new ResizeObserver(schedule);resize.observe(host);resize.observe(list);
- const mutation=new MutationObserver(schedule);mutation.observe(list,{subtree:true,attributes:true,attributeFilter:['aria-selected','class','data-tab-layout-animating'],childList:true});
+ const mutation=new MutationObserver(records=>{
+  if(records.some(record=>record.type==='attributes'
+   ? record.oldValue!==(record.target as Element).getAttribute(record.attributeName!)
+   : record.target===list||(record.target as Element).matches?.('.pinned-tabs,.tab-unit')))schedule();
+ });mutation.observe(list,{subtree:true,attributes:true,attributeFilter:['aria-selected','class','data-tab-layout-animating'],attributeOldValue:true,childList:true});
  list.addEventListener('scroll',schedule);schedule();
  return()=>{cancelAnimationFrame(frame);resize.disconnect();mutation.disconnect();list.removeEventListener('scroll',schedule);svg.remove();delete host.dataset.contourAnimating;};
 }
