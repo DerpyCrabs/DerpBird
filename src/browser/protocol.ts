@@ -88,6 +88,7 @@ export type Command =
   | { readonly type: 'tab.create-input'; readonly url: string; readonly private: boolean }
   | { readonly type: 'tab.create' | 'window.new'; readonly url?: string; readonly private: boolean }
   | { readonly type: 'tab.activate'; readonly tabId: string; readonly focus?: 'tab' }
+  | { readonly type: 'tab.prewarm'; readonly tabId: string }
   | { readonly type: 'tab.inspect' | 'tab.close' | 'tab.back' | 'tab.forward' | 'tab.reload' | 'tab.stop' | 'tab.duplicate' | 'tab.close-others' | 'tab.close-right' | 'tab.find' | 'tab.bookmark' | 'tab.site-settings' | 'tab.zoom-in' | 'tab.zoom-out' | 'tab.zoom-reset'; readonly tabId: string }
   | { readonly type: 'tab.navigate' | 'tab.navigate-input'; readonly tabId: string; readonly url: string }
   | { readonly type: 'tab.pin' | 'tab.mute'; readonly tabId: string; readonly value: boolean }

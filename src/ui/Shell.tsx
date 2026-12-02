@@ -27,6 +27,21 @@ import LoaderCircle from '@effectweb/lucide/icons/loader-circle';
 import type { ShellController, ShellModel } from '../browser/controller';
 
 export function shellView(controller: ShellController, openStyles?: () => void, openScripts?: () => void, openCredentials?: (proposal?: CapturedCredential) => void, openImport?: () => void, autofill?: (token: string, id?: string) => void, openProxy?: () => void, openPageSources?: (kind: SourceKind) => void) {
+  let prewarmTimer: number | undefined;
+  const cancelPrewarm = () => {
+    if (prewarmTimer !== undefined) {
+      window.clearTimeout(prewarmTimer);
+      prewarmTimer = undefined;
+    }
+  };
+  const schedulePrewarm = (tabId: string, activeTabId: string | null) => {
+    cancelPrewarm();
+    if (!tabId || tabId === activeTabId) return;
+    prewarmTimer = window.setTimeout(() => {
+      prewarmTimer = undefined;
+      controller.send({ type: 'tab.prewarm', tabId });
+    }, 40);
+  };
   return view<ShellModel>(model => {
     const arrangement = model.chromeLayout;
     const compact = arrangement?.preset === 'compact';
@@ -74,7 +89,7 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
               tabs[target]?.focus();
               const tabId = tabs[target]?.dataset.tabId;
               if (tabId) controller.send({ type: 'tab.activate', tabId, focus: 'tab' });
-            }} tabindex={tab.id === model.browser.activeTabId ? 0 : -1} aria-selected={tab.id === model.browser.activeTabId} onClick={() => controller.send({ type: 'tab.activate', tabId: tab.id })} title={model.tabMenu ? undefined : `${tab.title || 'New tab'}\n${tab.url}`}>
+            }} tabindex={tab.id === model.browser.activeTabId ? 0 : -1} aria-selected={tab.id === model.browser.activeTabId} onPointerEnter={() => schedulePrewarm(tab.id, model.browser.activeTabId)} onPointerLeave={cancelPrewarm} onClick={() => { cancelPrewarm(); controller.send({ type: 'tab.activate', tabId: tab.id }); }} title={model.tabMenu ? undefined : `${tab.title || 'New tab'}\n${tab.url}`}>
               <span class="tab-icon" aria-hidden="true">{tab.loading ? <LoaderCircle class="tab-loading" size={16}/> : tab.favicon ? <img class="tab-favicon" src={tab.favicon} alt=""/> : <File class="tab-placeholder" size={16}/>}</span>
               <span class="tab-title">{tab.title || 'New tab'}</span>{tab.muted ? <VolumeX class="tab-audio" size={13} aria-label="Muted"/> : tab.audible ? <Volume2 class="tab-audio" size={13} aria-label="Playing audio"/> : null}{tab.private ? <span aria-label="Private">◈</span> : null}
             </button>

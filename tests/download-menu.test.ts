@@ -51,8 +51,8 @@ test('download menu renders directory groups in reverse order and updates rows b
     menu.update(initial);
     const groups = [...document.querySelectorAll('.download-group')];
     expect(groups.map(g => g.querySelector('.download-group-header span')?.textContent)).toEqual(['~/Downloads', '~/Pictures/Art']);
-    expect([...groups[0]!.querySelectorAll('.transfer-row')].map(r => (r as HTMLElement).dataset.id)).toEqual(['3', '1']);
-    expect([...groups[1]!.querySelectorAll('.transfer-row')].map(r => (r as HTMLElement).dataset.id)).toEqual(['2']);
+    expect([...groups[0]!.querySelectorAll('.transfer-row')].map(r => r.getAttribute('data-id'))).toEqual(['3', '1']);
+    expect([...groups[1]!.querySelectorAll('.transfer-row')].map(r => r.getAttribute('data-id'))).toEqual(['2']);
 
     // Progress update should update row id=2 in place even though its DOM position differs from input index.
     menu.update([
