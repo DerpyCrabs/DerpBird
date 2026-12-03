@@ -197,10 +197,9 @@ body.haz-proposal:not(.native-shell) {
   gap: 2px;
   overflow-x: hidden;
 }
-.haz-proposal .shell.vertical .tab-list:not(.drag-projection)::after {
-  content: '';
+.haz-proposal .shell.vertical .tab-list-overscroll {
   display: block;
-  flex: 0 0 320px;
+  flex: 0 0 var(--tab-overscroll, 0px);
   pointer-events: none;
 }
 .haz-proposal .shell.vertical .tab-list > .tab-unit:first-child {
@@ -285,8 +284,9 @@ body.haz-proposal:not(.native-shell) {
   padding-left: var(--tab-content-inset);
 }
 .haz-proposal .shell.vertical .new-tab {
-  margin: 2px var(--tab-rail-inset) 4px;
+  margin: 4px var(--tab-rail-inset) 4px;
   padding: 5px 8px;
+  width: calc(100% - var(--tab-rail-inset) * 2);
   height: 32px;
   min-height: 32px;
   border-radius: var(--derp-radius-item);

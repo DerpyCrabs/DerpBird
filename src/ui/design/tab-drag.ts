@@ -77,6 +77,12 @@ export function tabDragPreview(controller: ShellController) {
           wrap.append(copy);
         }
       }
+      const tailHeight = Math.max(0, list.scrollHeight - layer.scrollHeight);
+      if (tailHeight > 0) {
+        const tail = document.createElement('div');
+        tail.style.flex = `0 0 ${tailHeight}px`;
+        layer.append(tail);
+      }
       layer.scrollTop = list.scrollTop;
       if (!animate || !wasDrawn) return;
       const positions = [...copies].map(([id, el]) => ({el, before: old.get(id)!, after: el.getBoundingClientRect()}));

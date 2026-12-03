@@ -820,7 +820,7 @@ body.native-shell .shell.compact-chrome.tabs-right #content-surface {
 
 .vertical .tabs { padding: 0; gap: 0; border-right: 0; }
 .vertical .tab-list { gap: 0; flex: 1 1 auto; }
-.vertical .tab-list:not(.drag-projection)::after { content: ''; display: block; flex: 0 0 320px; pointer-events: none; }
+.vertical .tab-list-overscroll { display: block; flex: 0 0 var(--tab-overscroll, 0px); pointer-events: none; }
 .vertical .tree-child > button:first-child { padding-left: 21px; }
 
 #sidebar-resize {

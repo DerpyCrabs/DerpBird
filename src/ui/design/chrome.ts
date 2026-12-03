@@ -1,5 +1,6 @@
 import type {ShellController} from '../../browser/controller';
 import {observeTabMotion} from './tab-motion';
+import {observeTabOverscroll} from './tab-overscroll';
 import {observePinLayout} from './pin-layout';
 import {observeContour} from './contour';
 import {observeOverflow} from '@derpycrabs/ui/overflow';
@@ -15,7 +16,7 @@ export function mountBrowserChrome(controller:ShellController){
  const list=shell.querySelector<HTMLElement>('.tab-list')!;
  const tabs=shell.querySelector<HTMLElement>('.tabs')!;
  document.body.classList.add('haz-proposal','preferences-theme','haz-always-close');
- const motion=observeTabMotion(list),pins=observePinLayout(shell),spaces=mountWorkspaceSwitch(controller);
+ const motion=observeTabMotion(list),overscroll=observeTabOverscroll(shell,tabs,list),pins=observePinLayout(shell),spaces=mountWorkspaceSwitch(controller);
  const mountContour=()=>observeContour(tabs,list,()=>shell.classList.contains('horizontal')&&!shell.classList.contains('wrap-tabs')?(()=>{const tab=shell.querySelector<HTMLElement>('.tab.active');return tab?.closest<HTMLElement>('.split-tab')??tab;})():null,()=>tabs.clientHeight-.5,.5);
  let axis=controller.state().layout==='vertical'||controller.state().wrapTabs;
  let contour:(()=>void)|null=axis?null:mountContour();
@@ -39,5 +40,5 @@ export function mountBrowserChrome(controller:ShellController){
   if(axis){contour?.();contour=null;}else if(!contour){contour=mountContour();}
   frame=requestAnimationFrame(()=>{overflow();overflow=observeOverflow(list,axis);});
  });
- return()=>{document.removeEventListener("contextmenu", suppressPageMenu);cancelAnimationFrame(frame);stop();overflow();contour?.();spaces();pins();motion();document.body.classList.remove('haz-proposal','preferences-theme','haz-always-close','haz-quiet-close');};
+ return()=>{document.removeEventListener("contextmenu", suppressPageMenu);cancelAnimationFrame(frame);stop();overflow();contour?.();spaces();pins();overscroll();motion();document.body.classList.remove('haz-proposal','preferences-theme','haz-always-close','haz-quiet-close');};
 }

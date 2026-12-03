@@ -137,8 +137,10 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
         <div class="tab-list" role="tablist" aria-orientation={model.layout}>
           {pinned.length > 0 ? <div class="pinned-tabs">{list(pinned, unit => unit.id, renderTabUnit)}</div> : null}
           {list(regular, unit => unit.id, renderTabUnit)}
+          {model.layout === 'vertical' ? <Button variant="ghost" class="new-tab" title="New tab (Ctrl+T)" aria-label="New tab" disabled={!model.connected} onClick={() => controller.newTab()}><Plus size={16}/><span class="new-tab-label">New tab</span></Button> : null}
+          {model.layout === 'vertical' ? <div class="tab-list-overscroll" aria-hidden="true"/> : null}
         </div>
-        <Button variant="ghost" class="new-tab" title="New tab (Ctrl+T)" aria-label="New tab" disabled={!model.connected} onClick={() => controller.newTab()}><Plus size={16}/><span class="new-tab-label">New tab</span></Button>
+        {model.layout !== 'vertical' ? <Button variant="ghost" class="new-tab" title="New tab (Ctrl+T)" aria-label="New tab" disabled={!model.connected} onClick={() => controller.newTab()}><Plus size={16}/><span class="new-tab-label">New tab</span></Button> : null}
         {workspaceControls(model,controller)}
       </aside>
       <div id="sidebar-resize" role="separator" aria-label="Resize tab sidebar" aria-orientation="vertical" aria-valuemin={minimumSidebarWidth} aria-valuemax={600} aria-valuenow={sidebarWidth} tabindex={model.layout === 'vertical' ? 0 : -1} title="Drag to resize · double-click to reset"/>

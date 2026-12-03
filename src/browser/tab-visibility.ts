@@ -6,10 +6,13 @@ export function observeActiveTab(document: Document): () => void {
   if (!list || !shell) return () => {};
   let frame: number | undefined;
   let disposed = false;
+  let lastSelected: HTMLElement | null = null;
+  const currentSelected = () => list.querySelector<HTMLElement>('[role=tab][aria-selected=true]')?.closest<HTMLElement>('.tab') ?? null;
   const reveal = () => {
     frame = undefined;
     if (disposed) return;
-    const selected = list.querySelector<HTMLElement>('[role=tab][aria-selected=true]')?.closest<HTMLElement>('.tab');
+    const selected = currentSelected();
+    lastSelected = selected;
     if (!selected) return;
     const bounds = list.getBoundingClientRect();
     const tab = selected.getBoundingClientRect();
@@ -23,8 +26,12 @@ export function observeActiveTab(document: Document): () => void {
     if (!disposed && frame === undefined) frame = window.requestAnimationFrame(reveal);
   };
   const mutations = new window.MutationObserver(records => {
-    if (records.some(record => record.type === 'childList' ? record.target === list
-      : record.oldValue !== (record.target as Element).getAttribute(record.attributeName!))) schedule();
+    const selectionChanged = records.some(record =>
+      record.type === 'attributes' && record.oldValue !== (record.target as Element).getAttribute(record.attributeName!)
+    );
+    const selectedNodeChanged = records.some(record => record.type === 'childList' && record.target === list)
+      && currentSelected() !== lastSelected;
+    if (selectionChanged || selectedNodeChanged) schedule();
   });
   mutations.observe(list, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-selected'], attributeOldValue: true });
   mutations.observe(shell, { attributes: true, attributeFilter: ['class'], attributeOldValue: true });
