@@ -1,5 +1,6 @@
 import type { WorkspaceDraft } from './workspaces';
 import { paletteItems } from './address-palette';
+import { inlineCompletionFor, type InlineCompletion } from './address-suggestions';
 import type { PageSources } from './page-sources';
 import { Effect } from 'effect';
 import { modelOwner } from 'effectweb';
@@ -7,6 +8,11 @@ import { decodeSnapshot, navigationTarget, type ScriptCommand, type BrowserPage,
 export type Panel = 'menu' | 'blocking' | null;
 export type { ChromeLayout } from './chrome-layout';
 import { type ChromeLayout, verticalLayout } from './chrome-layout';
+export interface EngagementMeta {
+  readonly query?: string;
+  readonly explicit?: boolean;
+  readonly destinationKind?: 'url' | 'search';
+}
 export interface ShellModel {
   readonly workspaceEditor?: WorkspaceDraft | null;
   readonly chromeLayout?: ChromeLayout;
@@ -19,6 +25,7 @@ export interface ShellModel {
   readonly wrapTabs: boolean;
   readonly dynamicDraft: string | null;
   readonly addressInput: string | null;
+  readonly addressInline?: InlineCompletion | null;
   readonly addressSuggestionsOpen: boolean;
   readonly addressQuery: number;
   readonly addressSelection: number;
@@ -33,12 +40,14 @@ export interface ShellModel {
 const empty: BrowserSnapshot = { version: 1, revision: -1, preferences: { layout: 'vertical' }, tabs: [], activeTabId: null };
 
 export function createController(port?: NativePort) {
-  const owner = modelOwner<ShellModel>({ sidebarWidth: 196, sidebarResizeWidth: null, wrapTabs: false, dynamicDraft: null, addressInput: null, addressSuggestionsOpen: false, addressQuery: 0, addressSelection: -1, browser: empty, connected: false, layout: 'vertical', panel: null, blockingSearch: '', tabMenu: null, error: null });
-  let state: ShellModel = { sidebarWidth: 196, sidebarResizeWidth: null, wrapTabs: false, dynamicDraft: null, addressInput: null, addressSuggestionsOpen: false, addressQuery: 0, addressSelection: -1, browser: empty, connected: false, layout: 'vertical', panel: null, blockingSearch: '', tabMenu: null, error: null };
+  const owner = modelOwner<ShellModel>({ sidebarWidth: 196, sidebarResizeWidth: null, wrapTabs: false, dynamicDraft: null, addressInput: null, addressInline: null, addressSuggestionsOpen: false, addressQuery: 0, addressSelection: -1, browser: empty, connected: false, layout: 'vertical', panel: null, blockingSearch: '', tabMenu: null, error: null });
+  let state: ShellModel = { sidebarWidth: 196, sidebarResizeWidth: null, wrapTabs: false, dynamicDraft: null, addressInput: null, addressInline: null, addressSuggestionsOpen: false, addressQuery: 0, addressSelection: -1, browser: empty, connected: false, layout: 'vertical', panel: null, blockingSearch: '', tabMenu: null, error: null };
   let resolveReady!: () => void;
   const ready = new Promise<void>(resolve => { resolveReady = resolve; });
   let disposed = false;
-  let paletteTimer: ReturnType<typeof setTimeout> | undefined;
+  let addressInlineSuppressed = false;
+  let addressExplicitSelection = false;
+  let addressInitialSelected = false;
   let pendingNavigation: { tabId: string; previousURL: string } | null = null;
   let unsubscribe: (() => void) | undefined;
   const patch = (value: Partial<ShellModel>) => {
@@ -84,7 +93,23 @@ export function createController(port?: NativePort) {
       if (activeChanged || navigationArrived) {
         pendingNavigation = null;
       }
-      patch({ ...(state.addressPaletteOpen && next.addressSuggestions?.query === state.addressQuery ? {paletteFilter: state.addressInput ?? ''} : {}), ...(activeChanged || navigationArrived || layoutChanged ? { addressPaletteOpen: false, addressInput: null, addressSuggestionsOpen: false, addressSelection: -1, addressQuery: state.addressQuery + 1 } : {}), ...next.preferences, chromeLayout: nextLayout, ...(state.sidebarResizeWidth === next.preferences.sidebarWidth ? { sidebarResizeWidth: null } : {}), browser: { ...next, tabs, downloads, workspaces, dialog, addressSuggestions: next.addressSuggestions?.query === state.addressQuery ? next.addressSuggestions : state.browser.addressSuggestions }, connected: true, error: null, tabMenu: state.tabMenu && tabs.some(tab => tab.id === state.tabMenu!.tabId) ? state.tabMenu : null });
+      const suggestionsMatched = next.addressSuggestions?.query === state.addressQuery;
+      const closingAddress = !!(activeChanged || navigationArrived || layoutChanged);
+      if (closingAddress) {
+        addressInlineSuppressed = false;
+        addressExplicitSelection = false;
+      }
+      let autoPatch: Partial<ShellModel> = {};
+      if (!closingAddress && suggestionsMatched && state.addressSuggestionsOpen && !addressExplicitSelection) {
+        const typed = state.addressInput ?? '';
+        const top = next.addressSuggestions?.items[0];
+        if (!addressInlineSuppressed && typed.trim().length > 0 && top && !top.verbatim && (top.autoSelect || top.inlineComplete)) {
+          autoPatch = { addressSelection: 0, addressInline: inlineCompletionFor(typed, top) };
+        } else {
+          autoPatch = { addressSelection: -1, addressInline: null };
+        }
+      }
+      patch({ ...(state.addressPaletteOpen && suggestionsMatched ? {paletteFilter: state.addressInput ?? ''} : {}), ...autoPatch, ...(closingAddress ? { addressPaletteOpen: false, addressInput: null, addressInline: null, addressSuggestionsOpen: false, addressSelection: -1, addressQuery: state.addressQuery + 1 } : {}), ...next.preferences, chromeLayout: nextLayout, ...(state.sidebarResizeWidth === next.preferences.sidebarWidth ? { sidebarResizeWidth: null } : {}), browser: { ...next, tabs, downloads, workspaces, dialog, addressSuggestions: suggestionsMatched ? next.addressSuggestions : state.browser.addressSuggestions }, connected: true, error: null, tabMenu: state.tabMenu && tabs.some(tab => tab.id === state.tabMenu!.tabId) ? state.tabMenu : null });
     } catch (error) { report(error); }
   };
   const send = (command: Command) => {
@@ -171,62 +196,142 @@ export function createController(port?: NativePort) {
     },
     selectPaletteItem(direction: number) {
       const count = paletteItems(state).length;
-      if (count) patch({addressSelection: state.addressSelection < 0 ? (direction < 0 ? count - 1 : 0) : (state.addressSelection + direction + count) % count});
+      if (!count) return;
+      addressExplicitSelection = true;
+      patch({ addressInline: null, addressSelection: state.addressSelection < 0 ? (direction < 0 ? count - 1 : 0) : (state.addressSelection + direction + count) % count });
     },
-    choosePaletteItem(index: number) {
-      const item = paletteItems(state)[index];
+    choosePaletteItem(index: number, explicit?: boolean) {
+      const item = index >= 0 ? paletteItems(state)[index] : undefined;
+      const typed = (state.addressInput ?? '').trim();
+      const isExplicit = explicit ?? addressExplicitSelection;
       if (item?.source === 'tab') {
-        send({type:'tab.activate',tabId:item.id});
+        send({ type: 'tab.activate', tabId: item.id });
         this.dismissAddress();
       } else if (state.paletteNewTab) {
         const input = (item?.text ?? state.addressInput ?? '').trim();
         if (!input) return;
-        send({ type: 'tab.create-input', url: input, private: state.browser.tabs.find(tab => tab.id === state.browser.activeTabId)?.private ?? false });
+        const meta: EngagementMeta = item
+          ? { ...(typed ? { query: typed } : {}), ...(isExplicit ? { explicit: true } : {}), destinationKind: item.source === 'search' ? 'search' : 'url' }
+          : {};
+        send({ type: 'tab.create-input', url: input, private: state.browser.tabs.find(tab => tab.id === state.browser.activeTabId)?.private ?? false, ...meta });
         this.dismissAddress();
-      } else this.navigate(item?.text ?? state.addressInput ?? '');
+      } else {
+        const meta: EngagementMeta | undefined = item
+          ? { ...(typed ? { query: typed } : {}), ...(isExplicit ? { explicit: true } : {}), destinationKind: item.source === 'search' ? 'search' : 'url' }
+          : undefined;
+        this.navigate(item?.text ?? state.addressInput ?? '', meta);
+      }
+    },
+    chooseAddressItem(index: number, fallbackInput: string, explicit?: boolean) {
+      const suggestions = state.addressSuggestionsOpen ? state.browser.addressSuggestions?.items ?? [] : [];
+      const item = index >= 0 ? suggestions[index] : undefined;
+      const typed = (state.addressInput ?? fallbackInput).trim();
+      const isExplicit = explicit ?? addressExplicitSelection;
+      const meta: EngagementMeta | undefined = item
+        ? { ...(typed ? { query: typed } : {}), ...(isExplicit ? { explicit: true } : {}), destinationKind: item.source === 'search' ? 'search' : 'url' }
+        : undefined;
+      this.navigate(item?.text ?? fallbackInput, meta);
+    },
+    acceptInlineCompletion(): boolean {
+      const inline = state.addressInline;
+      if (!inline) return false;
+      addressInlineSuppressed = true;
+      addressExplicitSelection = false;
+      const query = state.addressQuery + 1;
+      patch({ ...(state.addressPaletteOpen ? { paletteFilter: inline.full } : {}), addressInput: inline.full, addressInline: null, addressSuggestionsOpen: true, addressQuery: query, addressSelection: -1 });
+      send({ type: 'browser.suggest', input: inline.full.slice(0, 4096), query });
+      return true;
+    },
+    clearInlineCompletion(): boolean {
+      if (!state.addressInline && state.addressSelection !== 0) return false;
+      addressInlineSuppressed = true;
+      addressExplicitSelection = false;
+      patch({ addressInline: null, addressSelection: -1 });
+      return true;
     },
     newTab() {
       if (state.chromeLayout?.preset === 'compact') this.openAddressPalette(true);
       else send({ type: 'tab.create', private: state.browser.tabs.find(tab => tab.id === state.browser.activeTabId)?.private ?? false });
     },
     openAddressPalette(newTab = false) {
+      addressInlineSuppressed = false;
+      addressExplicitSelection = false;
       const input = newTab ? '' : state.browser.tabs.find(tab => tab.id === state.browser.activeTabId)?.url ?? '';
-      patch({ paletteNewTab: newTab, paletteFilter: input, addressPaletteOpen: true, addressInput: input === 'about:blank' || input === 'about:newtab' ? '' : input, addressSelection: -1, addressSuggestionsOpen: false });
+      const initialInput = input === 'about:blank' || input === 'about:newtab' ? '' : input;
+      addressInitialSelected = initialInput.length > 0;
+      patch({ paletteNewTab: newTab, paletteFilter: input, addressPaletteOpen: true, addressInput: initialInput, addressInline: null, addressSelection: -1, addressSuggestionsOpen: false });
     },
     blurAddress() {
-      patch({ addressSuggestionsOpen: false, addressSelection: -1, addressQuery: state.addressQuery + 1 });
+      addressInlineSuppressed = false;
+      addressExplicitSelection = false;
+      addressInitialSelected = false;
+      patch({ addressInline: null, addressSuggestionsOpen: false, addressSelection: -1, addressQuery: state.addressQuery + 1 });
     },
     focusAddress(input: string) {
-      if (state.addressInput === null) patch({ addressInput: input });
+      if (state.addressInput === null) {
+        addressInitialSelected = input.length > 0;
+        patch({ addressInput: input, addressInline: null });
+      }
     },
-    editAddress(input: string) {
+    editAddress(input: string, options?: { suppressInline?: boolean }) {
       pendingNavigation = null;
+      const previousInput = state.addressInput ?? '';
+      const wasInitialSelected = addressInitialSelected;
+      addressInitialSelected = false;
+      const isDeletion = options?.suppressInline === true
+        || (!wasInitialSelected && previousInput.length > input.length && (previousInput.startsWith(input) || previousInput.endsWith(input)));
+      addressInlineSuppressed = isDeletion;
+      addressExplicitSelection = false;
       const query = state.addressQuery + 1;
-      patch({ ...(!input.trim() ? {paletteFilter: ''} : {}), addressInput: input, addressSuggestionsOpen: !!input.trim(), addressQuery: query, addressSelection: -1,
+      let nextInline: InlineCompletion | null = null;
+      let nextSelection = -1;
+      if (state.addressSuggestionsOpen && !addressInlineSuppressed && input.trim().length > 0) {
+        if (state.addressInline && state.addressInline.full.toLocaleLowerCase().startsWith(input.toLocaleLowerCase()) && input.length < state.addressInline.full.length) {
+          nextInline = { ...state.addressInline, typed: input, suffix: state.addressInline.full.slice(input.length) };
+          nextSelection = 0;
+        } else {
+          const top = state.browser.addressSuggestions?.items[0];
+          const matched = inlineCompletionFor(input, top);
+          if (matched) {
+            nextInline = matched;
+            nextSelection = 0;
+          }
+        }
+      }
+      patch({ ...(!input.trim() ? {paletteFilter: ''} : {}), addressInput: input, addressInline: nextInline, addressSuggestionsOpen: !!input.trim(), addressQuery: query, addressSelection: nextSelection,
         // Keep a visible list stable during a new query, but never reopen old results.
         ...(!state.addressSuggestionsOpen ? { browser: { ...state.browser, addressSuggestions: undefined } } : {}) });
-      clearTimeout(paletteTimer);
-      const request = () => send({ type: 'browser.suggest', input: input.slice(0, 4096), query });
-      if (state.addressPaletteOpen && input.trim()) {
-        paletteTimer = setTimeout(() => {
-          if (state.addressPaletteOpen && state.addressQuery === query) request();
-        }, 160);
-      } else request();
+      send({ type: 'browser.suggest', input: input.slice(0, 4096), query });
     },
     selectAddress(direction: number) {
       const suggestions = state.browser.addressSuggestions;
       if (!suggestions?.items.length) return;
-      patch({ addressSelection: state.addressSelection < 0 ? (direction < 0 ? suggestions.items.length - 1 : 0) : (state.addressSelection + direction + suggestions.items.length) % suggestions.items.length });
+      addressExplicitSelection = true;
+      patch({ addressInline: null, addressSelection: state.addressSelection < 0 ? (direction < 0 ? suggestions.items.length - 1 : 0) : (state.addressSelection + direction + suggestions.items.length) % suggestions.items.length });
     },
-    dismissAddress() { pendingNavigation = null; patch({ addressPaletteOpen: false, addressInput: null, addressSuggestionsOpen: false, addressSelection: -1, addressQuery: state.addressQuery + 1 }); },
-    navigate(input: string) {
+    dismissAddress() {
+      pendingNavigation = null;
+      addressInlineSuppressed = false;
+      addressExplicitSelection = false;
+      patch({ addressPaletteOpen: false, addressInput: null, addressInline: null, addressSuggestionsOpen: false, addressSelection: -1, addressQuery: state.addressQuery + 1 });
+    },
+    navigate(input: string, engagement?: EngagementMeta) {
       if (!input.trim()) return;
       try {
         const url = navigationTarget(input);
         const tabId = state.browser.activeTabId;
         pendingNavigation = tabId ? { tabId, previousURL: state.browser.tabs.find(tab => tab.id === tabId)?.url ?? '' } : null;
-        send(tabId ? { type: 'tab.navigate-input', tabId, url: input } : { type: 'tab.create', url, private: false });
-        patch({ addressPaletteOpen: false, addressInput: input, addressSuggestionsOpen: false, addressSelection: -1, addressQuery: state.addressQuery + 1 });
+        addressInlineSuppressed = false;
+        addressExplicitSelection = false;
+        const meta = engagement
+          ? {
+              ...(engagement.query ? { query: engagement.query } : {}),
+              ...(engagement.explicit ? { explicit: true } : {}),
+              ...(engagement.destinationKind ? { destinationKind: engagement.destinationKind } : {}),
+            }
+          : {};
+        send(tabId ? { type: 'tab.navigate-input', tabId, url: input, ...meta } : { type: 'tab.create', url, private: false });
+        patch({ addressPaletteOpen: false, addressInput: input, addressInline: null, addressSuggestionsOpen: false, addressSelection: -1, addressQuery: state.addressQuery + 1 });
       } catch (error) { report(error); }
     },
     setLayout(layout: ShellModel['layout']) {
@@ -245,7 +350,6 @@ export function createController(port?: NativePort) {
     dismissError: () => patch({ error: null }),
     async close() {
       if (disposed) return;
-      clearTimeout(paletteTimer);
       disposed = true;
       resolveReady();
       unsubscribe?.();

@@ -50,7 +50,7 @@ export interface BrowserSnapshot {
   readonly splits?: readonly SplitView[];
   readonly proxyProfile?: string;
   readonly credentialAutofill?: CredentialAutofill | null;
-  readonly addressSuggestions?: { readonly query: number; readonly items: readonly { readonly text: string; readonly title: string; readonly source?: 'search' | 'history' | 'bookmark' | 'page' | 'settings'; readonly subtitle?: string; readonly favicon?: string }[] };
+  readonly addressSuggestions?: { readonly query: number; readonly items: readonly { readonly text: string; readonly title: string; readonly source?: 'search' | 'history' | 'bookmark' | 'page' | 'settings'; readonly subtitle?: string; readonly favicon?: string; readonly autoSelect?: boolean; readonly inlineComplete?: boolean; readonly verbatim?: boolean }[] };
   readonly dynamicRules?: string;
   readonly filterProposal?: { readonly tabId: string; readonly url: string; readonly rule: string };
   readonly blockingLog?: BlockingLog;
@@ -87,12 +87,12 @@ export type Command =
   | { readonly type: 'shell.set-wrap-tabs'; readonly value: boolean }
   | { readonly type: 'browser.open-page'; readonly page: BrowserPage }
   | { readonly type: 'shell.viewport'; readonly imageDeltas?: boolean; readonly captureInput?: boolean; readonly rect: SurfaceRect; readonly overlays: readonly SurfaceRect[] }
-  | { readonly type: 'tab.create-input'; readonly url: string; readonly private: boolean }
+  | { readonly type: 'tab.create-input'; readonly url: string; readonly private: boolean; readonly query?: string; readonly explicit?: boolean; readonly destinationKind?: 'url' | 'search' }
   | { readonly type: 'tab.create' | 'window.new'; readonly url?: string; readonly private: boolean }
   | { readonly type: 'tab.activate'; readonly tabId: string; readonly focus?: 'tab' }
   | { readonly type: 'tab.prewarm'; readonly tabId: string }
   | { readonly type: 'tab.inspect' | 'tab.close' | 'tab.back' | 'tab.forward' | 'tab.reload' | 'tab.stop' | 'tab.duplicate' | 'tab.close-others' | 'tab.close-right' | 'tab.find' | 'tab.bookmark' | 'tab.site-settings' | 'tab.zoom-in' | 'tab.zoom-out' | 'tab.zoom-reset'; readonly tabId: string }
-  | { readonly type: 'tab.navigate' | 'tab.navigate-input'; readonly tabId: string; readonly url: string }
+  | { readonly type: 'tab.navigate' | 'tab.navigate-input'; readonly tabId: string; readonly url: string; readonly query?: string; readonly explicit?: boolean; readonly destinationKind?: 'url' | 'search' }
   | { readonly type: 'tab.pin' | 'tab.mute'; readonly tabId: string; readonly value: boolean }
   | { readonly type: 'tab.split'; readonly tabId: string; readonly targetId: string; readonly edge: 'left' | 'right' | 'top' | 'bottom' }
   | { readonly type: 'split.switch'; readonly tabId: string }
@@ -216,7 +216,7 @@ export function decodeSnapshot(value: unknown): BrowserSnapshot {
   let addressSuggestions: BrowserSnapshot['addressSuggestions'];
   if (s.addressSuggestions != null) {
     const suggestions = s.addressSuggestions as NonNullable<BrowserSnapshot['addressSuggestions']>;
-    if (!Number.isSafeInteger(suggestions.query) || !Array.isArray(suggestions.items) || suggestions.items.length > 8 || suggestions.items.some(item => !item || typeof item.text !== 'string' || typeof item.title !== 'string' || item.text.length > 8192 || item.title.length > 8192 || (item.source !== undefined && !['search', 'history', 'bookmark', 'page', 'settings'].includes(item.source)) || (item.subtitle !== undefined && (typeof item.subtitle !== 'string' || item.subtitle.length > 8192)) || (item.favicon !== undefined && !validFavicon(item.favicon)))) throw new Error('Invalid address suggestions');
+    if (!Number.isSafeInteger(suggestions.query) || !Array.isArray(suggestions.items) || suggestions.items.length > 8 || suggestions.items.some(item => !item || typeof item.text !== 'string' || typeof item.title !== 'string' || item.text.length > 8192 || item.title.length > 8192 || (item.source !== undefined && !['search', 'history', 'bookmark', 'page', 'settings'].includes(item.source)) || (item.subtitle !== undefined && (typeof item.subtitle !== 'string' || item.subtitle.length > 8192)) || (item.favicon !== undefined && !validFavicon(item.favicon)) || (item.autoSelect !== undefined && typeof item.autoSelect !== 'boolean') || (item.inlineComplete !== undefined && typeof item.inlineComplete !== 'boolean') || (item.verbatim !== undefined && typeof item.verbatim !== 'boolean'))) throw new Error('Invalid address suggestions');
     addressSuggestions = suggestions;
   }
   let dialog: ShellDialog | undefined;

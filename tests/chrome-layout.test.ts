@@ -54,6 +54,56 @@ test('palette switch, navigation, Escape and late replies never reopen it',async
  expect(f.commands.at(-1)).toEqual({type:'tab.activate',tabId:'b'});expect(c.state().addressPaletteOpen).toBe(false);
  c.openAddressPalette();c.editAddress('example.org');c.choosePaletteItem(-1);await tick();
  expect(f.commands.at(-1)).toEqual({type:'tab.navigate-input',tabId:'a',url:'example.org'});expect(c.state().addressPaletteOpen).toBe(false);
- c.openAddressPalette();c.editAddress('test');const query=c.state().addressQuery;c.dismissAddress();f.emit({addressSuggestions:{query,items:[{title:'Late',text:'https://late.test'}]}});
- expect(c.state().addressPaletteOpen).toBe(false);expect(c.state().addressSuggestionsOpen).toBe(false);await c.close();
+  c.openAddressPalette();c.editAddress('test');const query=c.state().addressQuery;c.dismissAddress();f.emit({addressSuggestions:{query,items:[{title:'Late',text:'https://late.test'}]}});
+  expect(c.state().addressPaletteOpen).toBe(false);expect(c.state().addressSuggestionsOpen).toBe(false);await c.close();
+});
+test('palette offers top suggestion inline while typing, supports Tab/Delete/Backspace, and sends weighted engagement metadata',async()=>{
+  const f=fixture({preset:'compact',side:'left',address:'top'}),c=createController(f.port);await c.ready;
+  c.openAddressPalette();
+  c.editAddress('b');const q1=c.state().addressQuery;
+  await tick();
+  // Local query starts immediately without a 160ms stall.
+  expect(f.commands.at(-1)).toEqual({type:'browser.suggest',input:'b',query:q1});
+  f.emit({addressSuggestions:{query:q1,items:[
+    {title:'Blog',text:'https://blog.example/',source:'history',autoSelect:true,inlineComplete:true},
+    {title:'b',text:'b',source:'search',autoSelect:true,verbatim:true},
+  ]}});
+  // Top auto-completed destination surfaces at index 0 ahead of open tab 'b' and exposes inline completion.
+  expect(paletteItems(c.state())[0]?.text).toBe('https://blog.example/');
+  expect(c.state().addressSelection).toBe(0);
+  expect(c.state().addressInline).toEqual({typed:'b',suffix:'log.example',full:'blog.example',target:'https://blog.example/',source:'history'});
+  // Typing forward continues inline completion synchronously without flicker.
+  c.editAddress('bl');
+  expect(c.state().addressSelection).toBe(0);
+  expect(c.state().addressInline?.suffix).toBe('og.example');
+  // Tab accepts inline completion into the input and suppresses immediate re-completion.
+  expect(c.acceptInlineCompletion()).toBe(true);
+  expect(c.state().addressInput).toBe('blog.example');
+  expect(c.state().addressInline).toBeNull();
+  // Fresh forward typing, then pressing Delete clears inline suggestion while keeping typed text.
+  c.openAddressPalette();c.editAddress('blog.e');const q2=c.state().addressQuery;
+  f.emit({addressSuggestions:{query:q2,items:[{title:'Blog',text:'https://blog.example/',source:'history',autoSelect:true,inlineComplete:true}]}});
+  expect(c.state().addressSelection).toBe(0);
+  expect(c.clearInlineCompletion()).toBe(true);
+  expect(c.state().addressInline).toBeNull();
+  expect(c.state().addressSelection).toBe(-1);
+  // Deleting a character suppresses re-completion on subsequent matching responses.
+  c.editAddress('blog.');const q3=c.state().addressQuery;
+  f.emit({addressSuggestions:{query:q3,items:[{title:'Blog',text:'https://blog.example/',source:'history',autoSelect:true,inlineComplete:true}]}});
+  expect(c.state().addressInline).toBeNull();
+  expect(c.state().addressSelection).toBe(-1);
+  // Picking default auto-selected top suggestion sends query + destinationKind (default engagement).
+  c.editAddress('blog.ex');const q4=c.state().addressQuery;
+  f.emit({addressSuggestions:{query:q4,items:[{title:'Blog',text:'https://blog.example/',source:'history',autoSelect:true,inlineComplete:true}]}});
+  c.choosePaletteItem(c.state().addressSelection);await tick();
+  expect(f.commands.filter(cmd=>cmd.type==='tab.navigate-input').at(-1)).toEqual({type:'tab.navigate-input',tabId:'a',url:'https://blog.example/',query:'blog.ex',destinationKind:'url'});
+  // Explicitly clicking or arrow-selecting a suggestion marks explicit: true.
+  c.openAddressPalette();c.editAddress('blog');const q5=c.state().addressQuery;
+  f.emit({addressSuggestions:{query:q5,items:[
+    {title:'Blog',text:'https://blog.example/',source:'history',autoSelect:true,inlineComplete:true},
+    {title:'Blog Docs',text:'https://blog.example/docs',source:'history'},
+  ]}});
+  c.choosePaletteItem(1,true);await tick();
+  expect(f.commands.filter(cmd=>cmd.type==='tab.navigate-input').at(-1)).toEqual({type:'tab.navigate-input',tabId:'a',url:'https://blog.example/docs',query:'blog',explicit:true,destinationKind:'url'});
+  await c.close();
 });

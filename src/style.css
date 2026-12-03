@@ -174,8 +174,18 @@ body.native-shell .shell #content-surface:not([data-new-tab]) {
   border-color: var(--derp-accent);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--derp-accent) 35%, transparent);
 }
+.address-input-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  display: flex;
+  align-items: center;
+}
 .address input,
 .address input#location {
+  position: relative;
+  z-index: 1;
   display: block;
   width: 100%;
   height: 30px;
@@ -193,7 +203,7 @@ body.native-shell .shell #content-surface:not([data-new-tab]) {
 }
 .address .site-settings {
   position: absolute;
-  z-index: 1;
+  z-index: 2;
   top: 0;
   bottom: 0;
   left: 3px;
@@ -1420,10 +1430,56 @@ dialog.blocking-log::backdrop { background: rgb(8 9 11 / 66%); }
   background: var(--derp-raised);
   color: var(--derp-text);
 }
+.palette-input-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  font-size: 15px;
+  line-height: 20px;
+}
 .address-palette #palette-location {
+  position: relative;
+  z-index: 1;
+  width: 100%;
   height: 32px;
   font-size: 15px;
   line-height: 20px;
+}
+.palette-inline-ghost,
+.address-inline-ghost {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  white-space: pre;
+  pointer-events: none;
+  user-select: none;
+  font: inherit;
+}
+.address-inline-ghost {
+  padding: 0 8px 0 30px;
+  font-size: 13px;
+  line-height: 30px;
+}
+.palette-inline-ghost .inline-mirror,
+.address-inline-ghost .inline-mirror {
+  visibility: hidden;
+}
+.palette-inline-ghost .inline-suffix,
+.address-inline-ghost .inline-suffix {
+  color: var(--derp-muted);
+  opacity: 0.72;
+}
+.palette-inline-ghost .inline-hint,
+.address-inline-ghost .inline-hint {
+  color: var(--derp-muted);
+  opacity: 0.65;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .address-palette #palette-location::placeholder {
   opacity: 1;
