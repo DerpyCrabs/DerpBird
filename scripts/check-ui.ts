@@ -582,8 +582,14 @@ for (const chromeLayout of layouts) {
   const input=document.querySelector<HTMLInputElement>(compact?'#palette-location':'#location')!;
   assert(input,`missing address input for ${JSON.stringify(chromeLayout)}`);
   assert.equal(document.activeElement,input);
-  if (compact) assert.equal(document.querySelector('#palette-results .suggestion-favicon')?.getAttribute('src'), paletteFavicon);
+  if (compact) assert.equal(document.querySelectorAll('#palette-results [role=option]').length, 0, 'address palette must not offer open-tab switches');
   input.value='typed.example';input.dispatchEvent(new window.Event('input',{bubbles:true}));await settle();
+  if (compact) {
+    const suggestQuery = [...commands].reverse().find(c => c.type === 'browser.suggest')?.query;
+    assert(typeof suggestQuery === 'number');
+    notify?.({...next(), addressSuggestions: { query: suggestQuery, items: [{ title: 'Typed', text: 'https://typed.example/', source: 'history', favicon: paletteFavicon }] }});await settle();
+    assert.equal(document.querySelector('#palette-results .suggestion-favicon')?.getAttribute('src'), paletteFavicon);
+  }
   window.dispatchEvent(new window.Event('derpbird-focus-address'));await settle();
   assert.equal(input.value,'typed.example','repeated Ctrl+L preserves the draft');
   assert.equal(input.selectionStart,0);assert.equal(input.selectionEnd,input.value.length);

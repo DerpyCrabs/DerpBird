@@ -38,9 +38,10 @@ test('legacy tab settings migrate without losing side or compact mode',()=>{
 test('palette keeps query and selection through native refreshes; ignores stale responses and closes on layout change',async()=>{
  const f=fixture({preset:'compact',side:'left',address:'top'}),c=createController(f.port);await c.ready;
  c.openAddressPalette();expect(c.state().addressInput).toBe('https://a.test/');
- expect(paletteItems(c.state()).map(i=>i.id)).toEqual(['b']);
+ expect(paletteItems(c.state())).toEqual([]);
  c.editAddress('b');const query=c.state().addressQuery;
  f.emit({addressSuggestions:{query,items:[{title:'Bookmark',text:'https://b.test/bookmark',source:'bookmark'}]}});
+ expect(paletteItems(c.state()).map(i=>i.id)).toEqual(['https://b.test/bookmark']);
  c.selectPaletteItem(1);expect(c.state().addressSelection).toBe(0);
  f.emit();expect(c.state().addressSelection).toBe(0);expect(c.state().addressInput).toBe('b');
  c.editAddress('new');f.emit({addressSuggestions:{query,items:[{title:'Stale',text:'https://stale.test/'}]}});
@@ -48,12 +49,14 @@ test('palette keeps query and selection through native refreshes; ignores stale 
  f.setLayout({preset:'sidebar',side:'right',address:'bottom'});
  expect(c.state().addressPaletteOpen).toBe(false);expect(c.state().addressInput).toBeNull();await c.close();
 });
-test('palette switch, navigation, Escape and late replies never reopen it',async()=>{
+test('palette navigation, Escape and late replies never reopen it or offer open-tab switches',async()=>{
  const f=fixture({preset:'compact',side:'left',address:'top'}),c=createController(f.port);await c.ready;
- c.openAddressPalette();c.selectPaletteItem(1);c.choosePaletteItem(c.state().addressSelection);await tick();
- expect(f.commands.at(-1)).toEqual({type:'tab.activate',tabId:'b'});expect(c.state().addressPaletteOpen).toBe(false);
+ c.openAddressPalette();expect(paletteItems(c.state())).toEqual([]);
+ c.editAddress('b');const q=c.state().addressQuery;
+ f.emit({addressSuggestions:{query:q,items:[{title:'b',text:'b',source:'search',autoSelect:true,verbatim:true}]}});
+ expect(paletteItems(c.state()).some(i=>i.id==='b'&&i.source!=='search')).toBe(false);
  c.openAddressPalette();c.editAddress('example.org');c.choosePaletteItem(-1);await tick();
- expect(f.commands.at(-1)).toEqual({type:'tab.navigate-input',tabId:'a',url:'example.org'});expect(c.state().addressPaletteOpen).toBe(false);
+ expect(f.commands.filter(cmd=>cmd.type==='tab.navigate-input').at(-1)).toEqual({type:'tab.navigate-input',tabId:'a',url:'example.org'});expect(c.state().addressPaletteOpen).toBe(false);
   c.openAddressPalette();c.editAddress('test');const query=c.state().addressQuery;c.dismissAddress();f.emit({addressSuggestions:{query,items:[{title:'Late',text:'https://late.test'}]}});
   expect(c.state().addressPaletteOpen).toBe(false);expect(c.state().addressSuggestionsOpen).toBe(false);await c.close();
 });

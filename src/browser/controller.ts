@@ -204,10 +204,7 @@ export function createController(port?: NativePort) {
       const item = index >= 0 ? paletteItems(state)[index] : undefined;
       const typed = (state.addressInput ?? '').trim();
       const isExplicit = explicit ?? addressExplicitSelection;
-      if (item?.source === 'tab') {
-        send({ type: 'tab.activate', tabId: item.id });
-        this.dismissAddress();
-      } else if (state.paletteNewTab) {
+      if (state.paletteNewTab) {
         const input = (item?.text ?? state.addressInput ?? '').trim();
         if (!input) return;
         const meta: EngagementMeta = item

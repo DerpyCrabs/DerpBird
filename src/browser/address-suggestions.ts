@@ -39,7 +39,7 @@ export function inlineCompletionFor(
   item?: { readonly text: string; readonly source?: string; readonly inlineComplete?: boolean; readonly verbatim?: boolean },
 ): InlineCompletion | null {
   if (!item || !typed || /\s/.test(typed) || item.verbatim || !item.inlineComplete) return null;
-  if (item.source === 'search' || item.source === 'settings' || item.source === 'tab') return null;
+  if (item.source === 'search' || item.source === 'settings') return null;
 
   const candidate = completionCandidate(item.text);
   const typedLower = typed.toLocaleLowerCase();
@@ -71,7 +71,7 @@ export function inlineHintFor(
   item?: { readonly text: string; readonly title: string; readonly subtitle?: string; readonly source?: string; readonly autoSelect?: boolean; readonly inlineComplete?: boolean; readonly verbatim?: boolean },
 ): string | null {
   if (!item || !typed.trim() || item.verbatim || !item.autoSelect) return null;
-  if (item.source === 'search' || item.source === 'settings' || item.source === 'tab') return null;
+  if (item.source === 'search' || item.source === 'settings') return null;
   if (inlineCompletionFor(typed, item)) return null;
   const detail = suggestionDetails({
     text: item.text,
