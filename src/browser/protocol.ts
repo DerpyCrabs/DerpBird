@@ -42,10 +42,37 @@ export interface ShellDialog {
   processes?: readonly {id:number; pid:number; name:string; cpu:number; bytes:number; canEnd:boolean; pages:readonly string[]}[];
   minimum?: string; maximum?: string;
 }
+export interface OpenWindowEntry {
+  readonly id: string;
+  readonly name?: string;
+  readonly title: string;
+  readonly tabCount: number;
+  readonly isPrimary: boolean;
+  readonly current: boolean;
+}
+export interface ClosedWindowEntry {
+  readonly id: string;
+  readonly name?: string;
+  readonly title: string;
+  readonly tabCount: number;
+  readonly isPrimary?: boolean;
+  readonly hasLayoutOverrides?: boolean;
+}
+export interface WindowInfo {
+  readonly id: string;
+  readonly name?: string;
+  readonly isPrimary: boolean;
+  readonly hasLayoutOverrides: boolean;
+  readonly canName: boolean;
+  readonly open: readonly OpenWindowEntry[];
+  readonly closedNamed: readonly ClosedWindowEntry[];
+  readonly recentlyClosed: readonly ClosedWindowEntry[];
+}
 export interface BrowserSnapshot {
   readonly dialog?: ShellDialog;
   readonly downloads?: readonly BrowserDownload[];
   readonly automation?: { readonly enabled: boolean; readonly clients: number; readonly endpoint: string };
+  readonly windowInfo?: WindowInfo;
   readonly workspaces?: Workspaces;
   readonly splits?: readonly SplitView[];
   readonly proxyProfile?: string;
@@ -81,9 +108,10 @@ export type Command =
   | { readonly type: 'script.command'; readonly tabId: string; readonly id: string; readonly event: ScriptCommandEvent }
   | { readonly type: 'shell.set-always-close'; readonly alwaysClose: boolean }
   | { readonly type: 'shell.set-appearance'; readonly theme: 'dark' | 'light'; readonly alwaysClose: boolean }
-  | { readonly type: 'shell.set-chrome-layout'; readonly layout: ChromeLayout }
+  | { readonly type: 'shell.set-chrome-layout'; readonly layout: ChromeLayout; readonly scope?: 'window' | 'global' }
+  | { readonly type: 'shell.reset-window-layout' }
   | { readonly type: 'shell.set-layout'; readonly layout: ShellPreferences['layout'] }
-  | { readonly type: 'shell.set-sidebar-width'; readonly width: number }
+  | { readonly type: 'shell.set-sidebar-width'; readonly width: number; readonly scope?: 'window' | 'global' }
   | { readonly type: 'shell.set-wrap-tabs'; readonly value: boolean }
   | { readonly type: 'browser.open-page'; readonly page: BrowserPage }
   | { readonly type: 'shell.viewport'; readonly imageDeltas?: boolean; readonly captureInput?: boolean; readonly rect: SurfaceRect; readonly overlays: readonly SurfaceRect[] }
@@ -100,7 +128,12 @@ export type Command =
   | { readonly type: 'tab.tree-move'; readonly tabId: string; readonly targetId: string; readonly placement: 'before' | 'inside' | 'after' }
   | { readonly type: 'tab.new-child' | 'tab.ungroup' | 'tab.close-group'; readonly tabId: string }
   | { readonly type: 'tab.move'; readonly tabId: string; readonly index: number }
+  | { readonly type: 'tab.move-to-window'; readonly tabId: string; readonly targetWindowId?: string }
+  | { readonly type: 'tab.drag-out'; readonly tabId: string }
   | { readonly type: 'tab.reopen' }
+  | { readonly type: 'window.rename'; readonly name: string | null }
+  | { readonly type: 'window.set-primary'; readonly value: boolean }
+  | { readonly type: 'window.focus' | 'window.reopen' | 'window.forget'; readonly windowId: string }
   | { readonly type: 'window.minimize' | 'window.maximize' | 'window.close' | 'app.quit' };
 export interface NativePort {
   readonly version: typeof protocolVersion;
@@ -254,6 +287,36 @@ export function decodeSnapshot(value: unknown): BrowserSnapshot {
       throw new Error('Invalid automation state');
     automation = Object.freeze({ enabled: a.enabled, endpoint: a.endpoint, clients: a.clients! });
   }
+  let windowInfo: WindowInfo | undefined;
+  if (s.windowInfo !== undefined) {
+    const w = s.windowInfo as Partial<WindowInfo> | null;
+    if (!w || typeof w.id !== 'string' || !w.id || typeof w.isPrimary !== 'boolean' || typeof w.hasLayoutOverrides !== 'boolean' || typeof w.canName !== 'boolean'
+      || (w.name !== undefined && typeof w.name !== 'string')
+      || !Array.isArray(w.open) || !Array.isArray(w.closedNamed) || !Array.isArray(w.recentlyClosed))
+      throw new Error('Invalid window info');
+    const open = w.open.map((entry: unknown): OpenWindowEntry => {
+      const e = entry as Partial<OpenWindowEntry> | null;
+      if (!e || typeof e.id !== 'string' || !e.id || typeof e.title !== 'string' || !Number.isSafeInteger(e.tabCount) || typeof e.isPrimary !== 'boolean' || typeof e.current !== 'boolean' || (e.name !== undefined && typeof e.name !== 'string'))
+        throw new Error('Invalid open window entry');
+      return Object.freeze({ id: e.id, ...(e.name === undefined ? {} : { name: e.name }), title: e.title, tabCount: e.tabCount!, isPrimary: e.isPrimary, current: e.current });
+    });
+    const decodeClosed = (list: readonly unknown[]): readonly ClosedWindowEntry[] => Object.freeze(list.map((entry: unknown): ClosedWindowEntry => {
+      const e = entry as Partial<ClosedWindowEntry> | null;
+      if (!e || typeof e.id !== 'string' || !e.id || typeof e.title !== 'string' || !Number.isSafeInteger(e.tabCount) || (e.name !== undefined && typeof e.name !== 'string'))
+        throw new Error('Invalid closed window entry');
+      return Object.freeze({ id: e.id, ...(e.name === undefined ? {} : { name: e.name }), title: e.title, tabCount: e.tabCount!, ...(typeof e.isPrimary === 'boolean' ? { isPrimary: e.isPrimary } : {}), ...(typeof e.hasLayoutOverrides === 'boolean' ? { hasLayoutOverrides: e.hasLayoutOverrides } : {}) });
+    }));
+    windowInfo = Object.freeze({
+      id: w.id,
+      ...(w.name === undefined ? {} : { name: w.name }),
+      isPrimary: w.isPrimary,
+      hasLayoutOverrides: w.hasLayoutOverrides,
+      canName: w.canName,
+      open: Object.freeze(open),
+      closedNamed: decodeClosed(w.closedNamed),
+      recentlyClosed: decodeClosed(w.recentlyClosed),
+    });
+  }
   const downloads = s.downloads ?? [];
   if (!Array.isArray(downloads) || downloads.some(file => !file || typeof file.id !== 'string' || typeof file.name !== 'string'
     || (file.thumbnailKey !== undefined && !validKey(file.thumbnailKey))
@@ -262,7 +325,7 @@ export function decodeSnapshot(value: unknown): BrowserSnapshot {
     || [file.startedAt, file.finishedAt].some(time => time !== undefined && (!Number.isSafeInteger(time) || time <= 0 || time > 8.64e15))
     || typeof file.resumable !== 'boolean' || !['Downloading','Paused','Finished','Canceled','Failed'].includes(file.status)))
     throw new Error('Invalid download snapshot');
-  return Object.freeze({ dialog, downloads: Object.freeze(downloads), ...(automation ? { automation } : {}), workspaces: decodeWorkspaces(s.workspaces), splits: Object.freeze(splits), ...(s.proxyProfile === undefined ? {} : { proxyProfile: s.proxyProfile as string }), credentialAutofill, addressSuggestions, dynamicRules: s.dynamicRules as string | undefined, filterProposal, blockingLog, scriptCommands: Object.freeze(scriptCommands), credentialProposal, version: protocolVersion, revision: s.revision as number, preferences, tabs: Object.freeze(tabs), activeTabId: s.activeTabId as string | null });
+  return Object.freeze({ dialog, downloads: Object.freeze(downloads), ...(automation ? { automation } : {}), ...(windowInfo ? { windowInfo } : {}), workspaces: decodeWorkspaces(s.workspaces), splits: Object.freeze(splits), ...(s.proxyProfile === undefined ? {} : { proxyProfile: s.proxyProfile as string }), credentialAutofill, addressSuggestions, dynamicRules: s.dynamicRules as string | undefined, filterProposal, blockingLog, scriptCommands: Object.freeze(scriptCommands), credentialProposal, version: protocolVersion, revision: s.revision as number, preferences, tabs: Object.freeze(tabs), activeTabId: s.activeTabId as string | null });
 }
 
 export function navigationTarget(input: string): string {

@@ -89,6 +89,7 @@ export function observeSplitInteractions(document: Document, controller: Pick<Sh
     if (openedWorkspaceMenu)
       document.querySelector<HTMLButtonElement>('[data-workspace-trigger][aria-expanded="true"]')?.click();
     openedWorkspaceMenu = false;
+    document.body.classList.remove('tab-dragging');
     preview?.dispose(); preview = undefined;
     drag = undefined; resize = undefined;
     overlay.hidden = true; overlay.removeAttribute('data-edge'); clearMarkers();
@@ -142,9 +143,20 @@ export function observeSplitInteractions(document: Document, controller: Pick<Sh
     if (!drag || drag.pointer !== event.pointerId) return;
     if (drag.layout !== layoutKey()) { reset(); return; }
     if (!drag.started && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
-    if (!drag.started) preview = beginPreview?.(drag.tabId, drag.x, drag.y);
+    if (!drag.started) {
+      preview = beginPreview?.(drag.tabId, drag.x, drag.y);
+      document.body.classList.add('tab-dragging');
+    }
     drag.started = true; suppressClick = true; overlay.hidden = false;
     event.preventDefault(); clearMarkers();
+    const outOfWindow = window.innerWidth > 0 && window.innerHeight > 0
+      && (event.clientX < -16 || event.clientY < -16 || event.clientX > window.innerWidth + 16 || event.clientY > window.innerHeight + 16);
+    if (outOfWindow) {
+      const tabId = drag.tabId;
+      reset();
+      controller.send({ type: 'tab.drag-out', tabId });
+      return;
+    }
     const browser = controller.state().browser;
     const hit = document.elementFromPoint(event.clientX, event.clientY);
     const trigger = hit?.closest<HTMLButtonElement>('[data-workspace-trigger]');
@@ -214,11 +226,19 @@ export function observeSplitInteractions(document: Document, controller: Pick<Sh
   const nativeDrag = (event: DragEvent) => {
     if (beginPreview && drag) event.preventDefault();
   };
+  const leaveWindow = (event: PointerEvent) => {
+    if (!drag?.started || event.pointerId !== drag.pointer || !(event.buttons & 1)) return;
+    if (window.innerWidth <= 0 || window.innerHeight <= 0) return;
+    const tabId = drag.tabId;
+    reset();
+    controller.send({ type: 'tab.drag-out', tabId });
+  };
   document.addEventListener('dragstart', nativeDrag);
   document.addEventListener('pointerdown', down, true);
   document.addEventListener('pointermove', move);
   document.addEventListener('pointerup', up);
   document.addEventListener('pointercancel', reset);
+  document.documentElement.addEventListener('pointerleave', leaveWindow);
   document.addEventListener('click', click, true);
   document.addEventListener('keydown', key);
   window.addEventListener('blur', reset);
@@ -227,6 +247,7 @@ export function observeSplitInteractions(document: Document, controller: Pick<Sh
     document.removeEventListener('dragstart', nativeDrag);
     document.removeEventListener('pointerdown', down, true); document.removeEventListener('pointermove', move);
     document.removeEventListener('pointerup', up); document.removeEventListener('pointercancel', reset);
+    document.documentElement.removeEventListener('pointerleave', leaveWindow);
     document.removeEventListener('click', click, true); document.removeEventListener('keydown', key);
     window.removeEventListener('blur', reset);
   };

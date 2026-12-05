@@ -8,9 +8,10 @@ export function surfaceRect(rect: Pick<DOMRect, 'left' | 'top' | 'right' | 'bott
   return { x, y, width: Math.max(0, end(rect.right - inset) - x), height: Math.max(0, end(rect.bottom - inset) - y) };
 }
 
-const overlaySelector = '.address-suggestions, .browser-menu, .tab-menu, .error, .style-manager, .blocking-log, .credential-autofill, .workspace-popover, .haz-workspace-menu, .split-divider';
-const captureSelector = '#downloads-popover:not([hidden]), dialog[open], .shell-overlay-exit, [data-internal-page], .split-drag-surface:not([hidden])';
-const surfaceSelector = `#downloads-popover, ${overlaySelector}, dialog, .shell-overlay-exit, #content-surface, .split-drag-surface`;
+const autoHideOverlaySelector = '.shell.auto-hide-chrome.chrome-revealed > .navigation, .shell.auto-hide-chrome.chrome-revealed > .tabs, .shell.auto-hide-chrome.chrome-revealed > #sidebar-resize';
+const overlaySelector = `.address-suggestions, .browser-menu, .tab-menu, .chrome-menu, .shell-submenu, .error, .style-manager, .blocking-log, .credential-autofill, .workspace-popover, .haz-workspace-menu, .split-divider, .chrome-edge-trigger, ${autoHideOverlaySelector}`;
+const captureSelector = '#downloads-popover:not([hidden]), dialog[open], .shell-overlay-exit, .shell.auto-hide-chrome[data-chrome-animating="true"], [data-internal-page], .split-drag-surface:not([hidden])';
+const surfaceSelector = `#downloads-popover, ${overlaySelector}, dialog, .shell-overlay-exit, #content-surface, .split-drag-surface, .navigation, .tabs, #sidebar-resize`;
 
 /** Coalesce geometry changes into one update per frame; no idle polling. */
 export function observeViewport(document: Document, send: (command: Command) => void, connected: () => boolean) {
@@ -21,6 +22,22 @@ export function observeViewport(document: Document, send: (command: Command) => 
   let frame: number | undefined;
   let previous = '';
   let disposed = false;
+  const overlayBounds = (element: Element): Pick<DOMRect, 'left' | 'top' | 'right' | 'bottom'> => {
+    // Auto-hide panels animate via CSS transform; report their untransformed layout box so
+    // the slide-in/slide-out animation is never clipped or dropped when starting off-screen.
+    if (element.matches(autoHideOverlaySelector) && element instanceof window.HTMLElement && element.offsetWidth > 0 && element.offsetHeight > 0) {
+      let left = 0;
+      let top = 0;
+      let current: HTMLElement | null = element;
+      while (current) {
+        left += current.offsetLeft - current.scrollLeft;
+        top += current.offsetTop - current.scrollTop;
+        current = current.offsetParent as HTMLElement | null;
+      }
+      return { left, top, right: left + element.offsetWidth, bottom: top + element.offsetHeight };
+    }
+    return element.getBoundingClientRect();
+  };
   const publish = () => {
     frame = undefined;
     if (disposed || !connected()) return;
@@ -30,7 +47,7 @@ export function observeViewport(document: Document, send: (command: Command) => 
     // Input capture raises the transparent shell above the native page. Keep
     // the entire page painted, including behind rounded dialog corners/shadows.
     const captureInput = !!document.querySelector(captureSelector);
-    const overlays = captureInput ? [] : Array.from(document.querySelectorAll(overlaySelector), element => surfaceRect(element.getBoundingClientRect()));
+    const overlays = captureInput ? [] : Array.from(document.querySelectorAll(overlaySelector), element => surfaceRect(overlayBounds(element))).filter(box => box.width > 0 && box.height > 0);
     const command = { type: 'shell.viewport', rect, overlays, ...(captureInput ? { captureInput: true } : {}) } as const;
     const serialized = JSON.stringify(command);
     if (serialized === previous) return;
@@ -61,7 +78,7 @@ export function observeViewport(document: Document, send: (command: Command) => 
       (observed.has(record.target as Element) || (record.attributeName !== 'style' && (record.target as Element).matches(surfaceSelector))));
     if (shellLayoutChanged || structural || geometry) { syncSurfaces(); schedule(); }
   });
-  mutations.observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'open', 'hidden', 'data-internal-page'], childList: true, subtree: true });
+  mutations.observe(document.body, { attributes: true, attributeFilter: ['class', 'style', 'open', 'hidden', 'data-internal-page', 'data-chrome-animating'], childList: true, subtree: true });
   syncSurfaces();
   window.addEventListener('resize', schedule);
   schedule();

@@ -35,6 +35,10 @@ export function LayoutSettings({ value, onChange }: {value: ChromeLayout; onChan
     </label>)}</div></fieldset>
     {vertical ? <fieldset class="layout-position"><legend>Tab sidebar</legend><div>{list(['left', 'right'] as const, side => <label><input type="radio" name="tab-side" value={side} checked={value.side === side} onChange={() => onChange({ ...value, side })}/><span>{side === 'left' ? 'Left' : 'Right'}</span></label>)}</div></fieldset> : null}
     {value.preset === 'sidebar' ? <fieldset class="layout-position"><legend>Address bar</legend><div>{list(['top', 'bottom'] as const, address => <label><input type="radio" name="address-position" value={address} checked={value.address === address} onChange={() => onChange({ ...value, address })}/><span>{address === 'top' ? 'Top' : 'Bottom'}</span></label>)}</div></fieldset> : null}
+    <label class="layout-toggle">
+      <span class="layout-toggle-copy"><strong>Auto-hide tab bar and address bar</strong><small>Hide chrome until you hover the window edge or focus the address bar.</small></span>
+      <input type="checkbox" name="auto-hide-chrome" checked={value.autoHide === true} onChange={event => onChange({ ...value, ...(event.currentTarget.checked ? { autoHide: true } : { autoHide: false }) })}/>
+    </label>
   </section>;
 }
 export function AddressPalette({ model, controller }: Props) {

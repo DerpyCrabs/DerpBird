@@ -1,7 +1,7 @@
 import {isNewTabPage} from '../browser/protocol';
 import { workspaceControls, workspaceEditor } from './Workspaces';
 import { AddressPalette } from './BrowserLayout';
-import { ShellMenu, ShellPopover, ShellDialog } from './Overlay';
+import { ShellMenu, ShellPopover, ShellDialog, ShellSubmenu } from './Overlay';
 import type { SourceKind } from '../browser/page-sources';
 import { type tabUnits, shellTabLayout, splitFor } from '../browser/splits';
 import type { CapturedCredential } from '../browser/credential-protocol';
@@ -13,6 +13,7 @@ import ArrowRight from '@effectweb/lucide/icons/arrow-right';
 import RotateCw from '@effectweb/lucide/icons/rotate-cw';
 import Plus from '@effectweb/lucide/icons/plus';
 import X from '@effectweb/lucide/icons/x';
+import Check from '@effectweb/lucide/icons/check';
 import Menu from '@effectweb/lucide/icons/menu';
 import Volume2 from '@effectweb/lucide/icons/volume-2';
 import VolumeX from '@effectweb/lucide/icons/volume-x';
@@ -43,9 +44,13 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
     }, 40);
   };
   return view<ShellModel>(model => {
-    const arrangement = model.chromeLayout;
-    const compact = arrangement?.preset === 'compact';
-    const bottomAddress = arrangement?.preset === 'bottom' || (arrangement?.preset === 'sidebar' && arrangement.address === 'bottom');
+    const arrangement = model.chromeLayout ?? { preset: model.layout === 'vertical' ? 'sidebar' : 'classic', side: 'left', address: 'top' };
+    const compact = arrangement.preset === 'compact';
+    const vertical = arrangement.preset === 'sidebar' || compact;
+    const autoHide = arrangement.autoHide === true;
+    const bottomAddress = arrangement.preset === 'bottom' || (arrangement.preset === 'sidebar' && arrangement.address === 'bottom');
+    const windowInfo = model.browser.windowInfo;
+    const otherOpenWindows = windowInfo?.open.filter(win => !win.current) ?? [];
     const login = model.browser.credentialAutofill;
     const active = model.browser.tabs.find(tab => tab.id === model.browser.activeTabId);
     const addressSuggestions = model.addressSuggestionsOpen && model.browser.addressSuggestions ? model.browser.addressSuggestions.items : [];
@@ -67,6 +72,59 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
       controller.openTabMenu(tabId, Math.max(8, Math.min(x, window.innerWidth - 250)), Math.max(8, Math.min(y, window.innerHeight - 240)));
 
     };
+    const openChromeMenu = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('.tab, [data-workspace-trigger], .haz-workspace-menu, input, textarea, [role="menuitem"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      controller.openChromeMenu(
+        Math.max(8, Math.min(event.clientX, window.innerWidth - 260)),
+        Math.max(8, Math.min(event.clientY, window.innerHeight - 360)),
+      );
+    };
+    const setWindowLayout = (patch: Partial<typeof arrangement>) => {
+      const next = { ...arrangement, ...patch };
+      controller.setChromeLayout(next, 'window');
+    };
+    const tabCountLabel = (count: number) => count === 0 ? 'empty' : `${count} ${count === 1 ? 'tab' : 'tabs'}`;
+    const renderWindowsMenuItems = (closeMenus: () => void) => <div class="window-menu-list">
+      {windowInfo && windowInfo.open.length > 1 ? <>
+        <div class="menu-section-label">Open</div>
+        {list(windowInfo.open, win => win.id, win => <Button role="menuitem" variant="ghost" class="window-menu-row" disabled={win.current} onClick={() => { closeMenus(); controller.send({ type: 'window.focus', windowId: win.id }); }}>
+          <em class="window-row-label">{win.name || win.title || 'Window'}</em>
+          <small class="window-row-meta">{win.current ? 'current' : tabCountLabel(win.tabCount)}</small>
+        </Button>)}
+      </> : null}
+      {windowInfo?.closedNamed.length ? <>
+        {windowInfo.open.length > 1 ? <hr/> : null}
+        <div class="menu-section-label">Saved</div>
+        {list(windowInfo.closedNamed, win => win.id, win => <div class="window-saved-row">
+          <Button role="menuitem" variant="ghost" class="window-menu-row" onClick={() => { closeMenus(); controller.send({ type: 'window.reopen', windowId: win.id }); }}>
+            <em class="window-row-label">{win.name}</em>
+            <small class="window-row-meta">{tabCountLabel(win.tabCount)}</small>
+          </Button>
+          <Button variant="ghost" size="icon" class="window-forget-button" aria-label={`Forget window ${win.name}`} title="Forget saved window" onClick={event => { event.stopPropagation(); controller.send({ type: 'window.forget', windowId: win.id }); }}><X size={13}/></Button>
+        </div>)}
+      </> : null}
+      {windowInfo?.recentlyClosed.length ? <>
+        {(windowInfo.open.length > 1 || windowInfo.closedNamed.length > 0) ? <hr/> : null}
+        <div class="menu-section-label">Recently closed</div>
+        {list(windowInfo.recentlyClosed, win => win.id, win => <Button role="menuitem" variant="ghost" class="window-menu-row" onClick={() => { closeMenus(); controller.send({ type: 'window.reopen', windowId: win.id }); }}>
+          <em class="window-row-label">{win.title || 'Closed window'}</em>
+          <small class="window-row-meta">{tabCountLabel(win.tabCount)}</small>
+        </Button>)}
+      </> : null}
+      {windowInfo?.canName ? <>
+        {(windowInfo.open.length > 1 || windowInfo.closedNamed.length > 0 || windowInfo.recentlyClosed.length > 0) ? <hr/> : null}
+        <Button role="menuitem" variant="ghost" class="window-menu-row" onClick={() => { closeMenus(); controller.openWindowNameDialog(); }}>
+          <em class="window-row-label">{windowInfo.name ? `Rename "${windowInfo.name}"…` : 'Name this window…'}</em>
+        </Button>
+        <Button role="menuitem" variant="ghost" class="window-menu-row" aria-checked={windowInfo.isPrimary} onClick={() => { closeMenus(); controller.send({ type: 'window.set-primary', value: !windowInfo.isPrimary }); }}>
+          <em class="window-row-label">Default for external links</em>
+          {windowInfo.isPrimary ? <Check size={14} class="menu-check-icon"/> : null}
+        </Button>
+      </> : null}
+    </div>;
     const tabCommand = (type: 'tab.inspect' | 'tab.back' | 'tab.forward' | 'tab.reload' | 'tab.stop' | 'tab.find' | 'tab.bookmark' | 'tab.site-settings' | 'tab.zoom-in' | 'tab.zoom-out' | 'tab.zoom-reset') => {
       if (active) controller.send({ type, tabId: active.id });
     };
@@ -103,9 +161,17 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
     const minimumSidebarWidth = compact ? 256 : 120;
     const sidebarWidth = Math.max(minimumSidebarWidth, model.sidebarResizeWidth ?? model.sidebarWidth);
     const columns = Math.max(1, Math.min(6, pins, model.layout === 'horizontal' ? 6 : Math.floor((sidebarWidth - 8) / 36)));
-    return <main class={`shell ${pins > columns ? 'has-pin-rows' : ''} ${model.layout} ${model.wrapTabs ? 'wrap-tabs' : ''} ${arrangement ? `chrome-layout tabs-${arrangement.side} ${bottomAddress ? 'address-bottom' : ''} ${compact ? 'compact-chrome' : ''}` : ''}`} style={{ '--pin-columns': columns, '--sidebar-width': `${sidebarWidth}px`, '--sidebar-min-width': `${minimumSidebarWidth}px` }}>
+    const showNewTabChrome = !activeSplit && isNewTabPage(active);
+    const chromeLock = model.addressSuggestionsOpen || model.addressPaletteOpen || model.addressInput !== null || !!model.panel || !!model.tabMenu || !!model.chromeMenu || !!model.workspaceEditor || !!model.windowNameDialog || showNewTabChrome;
+    const chromeShown = !autoHide || model.chromeRevealed || chromeLock;
+    return <main class={`shell ${pins > columns ? 'has-pin-rows' : ''} ${model.layout} ${model.wrapTabs ? 'wrap-tabs' : ''} ${model.chromeLayout ? `chrome-layout tabs-${arrangement.side} ${bottomAddress ? 'address-bottom' : ''} ${compact ? 'compact-chrome' : ''}` : ''} ${autoHide ? 'auto-hide-chrome' : ''} ${autoHide && chromeShown ? 'chrome-revealed' : ''}`} style={{ '--pin-columns': columns, '--sidebar-width': `${sidebarWidth}px`, '--sidebar-min-width': `${minimumSidebarWidth}px` }}>
       <div id="style-manager-host"/>
-      <header class="navigation">
+      {autoHide && !chromeShown ? <>
+        {vertical ? <div class={`chrome-edge-trigger edge-${arrangement.side}`} data-edge-trigger={arrangement.side} aria-hidden="true"/> : null}
+        {!vertical || (arrangement.preset === 'sidebar' && !bottomAddress) ? <div class="chrome-edge-trigger edge-top" data-edge-trigger="top" aria-hidden="true"/> : null}
+        {bottomAddress ? <div class="chrome-edge-trigger edge-bottom" data-edge-trigger="bottom" aria-hidden="true"/> : null}
+      </> : null}
+      <header class="navigation" onContextMenu={openChromeMenu}>
         <Button variant="ghost" size="icon" aria-label="Back" title="Back (Alt+Left)" disabled={!active?.canGoBack} onClick={() => tabCommand('tab.back')}><ArrowLeft size={17}/></Button>
         <Button variant="ghost" size="icon" aria-label="Forward" title="Forward (Alt+Right)" disabled={!active?.canGoForward} onClick={() => tabCommand('tab.forward')}><ArrowRight size={17}/></Button>
         <Button variant="ghost" size="icon" aria-label={active?.loading ? 'Stop' : 'Reload'} title={active?.loading ? 'Stop loading (Esc)' : 'Reload (Ctrl+R)'} disabled={!active} onClick={() => tabCommand(active?.loading ? 'tab.stop' : 'tab.reload')}>{active?.loading ? <X size={17}/> : <RotateCw size={17}/>}</Button>
@@ -133,7 +199,7 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
         <Button variant="ghost" size="icon" aria-label="Menu" aria-controls="browser-menu-popup" aria-expanded={model.panel === 'menu'} onClick={() => controller.setPanel(model.panel ? null : 'menu')}><Menu size={17}/></Button>
         {compact ? <button type="button" class="compact-address" id="compact-location" aria-label="Open address palette" title={active?.url || 'Search or enter address'} onClick={() => controller.openAddressPalette()}><Globe size={15}/><span>{active?.url && active.url !== 'about:blank' ? active.url.replace(/^https?:\/\//, '').split('/')[0] : 'Search or enter address'}</span><Kbd>Ctrl L</Kbd></button> : null}
       </header>
-      <aside class="tabs" aria-label="Tabs">
+      <aside class="tabs" aria-label="Tabs" onContextMenu={openChromeMenu}>
         <div class="tab-list" role="tablist" aria-orientation={model.layout}>
           {pinned.length > 0 ? <div class="pinned-tabs">{list(pinned, unit => unit.id, renderTabUnit)}</div> : null}
           {list(regular, unit => unit.id, renderTabUnit)}
@@ -166,11 +232,49 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
         <hr/>
         <Button variant="ghost" role="menuitem" disabled={contextSiblingIndex <= 0} onClick={() => controller.tabMenuAction('previous')}>{model.layout === 'vertical' ? 'Move up' : 'Move left'}</Button>
         <Button variant="ghost" role="menuitem" disabled={contextSiblingIndex >= contextSiblings.length - 1} onClick={() => controller.tabMenuAction('next')}>{model.layout === 'vertical' ? 'Move down' : 'Move right'}</Button>
+        {otherOpenWindows.length > 0 ? <ShellSubmenu label="Move to window">
+          {list(otherOpenWindows, win => win.id, win => <Button variant="ghost" role="menuitem" class="window-menu-row" onClick={() => { controller.closeTabMenu(); controller.send({ type: 'tab.move-to-window', tabId: contextTab.id, targetWindowId: win.id }); }}><em class="window-row-label">{win.name ? win.name : (win.title || 'Window')}</em><small class="window-row-meta">{tabCountLabel(win.tabCount)}</small></Button>)}
+          {model.browser.tabs.length > 1 ? <>
+            <hr/>
+            <Button variant="ghost" role="menuitem" onClick={() => { controller.closeTabMenu(); controller.send({ type: 'tab.move-to-window', tabId: contextTab.id }); }}>New window</Button>
+          </> : null}
+        </ShellSubmenu> : (model.browser.tabs.length > 1 ? <Button variant="ghost" role="menuitem" onClick={() => { controller.closeTabMenu(); controller.send({ type: 'tab.move-to-window', tabId: contextTab.id }); }}>Move to new window</Button> : null)}
         <hr/>
         <Button variant="ghost" role="menuitem" disabled={!model.browser.tabs.some(tab => tab.id !== contextTab.id && !tab.pinned)} onClick={() => controller.tabMenuAction('close-others')}>Close other tabs</Button>
         <Button variant="ghost" role="menuitem" disabled={!model.browser.tabs.slice(contextIndex + 1).some(tab => !tab.pinned)} onClick={() => controller.tabMenuAction('close-right')}>{model.layout === 'vertical' ? 'Close tabs below' : 'Close tabs to the right'}</Button>
         <Button variant="ghost" role="menuitem" onClick={() => controller.tabMenuAction('close')}>{parents.has(contextTab.id) ? 'Close tab · keep children' : 'Close tab'}</Button>
         {parents.has(contextTab.id) ? <Button variant="ghost" role="menuitem" onClick={() => controller.tabMenuAction('close-group')}>Close entire group ({1 + model.browser.tabs.filter(tab => tab.parentId === contextTab.id).length})</Button> : null}
+      </ShellMenu> : null}
+      {model.chromeMenu ? <ShellMenu class="chrome-menu" aria-label="Chrome actions" initialFocus="surface" anchor={{ getBoundingClientRect: () => new DOMRect(model.chromeMenu!.x, model.chromeMenu!.y, 0, 0) }} onDismiss={() => controller.closeChromeMenu()}>
+        <Button variant="ghost" role="menuitem" disabled={!model.connected} onClick={() => { controller.closeChromeMenu(); controller.newTab(); }}>New tab <Kbd>Ctrl T</Kbd></Button>
+        <Button variant="ghost" role="menuitem" disabled={!model.connected} onClick={() => { controller.closeChromeMenu(); controller.send({ type: 'tab.reopen' }); }}>Reopen closed tab <Kbd>Ctrl Shift T</Kbd></Button>
+        <hr/>
+        <Button variant="ghost" role="menuitem" class="window-menu-row" aria-checked={autoHide} onClick={() => { controller.closeChromeMenu(); setWindowLayout({ autoHide: !autoHide }); }}><em class="window-row-label">Auto-hide tabs &amp; address bar</em>{autoHide ? <Check size={14} class="menu-check-icon"/> : null}</Button>
+        <ShellSubmenu label="Window layout">
+          <Button variant="ghost" role="menuitem" class="window-menu-row" aria-checked={arrangement.preset === 'classic'} onClick={() => { controller.closeChromeMenu(); setWindowLayout({ preset: 'classic' }); }}><em class="window-row-label">Classic</em>{arrangement.preset === 'classic' ? <Check size={14} class="menu-check-icon"/> : null}</Button>
+          <Button variant="ghost" role="menuitem" class="window-menu-row" aria-checked={arrangement.preset === 'sidebar'} onClick={() => { controller.closeChromeMenu(); setWindowLayout({ preset: 'sidebar' }); }}><em class="window-row-label">Side tabs</em>{arrangement.preset === 'sidebar' ? <Check size={14} class="menu-check-icon"/> : null}</Button>
+          <Button variant="ghost" role="menuitem" class="window-menu-row" aria-checked={arrangement.preset === 'bottom'} onClick={() => { controller.closeChromeMenu(); setWindowLayout({ preset: 'bottom', address: 'bottom' }); }}><em class="window-row-label">Bottom address</em>{arrangement.preset === 'bottom' ? <Check size={14} class="menu-check-icon"/> : null}</Button>
+          <Button variant="ghost" role="menuitem" class="window-menu-row" aria-checked={arrangement.preset === 'compact'} onClick={() => { controller.closeChromeMenu(); setWindowLayout({ preset: 'compact' }); }}><em class="window-row-label">Compact sidebar</em>{arrangement.preset === 'compact' ? <Check size={14} class="menu-check-icon"/> : null}</Button>
+          {vertical ? <>
+            <hr/>
+            <Button variant="ghost" role="menuitem" class="window-menu-row" aria-checked={arrangement.side === 'left'} onClick={() => { controller.closeChromeMenu(); setWindowLayout({ side: 'left' }); }}><em class="window-row-label">Tabs on left</em>{arrangement.side === 'left' ? <Check size={14} class="menu-check-icon"/> : null}</Button>
+            <Button variant="ghost" role="menuitem" class="window-menu-row" aria-checked={arrangement.side === 'right'} onClick={() => { controller.closeChromeMenu(); setWindowLayout({ side: 'right' }); }}><em class="window-row-label">Tabs on right</em>{arrangement.side === 'right' ? <Check size={14} class="menu-check-icon"/> : null}</Button>
+          </> : null}
+          {arrangement.preset === 'sidebar' ? <>
+            <hr/>
+            <Button variant="ghost" role="menuitem" class="window-menu-row" aria-checked={arrangement.address === 'top'} onClick={() => { controller.closeChromeMenu(); setWindowLayout({ address: 'top' }); }}><em class="window-row-label">Address bar on top</em>{arrangement.address === 'top' ? <Check size={14} class="menu-check-icon"/> : null}</Button>
+            <Button variant="ghost" role="menuitem" class="window-menu-row" aria-checked={arrangement.address === 'bottom'} onClick={() => { controller.closeChromeMenu(); setWindowLayout({ address: 'bottom' }); }}><em class="window-row-label">Address bar on bottom</em>{arrangement.address === 'bottom' ? <Check size={14} class="menu-check-icon"/> : null}</Button>
+          </> : null}
+          <hr/>
+          <Button variant="ghost" role="menuitem" onClick={() => { controller.closeChromeMenu(); controller.setChromeLayout(arrangement, 'global'); }}>Use as default for new windows</Button>
+          {windowInfo?.hasLayoutOverrides ? <Button variant="ghost" role="menuitem" onClick={() => controller.resetWindowLayout()}>Reset to default layout</Button> : null}
+        </ShellSubmenu>
+        {windowInfo ? <>
+          <hr/>
+          <ShellSubmenu label="Windows" badge={windowInfo.name} class="window-submenu">
+            {renderWindowsMenuItems(() => controller.closeChromeMenu())}
+          </ShellSubmenu>
+        </> : null}
       </ShellMenu> : null}
       {model.panel === 'menu' ? <ShellMenu id="browser-menu" class="browser-menu" aria-label="Browser menu" trigger={() => document.querySelector('button[aria-label="Menu"]')} onDismiss={() => controller.setPanel(null)} onKeyDown={event => {
         if(event.ctrlKey || event.altKey || event.metaKey || event.key.length !== 1) return;
@@ -180,6 +284,9 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
         <Button role="menuitem" variant="ghost" aria-label="New window" disabled={!model.connected} onClick={() => { controller.send({ type: 'window.new', private: false }); controller.setPanel(null); }}>New window <Kbd>Ctrl N</Kbd></Button>
         <Button role="menuitem" variant="ghost" aria-label="Private window" disabled={!model.connected} onClick={() => { controller.send({ type: 'window.new', private: true }); controller.setPanel(null); }}>Private window <Kbd>Ctrl Shift N</Kbd></Button>
         <Button role="menuitem" variant="ghost" disabled={!model.connected} onClick={() => { controller.send({ type: 'tab.reopen' }); controller.setPanel(null); }}>Reopen closed tab <Kbd>Ctrl Shift T</Kbd></Button>
+        {windowInfo ? <ShellSubmenu label="Windows" badge={windowInfo.name} class="window-submenu">
+          {renderWindowsMenuItems(() => controller.setPanel(null))}
+        </ShellSubmenu> : null}
         {model.browser.workspaces ? <Button role="menuitem" variant="ghost" aria-label="New workspace" onClick={() => { controller.setPanel(null); controller.openWorkspaceEditor(); }}>New workspace</Button> : null}
         <hr/>
         <div class="zoom-controls" role="group" aria-label="Page zoom">
@@ -198,17 +305,16 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
             {kind === 'styles' ? 'Styles on this page' : 'Scripts on this page'}{count > 0 ? <span>{count}</span> : null}
           </Button>;
         })}
-        <details class="menu-tools"><summary role="menuitem">Content blocking</summary>
-        <Button role="menuitem" variant="ghost" disabled={!active || !!active.private} onClick={() => { if (active) { controller.setPanel(null); controller.send({ type: 'blocking.pick', tabId: active.id }); } }}>Block element…</Button>
-        <Button role="menuitem" variant="ghost" disabled={!active} onClick={() => { if (active) { controller.setPanel(null); controller.send({ type: 'blocking.zap', tabId: active.id }); } }}>Hide element until reload…</Button>
-        <Button role="menuitem" variant="ghost" disabled={!model.connected || !active} onClick={() => controller.setPanel('blocking')}>Request log</Button>
-        </details>
-        {model.browser.scriptCommands?.length ? <details class="script-command-menu">
-          <summary role="menuitem">Script commands <span>{model.browser.scriptCommands.length}</span></summary>
-          <div>{list(model.browser.scriptCommands,command=>command.id,command=><Button role="menuitem" variant="ghost" title={command.title || command.script} onClick={event=>controller.executeScriptCommand(command,event)}>
+        <ShellSubmenu label="Content blocking">
+          <Button role="menuitem" variant="ghost" disabled={!active || !!active.private} onClick={() => { if (active) { controller.setPanel(null); controller.send({ type: 'blocking.pick', tabId: active.id }); } }}>Block element…</Button>
+          <Button role="menuitem" variant="ghost" disabled={!active} onClick={() => { if (active) { controller.setPanel(null); controller.send({ type: 'blocking.zap', tabId: active.id }); } }}>Hide element until reload…</Button>
+          <Button role="menuitem" variant="ghost" disabled={!model.connected || !active} onClick={() => controller.setPanel('blocking')}>Request log</Button>
+        </ShellSubmenu>
+        {model.browser.scriptCommands?.length ? <ShellSubmenu label="Script commands" badge={model.browser.scriptCommands.length} class="script-command-menu">
+          <div class="script-command-list">{list(model.browser.scriptCommands,command=>command.id,command=><Button role="menuitem" variant="ghost" title={command.title || command.script} onClick={event=>controller.executeScriptCommand(command,event)}>
             <span><strong>{command.label}</strong><small>{command.script}</small></span>{command.accessKey?<Kbd>{command.accessKey}</Kbd>:null}
           </Button>)}</div>
-        </details> : null}
+        </ShellSubmenu> : null}
         <hr/>
         <Button role="menuitem" variant="ghost" aria-label="History" disabled={!model.connected} onClick={() => controller.openPage('history')}>History <Kbd>Ctrl H</Kbd></Button>
         <Button role="menuitem" variant="ghost" aria-label="Downloads" disabled={!model.connected} onClick={() => controller.openPage('downloads')}>Downloads <Kbd>Ctrl J</Kbd></Button>
@@ -237,6 +343,18 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
         <form onSubmit={event => { event.preventDefault(); const rule = (event.currentTarget.elements.namedItem('rule') as HTMLInputElement).value; controller.send({ type: 'blocking.picker-save', tabId: model.browser.filterProposal!.tabId, rule }); }}>
           <input name="rule" aria-label="Element rule" value={model.browser.filterProposal.rule} maxLength={8192}/>
           <Button type="submit">Save rule</Button><Button type="button" variant="ghost" onClick={() => controller.send({ type: 'blocking.picker-cancel', tabId: model.browser.filterProposal!.tabId })}>Cancel</Button>
+        </form>
+      </ShellDialog> : null}
+      {model.windowNameDialog ? <ShellDialog class="window-name-dialog" aria-label={windowInfo?.name ? 'Rename window' : 'Name window'} onDismiss={() => controller.closeWindowNameDialog()} initialFocus={() => document.getElementById('window-name-input')}>
+        <h2>{windowInfo?.name ? 'Rename window' : 'Name this window'}</h2>
+        <p class="window-name-hint">Used for WM rules (<code>org.derpbird.window.&lt;name&gt;</code>) and <code>--window &lt;name&gt;</code>.</p>
+        <form onSubmit={event => { event.preventDefault(); controller.saveWindowName(); }}>
+          <input id="window-name-input" name="name" aria-label="Window name" placeholder="e.g. main, left, right" maxLength={32} value={model.windowNameDialog.value} onInput={event => controller.editWindowName(event.currentTarget.value)}/>
+          <div class="window-name-actions">
+            <Button type="submit">Save</Button>
+            {windowInfo?.name ? <Button type="button" variant="ghost" onClick={() => controller.saveWindowName(null)}>Remove name</Button> : null}
+            <Button type="button" variant="ghost" onClick={() => controller.closeWindowNameDialog()}>Cancel</Button>
+          </div>
         </form>
       </ShellDialog> : null}
       {model.error ? <div class="error" role="alert"><span>{model.error}</span><button type="button" aria-label="Dismiss notification" onClick={controller.dismissError}><X size={15}/></button></div> : null}

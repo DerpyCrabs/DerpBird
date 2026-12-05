@@ -35,13 +35,17 @@ export interface ShellModel {
   readonly panel: Panel;
   readonly blockingSearch: string;
   readonly tabMenu: { readonly tabId: string; readonly x: number; readonly y: number } | null;
+  readonly chromeMenu: { readonly x: number; readonly y: number } | null;
+  readonly windowNameDialog: { readonly value: string } | null;
+  readonly chromeRevealed: boolean;
   readonly error: string | null;
 }
 const empty: BrowserSnapshot = { version: 1, revision: -1, preferences: { layout: 'vertical' }, tabs: [], activeTabId: null };
 
 export function createController(port?: NativePort) {
-  const owner = modelOwner<ShellModel>({ sidebarWidth: 196, sidebarResizeWidth: null, wrapTabs: false, dynamicDraft: null, addressInput: null, addressInline: null, addressSuggestionsOpen: false, addressQuery: 0, addressSelection: -1, browser: empty, connected: false, layout: 'vertical', panel: null, blockingSearch: '', tabMenu: null, error: null });
-  let state: ShellModel = { sidebarWidth: 196, sidebarResizeWidth: null, wrapTabs: false, dynamicDraft: null, addressInput: null, addressInline: null, addressSuggestionsOpen: false, addressQuery: 0, addressSelection: -1, browser: empty, connected: false, layout: 'vertical', panel: null, blockingSearch: '', tabMenu: null, error: null };
+  const initialState: ShellModel = { sidebarWidth: 196, sidebarResizeWidth: null, wrapTabs: false, dynamicDraft: null, addressInput: null, addressInline: null, addressSuggestionsOpen: false, addressQuery: 0, addressSelection: -1, browser: empty, connected: false, layout: 'vertical', panel: null, blockingSearch: '', tabMenu: null, chromeMenu: null, windowNameDialog: null, chromeRevealed: false, error: null };
+  const owner = modelOwner<ShellModel>(initialState);
+  let state: ShellModel = initialState;
   let resolveReady!: () => void;
   const ready = new Promise<void>(resolve => { resolveReady = resolve; });
   let disposed = false;
@@ -77,6 +81,7 @@ export function createController(port?: NativePort) {
         return Object.keys(old).length === Object.keys(file).length && (Object.keys(file) as (keyof typeof file)[]).every(key => file[key] === old[key]);
       }) ? oldFiles : files;
       const workspaces = JSON.stringify(next.workspaces) === JSON.stringify(state.browser.workspaces) ? state.browser.workspaces : next.workspaces;
+      const windowInfo = JSON.stringify(next.windowInfo) === JSON.stringify(state.browser.windowInfo) ? state.browser.windowInfo : next.windowInfo;
       const dialog = JSON.stringify(next.dialog) === JSON.stringify(state.browser.dialog) ? state.browser.dialog : next.dialog;
       const tabs = next.tabs.map(tab => {
         if (tab.faviconKey) {
@@ -109,7 +114,7 @@ export function createController(port?: NativePort) {
           autoPatch = { addressSelection: -1, addressInline: null };
         }
       }
-      patch({ ...(state.addressPaletteOpen && suggestionsMatched ? {paletteFilter: state.addressInput ?? ''} : {}), ...autoPatch, ...(closingAddress ? { addressPaletteOpen: false, addressInput: null, addressInline: null, addressSuggestionsOpen: false, addressSelection: -1, addressQuery: state.addressQuery + 1 } : {}), ...next.preferences, chromeLayout: nextLayout, ...(state.sidebarResizeWidth === next.preferences.sidebarWidth ? { sidebarResizeWidth: null } : {}), browser: { ...next, tabs, downloads, workspaces, dialog, addressSuggestions: suggestionsMatched ? next.addressSuggestions : state.browser.addressSuggestions }, connected: true, error: null, tabMenu: state.tabMenu && tabs.some(tab => tab.id === state.tabMenu!.tabId) ? state.tabMenu : null });
+      patch({ ...(state.addressPaletteOpen && suggestionsMatched ? {paletteFilter: state.addressInput ?? ''} : {}), ...autoPatch, ...(closingAddress ? { addressPaletteOpen: false, addressInput: null, addressInline: null, addressSuggestionsOpen: false, addressSelection: -1, addressQuery: state.addressQuery + 1 } : {}), ...next.preferences, chromeLayout: nextLayout, ...(state.sidebarResizeWidth === next.preferences.sidebarWidth ? { sidebarResizeWidth: null } : {}), browser: { ...next, tabs, downloads, workspaces, windowInfo, dialog, addressSuggestions: suggestionsMatched ? next.addressSuggestions : state.browser.addressSuggestions }, connected: true, error: null, tabMenu: state.tabMenu && tabs.some(tab => tab.id === state.tabMenu!.tabId) ? state.tabMenu : null });
     } catch (error) { report(error); }
   };
   const send = (command: Command) => {
@@ -155,9 +160,29 @@ export function createController(port?: NativePort) {
     openTabMenu(tabId: string, x: number, y: number) {
       if (!state.browser.tabs.some(tab => tab.id === tabId)) return;
       if (state.panel === 'blocking') send({ type: 'blocking.log', visible: false });
-      patch({ tabMenu: { tabId, x, y }, panel: null });
+      patch({ tabMenu: { tabId, x, y }, chromeMenu: null, panel: null });
     },
     closeTabMenu: () => patch({ tabMenu: null }),
+    openChromeMenu(x: number, y: number) {
+      if (state.panel === 'blocking') send({ type: 'blocking.log', visible: false });
+      patch({ chromeMenu: { x, y }, tabMenu: null, panel: null });
+    },
+    closeChromeMenu: () => patch({ chromeMenu: null }),
+    openWindowNameDialog() {
+      patch({ panel: null, tabMenu: null, chromeMenu: null, windowNameDialog: { value: state.browser.windowInfo?.name ?? '' } });
+    },
+    editWindowName(value: string) {
+      if (state.windowNameDialog) patch({ windowNameDialog: { value } });
+    },
+    closeWindowNameDialog: () => patch({ windowNameDialog: null }),
+    saveWindowName(name?: string | null) {
+      const value = name !== undefined ? name : (state.windowNameDialog?.value.trim() || null);
+      send({ type: 'window.rename', name: value });
+      patch({ windowNameDialog: null, chromeMenu: null, panel: null });
+    },
+    setChromeRevealed: (chromeRevealed: boolean) => {
+      if (state.chromeRevealed !== chromeRevealed) patch({ chromeRevealed });
+    },
     tabMenuAction(action: 'new-child' | 'ungroup' | 'close-group' | 'pin' | 'mute' | 'close' | 'duplicate' | 'close-others' | 'close-right' | 'previous' | 'next') {
       const tabId = state.tabMenu?.tabId;
       const index = state.browser.tabs.findIndex(tab => tab.id === tabId);
@@ -190,9 +215,13 @@ export function createController(port?: NativePort) {
     previewSidebarWidth: (sidebarResizeWidth: number | null) => patch({ sidebarResizeWidth }),
     setSidebarWidth: (width: number) => send({ type: 'shell.set-sidebar-width', width }),
     setWrapTabs: (value: boolean) => send({ type: 'shell.set-wrap-tabs', value }),
-    setChromeLayout(chromeLayout: ChromeLayout) {
-      if (state.connected) send({ type: 'shell.set-chrome-layout', layout: chromeLayout });
+    setChromeLayout(chromeLayout: ChromeLayout, scope?: 'window' | 'global') {
+      if (state.connected) send(scope ? { type: 'shell.set-chrome-layout', layout: chromeLayout, scope } : { type: 'shell.set-chrome-layout', layout: chromeLayout });
       else patch({ chromeLayout, layout: verticalLayout(chromeLayout) ? 'vertical' : 'horizontal', addressPaletteOpen: false, addressSuggestionsOpen: false, addressInput: null });
+    },
+    resetWindowLayout() {
+      send({ type: 'shell.reset-window-layout' });
+      patch({ chromeMenu: null, panel: null });
     },
     selectPaletteItem(direction: number) {
       const count = paletteItems(state).length;
@@ -336,7 +365,7 @@ export function createController(port?: NativePort) {
     },
     setPanel(panel: Panel) {
       if (panel === 'blocking' || state.panel === 'blocking') send({ type: 'blocking.log', visible: panel === 'blocking' });
-      patch({ panel, dynamicDraft: panel === 'blocking' ? state.dynamicDraft : null, tabMenu: null, blockingSearch: panel === 'blocking' ? state.blockingSearch : '' });
+      patch({ panel, dynamicDraft: panel === 'blocking' ? state.dynamicDraft : null, tabMenu: null, chromeMenu: null, blockingSearch: panel === 'blocking' ? state.blockingSearch : '' });
     },
     setDynamicDraft: (dynamicDraft: string) => patch({ dynamicDraft }),
     setBlockingSearch: (blockingSearch: string) => patch({ blockingSearch: blockingSearch.slice(0, 512) }),
