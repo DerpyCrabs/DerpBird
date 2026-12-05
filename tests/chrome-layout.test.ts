@@ -110,3 +110,12 @@ test('palette offers top suggestion inline while typing, supports Tab/Delete/Bac
   expect(f.commands.filter(cmd=>cmd.type==='tab.navigate-input').at(-1)).toEqual({type:'tab.navigate-input',tabId:'a',url:'https://blog.example/docs',query:'blog',explicit:true,destinationKind:'url'});
   await c.close();
 });
+
+test('address palette and suggestion styles use classes so exit ghosts keep icons and layout after id stripping', async () => {
+  const css = await Bun.file(new URL('../src/style.css', import.meta.url)).text();
+  expect(css).not.toContain('#palette-results');
+  expect(css).not.toContain('#address-suggestions');
+  expect(css).not.toContain('.address-palette #palette-location');
+  expect(css).toContain('.address-palette .derp-palette-list .suggestion-favicon:not([data-loaded])');
+  expect(css).toContain('.address-palette .derp-palette-list .suggestion-favicon[data-loaded] + svg');
+});
