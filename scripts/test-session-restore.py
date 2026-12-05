@@ -148,19 +148,27 @@ def main():
         launch('restored')
         until('document.querySelectorAll(".tab").length===3 && document.querySelectorAll(".tree-child").length===1')
         until('document.querySelectorAll(".tab-favicon").length===3 && !document.querySelector(".tab-loading")')
-        expected_paths = ['/'+quote(title) for title in ['Session root','Session child','Session other']]
-        assert all(requests[path] >= 1 for path in expected_paths), dict(requests)
-        assert requests['/'+quote('Discarded tab')] == 0, dict(requests)
+        assert requests['/'+quote('Session child')] >= 1, dict(requests)
+        for deferred_title in ['Session root', 'Session other', 'Discarded tab']:
+            assert requests['/'+quote(deferred_title)] == 0, dict(requests)
         after = json.loads(evaluate(snapshot))
         assert after==before, {'before':before,'after':after}
         assert evaluate('Array.from(document.querySelectorAll(".tab-title")).every(e=>getComputedStyle(e).textDecorationLine==="none")'), 'Restored background tabs must not underline their titles'
         capture('03-restored-session')
+        restored_ids = json.loads(evaluate('JSON.stringify(Array.from(document.querySelectorAll("[role=tab]")).map(e=>e.dataset.tabId))'))
+        command({'type':'tab.activate','tabId':restored_ids[0]})
+        until('document.querySelector("[role=tab][aria-selected=true]").dataset.tabId==='+json.dumps(restored_ids[0])+' && !document.querySelector(".tab-loading")')
+        deadline = time.monotonic()+10
+        while requests['/'+quote('Session root')] < 1 and time.monotonic() < deadline:
+            time.sleep(.1)
+        assert requests['/'+quote('Session root')] >= 1, dict(requests)
+        assert requests['/'+quote('Session other')] == 0, dict(requests)
         evaluate('const input=document.getElementById("location");input.focus();input.value="Discarded";input.dispatchEvent(new Event("input",{bubbles:true}));true')
         until('Array.from(document.querySelectorAll(".address-suggestions button")).some(e=>e.querySelector("strong")?.textContent==="Discarded tab" && e.querySelector("img")?.naturalWidth>0)')
         assert requests['/'+quote('Discarded tab')] == 0, 'History lookup reloaded the closed page'
         capture('04-history-favicon-after-restart')
         close_window()
-        (args.output/'results.json').write_text(json.dumps({'before':before,'after':after,'all_tabs_loaded_without_activation':True,'history_favicon_survived_restart':True,'normal_exit':True,'hover_only_close':True,'legacy_setting_migrated':True},indent=2)+'\n')
+        (args.output/'results.json').write_text(json.dumps({'before':before,'after':after,'background_tabs_deferred_until_activation':True,'history_favicon_survived_restart':True,'normal_exit':True,'hover_only_close':True,'legacy_setting_migrated':True},indent=2)+'\n')
         print('PASS: tabs, order, active tab and group restored; closed tab absent; hover-only close button')
     except Exception:
         if browser and browser.poll() is None:
