@@ -318,9 +318,7 @@ body.native-shell .shell #content-surface:not([data-new-tab]) {
   flex-shrink: 0;
 }
 .tab-placeholder { color: var(--derp-muted); }
-.tab-loading { color: var(--derp-accent); animation: tab-loading-spin 0.8s steps(12) infinite; }
-@keyframes tab-loading-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .tab-loading { animation: none; } }
+.tab-loading { width: 16px; height: 16px; color: var(--derp-accent); }
 
 /* Content surface & framing */
 .content-surface {

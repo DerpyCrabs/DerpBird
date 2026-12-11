@@ -26,7 +26,7 @@ import History from '@effectweb/lucide/icons/history';
 import Bookmark from '@effectweb/lucide/icons/bookmark';
 import { inlineHintFor, suggestionDetails } from '../browser/address-suggestions';
 import File from '@effectweb/lucide/icons/file';
-import LoaderCircle from '@effectweb/lucide/icons/loader-circle';
+import { tabLoader } from './tab-loader';
 import type { ShellController, ShellModel } from '../browser/controller';
 
 export function shellView(controller: ShellController, openStyles?: () => void, openScripts?: () => void, openCredentials?: (proposal?: CapturedCredential) => void, openImport?: () => void, autofill?: (token: string, id?: string) => void, openProxy?: () => void, openPageSources?: (kind: SourceKind) => void) {
@@ -169,7 +169,7 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
               const tabId = tabs[target]?.dataset.tabId;
               if (tabId) controller.send({ type: 'tab.activate', tabId, focus: 'tab' });
             }} tabindex={tab.id === model.browser.activeTabId ? 0 : -1} aria-selected={tab.id === model.browser.activeTabId} onPointerEnter={() => schedulePrewarm(tab.id, model.browser.activeTabId)} onPointerLeave={cancelPrewarm} onClick={() => { cancelPrewarm(); controller.send({ type: 'tab.activate', tabId: tab.id }); }} title={model.tabMenu ? undefined : `${tab.title || 'New tab'}\n${tab.url}`}>
-              <span class="tab-icon" aria-hidden="true">{tab.loading ? <LoaderCircle class="tab-loading" size={16}/> : tab.favicon ? <img class="tab-favicon" src={tab.favicon} alt=""/> : <File class="tab-placeholder" size={16}/>}</span>
+              <span class="tab-icon" aria-hidden="true">{tab.loading ? <canvas class="tab-loading" width={16} height={16} use={tabLoader}/> : tab.favicon ? <img class="tab-favicon" src={tab.favicon} alt=""/> : <File class="tab-placeholder" size={16}/>}</span>
               <span class="tab-title">{tab.title || 'New tab'}</span>{tab.muted ? <VolumeX class="tab-audio" size={13} aria-label="Muted"/> : tab.audible ? <Volume2 class="tab-audio" size={13} aria-label="Playing audio"/> : null}{tab.private ? <span aria-label="Private">◈</span> : null}
             </button>
             {!tab.pinned ? <button type="button" class="close-tab" aria-label={`Close ${tab.title || 'tab'}`} onClick={() => controller.send({ type: 'tab.close', tabId: tab.id })}><X size={13}/></button> : null}

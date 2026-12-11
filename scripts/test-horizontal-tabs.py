@@ -88,9 +88,10 @@ def main():
         command({'type':'tab.navigate-input','tabId':ids[1],'url':url+'slow'})
         until('!!document.querySelector(".tab-loading")')
         screenshot('01b-loading')
-        spin_before=evaluate('getComputedStyle(document.querySelector(".tab-loading")).transform')
+        pixels='document.querySelector(".tab-loading").toDataURL()'
+        spin_before=evaluate(pixels)
         time.sleep(.12)
-        results['loading_animates']=evaluate('matchMedia("(prefers-reduced-motion: reduce)").matches') or evaluate('getComputedStyle(document.querySelector(".tab-loading")).transform')!=spin_before
+        results['loading_animates']=evaluate('matchMedia("(prefers-reduced-motion: reduce)").matches') or evaluate(pixels)!=spin_before
         results['loading_slot_stable']=evaluate('document.querySelectorAll(".tab-title")[1].getBoundingClientRect().left')==title_left
         release_load.set();until('!document.querySelector(".tab-loading") && document.querySelectorAll(".tab-placeholder").length===3')
         screenshot('01c-loaded')
