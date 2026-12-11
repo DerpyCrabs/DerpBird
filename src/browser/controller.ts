@@ -25,6 +25,7 @@ export interface ShellModel {
   readonly wrapTabs: boolean;
   readonly dynamicDraft: string | null;
   readonly addressInput: string | null;
+  readonly findInput: string | null;
   readonly addressInline?: InlineCompletion | null;
   readonly addressSuggestionsOpen: boolean;
   readonly addressQuery: number;
@@ -43,7 +44,7 @@ export interface ShellModel {
 const empty: BrowserSnapshot = { version: 1, revision: -1, preferences: { layout: 'vertical' }, tabs: [], activeTabId: null };
 
 export function createController(port?: NativePort) {
-  const initialState: ShellModel = { sidebarWidth: 196, sidebarResizeWidth: null, wrapTabs: false, dynamicDraft: null, addressInput: null, addressInline: null, addressSuggestionsOpen: false, addressQuery: 0, addressSelection: -1, browser: empty, connected: false, layout: 'vertical', panel: null, blockingSearch: '', tabMenu: null, chromeMenu: null, windowNameDialog: null, chromeRevealed: false, error: null };
+  const initialState: ShellModel = { sidebarWidth: 196, sidebarResizeWidth: null, wrapTabs: false, dynamicDraft: null, addressInput: null, findInput: null, addressInline: null, addressSuggestionsOpen: false, addressQuery: 0, addressSelection: -1, browser: empty, connected: false, layout: 'vertical', panel: null, blockingSearch: '', tabMenu: null, chromeMenu: null, windowNameDialog: null, chromeRevealed: false, error: null };
   const owner = modelOwner<ShellModel>(initialState);
   let state: ShellModel = initialState;
   let resolveReady!: () => void;
@@ -52,6 +53,7 @@ export function createController(port?: NativePort) {
   let addressInlineSuppressed = false;
   let addressExplicitSelection = false;
   let addressInitialSelected = false;
+  let findEditedLocally = false;
   let pendingNavigation: { tabId: string; previousURL: string } | null = null;
   let unsubscribe: (() => void) | undefined;
   const patch = (value: Partial<ShellModel>) => {
@@ -114,14 +116,24 @@ export function createController(port?: NativePort) {
           autoPatch = { addressSelection: -1, addressInline: null };
         }
       }
-      patch({ ...(state.addressPaletteOpen && suggestionsMatched ? {paletteFilter: state.addressInput ?? ''} : {}), ...autoPatch, ...(closingAddress ? { addressPaletteOpen: false, addressInput: null, addressInline: null, addressSuggestionsOpen: false, addressSelection: -1, addressQuery: state.addressQuery + 1 } : {}), ...next.preferences, chromeLayout: nextLayout, ...(state.sidebarResizeWidth === next.preferences.sidebarWidth ? { sidebarResizeWidth: null } : {}), browser: { ...next, tabs, downloads, workspaces, windowInfo, dialog, addressSuggestions: suggestionsMatched ? next.addressSuggestions : state.browser.addressSuggestions }, connected: true, error: null, tabMenu: state.tabMenu && tabs.some(tab => tab.id === state.tabMenu!.tabId) ? state.tabMenu : null });
+      const find = next.findInPage?.open && next.findInPage.tabId === next.activeTabId ? next.findInPage : null;
+      const prevFind = state.browser.findInPage?.open && state.browser.findInPage.tabId === state.browser.activeTabId ? state.browser.findInPage : null;
+      let findPatch: Partial<ShellModel> = {};
+      if (!find) {
+        findEditedLocally = false;
+        if (state.findInput !== null) findPatch = { findInput: null };
+      } else if (!prevFind || activeChanged || !findEditedLocally) {
+        findEditedLocally = false;
+        if (state.findInput !== find.query) findPatch = { findInput: find.query };
+      }
+      patch({ ...findPatch, ...(state.addressPaletteOpen && suggestionsMatched ? {paletteFilter: state.addressInput ?? ''} : {}), ...autoPatch, ...(closingAddress ? { addressPaletteOpen: false, addressInput: null, addressInline: null, addressSuggestionsOpen: false, addressSelection: -1, addressQuery: state.addressQuery + 1 } : {}), ...next.preferences, chromeLayout: nextLayout, ...(state.sidebarResizeWidth === next.preferences.sidebarWidth ? { sidebarResizeWidth: null } : {}), browser: { ...next, tabs, downloads, workspaces, windowInfo, dialog, addressSuggestions: suggestionsMatched ? next.addressSuggestions : state.browser.addressSuggestions }, connected: true, error: null, tabMenu: state.tabMenu && tabs.some(tab => tab.id === state.tabMenu!.tabId) ? state.tabMenu : null });
     } catch (error) { report(error); }
   };
   const send = (command: Command) => {
     if (disposed) return;
     if (!port || !state.connected) { report(new Error('Browser connection unavailable')); return; }
-    const replacePending = command.type === 'shell.viewport' || command.type === 'browser.suggest' || command.type === 'split.resize';
-    const lane = command.type === 'split.resize' ? 'split-resize' : command.type === 'shell.viewport' ? 'viewport' : command.type === 'browser.suggest' ? 'autocomplete' : 'command';
+    const replacePending = command.type === 'shell.viewport' || command.type === 'browser.suggest' || command.type === 'split.resize' || command.type === 'tab.find-query';
+    const lane = command.type === 'split.resize' ? 'split-resize' : command.type === 'shell.viewport' ? 'viewport' : command.type === 'browser.suggest' ? 'autocomplete' : command.type === 'tab.find-query' ? 'find' : 'command';
     owner.run([lane],
       Effect.tryPromise({ try: () => port.request(command.type === 'shell.viewport' ? {...command, imageDeltas: true} : command), catch: error => error }).pipe(Effect.catch(error => Effect.sync(() => report(error)))), replacePending ? 'latest-queued' : 'queue');
   };
@@ -372,6 +384,45 @@ export function createController(port?: NativePort) {
     updateBlockingLog(clear = false) {
       const tabId = state.browser.activeTabId;
       if (tabId) send({ type: clear ? 'blocking.clear' : 'blocking.refresh', tabId });
+    },
+    openFind() {
+      const tabId = state.browser.activeTabId;
+      if (!tabId) return;
+      if (state.panel === 'blocking') send({ type: 'blocking.log', visible: false });
+      findEditedLocally = false;
+      patch({ panel: null, tabMenu: null, chromeMenu: null });
+      send({ type: 'tab.find', tabId });
+    },
+    editFind(query: string) {
+      const tabId = state.browser.activeTabId;
+      if (!tabId) return;
+      const bounded = query.slice(0, 4096);
+      const caseSensitive = state.browser.findInPage?.tabId === tabId ? state.browser.findInPage.caseSensitive : false;
+      findEditedLocally = true;
+      patch({ findInput: bounded });
+      send({ type: 'tab.find-query', tabId, query: bounded, caseSensitive });
+    },
+    toggleFindCaseSensitive() {
+      const tabId = state.browser.activeTabId;
+      if (!tabId) return;
+      const current = state.browser.findInPage?.tabId === tabId ? state.browser.findInPage : null;
+      const query = state.findInput ?? current?.query ?? '';
+      const caseSensitive = !(current?.caseSensitive ?? false);
+      send({ type: 'tab.find-query', tabId, query, caseSensitive });
+    },
+    findNext() {
+      const tabId = state.browser.activeTabId;
+      if (tabId) send({ type: 'tab.find-next', tabId });
+    },
+    findPrevious() {
+      const tabId = state.browser.activeTabId;
+      if (tabId) send({ type: 'tab.find-previous', tabId });
+    },
+    closeFind() {
+      const tabId = state.browser.activeTabId;
+      findEditedLocally = false;
+      patch({ findInput: null });
+      if (tabId) send({ type: 'tab.find-end', tabId });
     },
     dismissError: () => patch({ error: null }),
     async close() {

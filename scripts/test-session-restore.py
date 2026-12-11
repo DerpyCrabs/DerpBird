@@ -147,21 +147,23 @@ def main():
         requests.clear()
         launch('restored')
         until('document.querySelectorAll(".tab").length===3 && document.querySelectorAll(".tree-child").length===1')
+        deadline = time.monotonic()+10
+        while (requests['/'+quote('Session child')] < 1 or requests['/'+quote('Session root')] < 1) and time.monotonic() < deadline:
+            time.sleep(.1)
         until('document.querySelectorAll(".tab-favicon").length===3 && !document.querySelector(".tab-loading")')
         assert requests['/'+quote('Session child')] >= 1, dict(requests)
-        for deferred_title in ['Session root', 'Session other', 'Discarded tab']:
+        assert requests['/'+quote('Session root')] >= 1, dict(requests)
+        for deferred_title in ['Session other', 'Discarded tab']:
             assert requests['/'+quote(deferred_title)] == 0, dict(requests)
         after = json.loads(evaluate(snapshot))
         assert after==before, {'before':before,'after':after}
         assert evaluate('Array.from(document.querySelectorAll(".tab-title")).every(e=>getComputedStyle(e).textDecorationLine==="none")'), 'Restored background tabs must not underline their titles'
         capture('03-restored-session')
         restored_ids = json.loads(evaluate('JSON.stringify(Array.from(document.querySelectorAll("[role=tab]")).map(e=>e.dataset.tabId))'))
+        root_requests_before = requests['/'+quote('Session root')]
         command({'type':'tab.activate','tabId':restored_ids[0]})
         until('document.querySelector("[role=tab][aria-selected=true]").dataset.tabId==='+json.dumps(restored_ids[0])+' && !document.querySelector(".tab-loading")')
-        deadline = time.monotonic()+10
-        while requests['/'+quote('Session root')] < 1 and time.monotonic() < deadline:
-            time.sleep(.1)
-        assert requests['/'+quote('Session root')] >= 1, dict(requests)
+        assert requests['/'+quote('Session root')] == root_requests_before, dict(requests)
         assert requests['/'+quote('Session other')] == 0, dict(requests)
         evaluate('const input=document.getElementById("location");input.focus();input.value="Discarded";input.dispatchEvent(new Event("input",{bubbles:true}));true')
         until('Array.from(document.querySelectorAll(".address-suggestions button")).some(e=>e.querySelector("strong")?.textContent==="Discarded tab" && e.querySelector("img")?.naturalWidth>0)')

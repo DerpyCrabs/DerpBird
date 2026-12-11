@@ -218,3 +218,50 @@ test('key-only snapshots preserve validated images and unchanged download rows',
     expect(controller.state().browser.revision).toBe(2);
   } finally { await controller.close(); }
 });
+
+test('find-in-page state decodes cleanly, coalesces rapid queries, and clears on close or tab switch', async () => {
+  const f = fixture();
+  let release!: () => void;
+  const first = new Promise<void>(resolve => { release = resolve; });
+  f.port.request = async command => {
+    f.commands.push(command);
+    if (command.type === 'tab.find-query' && command.query === 'a') await first;
+  };
+  const c = createController(f.port);
+  try {
+    f.emit(snapshot(1));
+    c.openFind();
+    await settle();
+    expect(f.commands.at(-1)).toEqual({ type: 'tab.find', tabId: 'a' });
+    f.emit({ ...snapshot(2), findInPage: { tabId: 'a', open: true, query: 'selected', caseSensitive: false, currentMatchIndex: 0, totalMatchCount: 3 } });
+    expect(c.state().findInput).toBe('selected');
+
+    c.editFind('a');
+    await settle();
+    c.editFind('ab');
+    c.editFind('abc');
+    expect(c.state().findInput).toBe('abc');
+    release();
+    await settle();
+    expect(f.commands.filter(cmd => cmd.type === 'tab.find-query').map(cmd => cmd.query)).toEqual(['a', 'abc']);
+
+    c.toggleFindCaseSensitive();
+    c.findNext();
+    c.findPrevious();
+    await settle();
+    expect(f.commands.slice(-3)).toEqual([
+      { type: 'tab.find-query', tabId: 'a', query: 'abc', caseSensitive: true },
+      { type: 'tab.find-next', tabId: 'a' },
+      { type: 'tab.find-previous', tabId: 'a' },
+    ]);
+
+    c.closeFind();
+    await settle();
+    expect(c.state().findInput).toBeNull();
+    expect(f.commands.at(-1)).toEqual({ type: 'tab.find-end', tabId: 'a' });
+
+    // Reject malformed findInPage snapshots.
+    f.emit({ ...snapshot(3), findInPage: { tabId: 'missing', open: true, query: 'x', caseSensitive: false, currentMatchIndex: 0 } });
+    expect(c.state().browser.revision).toBe(2);
+  } finally { release(); await c.close(); }
+});

@@ -24,7 +24,7 @@ body { color: var(--derp-text); font-family: var(--derp-font-sans); }
 button:disabled { cursor: default; opacity: 0.35; }
 
 /* Unified focus discipline: inset inside clipped containers, never on container frames or inline bare inputs. */
-:root[data-input-method='keyboard'] :is(
+:root[data-input-method='keyboard'] :where(
   .navigation,
   .tabs,
   .tab-list,
@@ -34,6 +34,7 @@ button:disabled { cursor: default; opacity: 0.35; }
   .tab-menu,
   .chrome-menu,
   .shell-submenu,
+  .find-bar,
   .proxy-popup,
   .page-sources-popup,
   .address-palette,
@@ -53,6 +54,7 @@ button:disabled { cursor: default; opacity: 0.35; }
   .tab-menu,
   .chrome-menu,
   .shell-submenu,
+  .find-bar,
   .proxy-popup,
   .page-sources-popup,
   .address-palette,
@@ -64,7 +66,8 @@ button:disabled { cursor: default; opacity: 0.35; }
   .blocking-log,
   .import-manager,
   #location,
-  #palette-location
+  #palette-location,
+  #find-in-page-input
 ):focus-visible {
   outline: none;
 }
@@ -411,6 +414,118 @@ body.native-shell .shell.compact-chrome.tabs-right #content-surface {
 .error button:hover {
   background: var(--derp-raised);
   color: var(--derp-text);
+}
+
+/* Find in page floating bar */
+.find-bar {
+  position: absolute;
+  top: 10px;
+  right: 14px;
+  z-index: 65;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  width: min(410px, calc(100% - 28px));
+  height: 42px;
+  padding: 5px 6px;
+  background: var(--derp-panel);
+  color: var(--derp-text);
+  border: 1px solid var(--derp-line-strong);
+  border-radius: 12px;
+  box-shadow: var(--derp-shadow-popover);
+}
+.find-field {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 9px;
+  background: var(--derp-bg);
+  border: 1px solid var(--derp-control-edge);
+  border-radius: 7px;
+  transition: border-color var(--derp-motion-control) var(--derp-ease), box-shadow var(--derp-motion-control) var(--derp-ease);
+}
+.find-field:hover {
+  border-color: var(--derp-control-edge-hover);
+}
+.find-field:focus-within {
+  border-color: var(--derp-accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--derp-accent) 35%, transparent);
+}
+.find-bar.no-matches .find-field {
+  border-color: color-mix(in srgb, var(--derp-error) 65%, transparent);
+}
+.find-bar.no-matches .find-field:focus-within {
+  border-color: var(--derp-error);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--derp-error) 35%, transparent);
+}
+.find-icon {
+  flex: 0 0 14px;
+  color: var(--derp-subtle);
+}
+.find-field input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  outline: none;
+  padding: 0;
+  font-size: 13px;
+  color: var(--derp-text);
+}
+.find-field input::placeholder {
+  color: var(--derp-subtle);
+}
+.find-count {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--derp-subtle);
+  white-space: nowrap;
+  user-select: none;
+}
+.find-count.no-matches {
+  color: var(--derp-error);
+}
+.find-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 7px;
+  color: var(--derp-muted);
+}
+.find-action:hover:not(:disabled) {
+  background: var(--derp-raised);
+  color: var(--derp-text);
+}
+.find-case {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.find-case[aria-pressed='true'] {
+  background: var(--derp-accent-soft);
+  color: var(--derp-accent-text);
+}
+[data-theme='light'] .find-case[aria-pressed='true'] {
+  color: var(--derp-accent);
+}
+.find-sep {
+  flex-shrink: 0;
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--derp-line);
 }
 
 /* Horizontal layout */
@@ -1631,6 +1746,16 @@ dialog.blocking-log::backdrop { background: rgb(8 9 11 / 66%); }
 .tab-unit { display: flex; min-width: 0; flex-shrink: 0; }
 .tab-unit > .tab { flex: 1; min-width: 0; width: 0; }
 .horizontal .tab-unit { width: 180px; }
+.horizontal:not(.wrap-tabs) .tab-unit:not(.pinned-tab-unit) {
+  flex: 0 1 180px;
+  min-width: 112px;
+  max-width: 180px;
+}
+.horizontal:not(.wrap-tabs) .tab-unit.split-tab {
+  flex: 0 1 360px;
+  min-width: 224px;
+  max-width: 360px;
+}
 .split-tab > .tab + .tab { border-left: 1px solid var(--derp-line); }
 .horizontal .split-tab > .tab + .tab { border-left: 0; }
 .split-divider { position: absolute; background: var(--derp-bg); z-index: 2; touch-action: none; transition: background-color 150ms var(--derp-ease); }

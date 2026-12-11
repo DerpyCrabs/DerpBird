@@ -185,6 +185,29 @@ body.haz-proposal:not(.native-shell) {
 .haz-proposal[data-theme='light'] .tab .close-tab:hover {
   background: rgb(0 0 0 / 8%);
 }
+:root:not([data-input-method='pointer']) .haz-proposal .tab > :is([role='tab'], .close-tab):focus-visible,
+:root[data-input-method='keyboard'] .haz-proposal .tab > :is([role='tab'], .close-tab):focus-visible {
+  outline: none;
+}
+:root[data-input-method='keyboard'] .haz-proposal .tab > [role='tab']:focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--derp-radius-item);
+  box-shadow: inset 0 0 0 1.5px var(--derp-accent);
+  pointer-events: none;
+}
+:root[data-input-method='keyboard'] .haz-proposal .shell.horizontal:not(.wrap-tabs) .tab > [role='tab']:focus-visible::after {
+  inset: 4px;
+  border-radius: var(--derp-radius-item);
+}
+:root[data-input-method='keyboard'] .haz-proposal .shell.vertical .split-tab > .tab > [role='tab']:focus-visible::after {
+  inset: 2px;
+  border-radius: var(--derp-radius-control);
+}
+:root[data-input-method='keyboard'] .haz-proposal .tab .close-tab:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--derp-accent);
+}
 
 /* ── Vertical Tabs ── */
 .haz-proposal .shell.vertical .tabs {
@@ -350,6 +373,8 @@ body.haz-proposal:not(.native-shell) {
 
 /* ── Horizontal Tabs (with SVG contour fusion) ── */
 .haz-proposal .shell.horizontal {
+  --haz-tab-max-width: 200px;
+  --haz-tab-min-width: 112px;
   grid-template-rows: 38px 40px minmax(0, 1fr);
 }
 .haz-proposal .shell.horizontal.address-bottom {
@@ -367,7 +392,6 @@ body.haz-proposal:not(.native-shell) {
 }
 .haz-proposal .shell.horizontal .tab {
   height: 34px;
-  width: 200px;
   border-radius: var(--derp-radius-item);
   border-color: transparent;
   box-shadow: none;
@@ -393,10 +417,20 @@ body.haz-proposal:not(.native-shell) {
   display: none;
 }
 .haz-proposal .shell.horizontal .tab-unit:not(.pinned-tab-unit) {
-  width: 200px;
+  width: var(--haz-tab-max-width);
 }
 .haz-proposal .shell.horizontal .tab-unit.split-tab {
-  width: 400px;
+  width: calc(var(--haz-tab-max-width) * 2);
+}
+.haz-proposal .shell.horizontal:not(.wrap-tabs) .tab-unit:not(.pinned-tab-unit) {
+  flex: 0 1 var(--haz-tab-max-width);
+  min-width: var(--haz-tab-min-width);
+  max-width: var(--haz-tab-max-width);
+}
+.haz-proposal .shell.horizontal:not(.wrap-tabs) .tab-unit.split-tab {
+  flex: 0 1 calc(var(--haz-tab-max-width) * 2);
+  min-width: calc(var(--haz-tab-min-width) * 2);
+  max-width: calc(var(--haz-tab-max-width) * 2);
 }
 .haz-proposal .tabs > .haz-contour {
   display: none;
@@ -445,6 +479,9 @@ body.native-shell .shell.horizontal:not(.wrap-tabs) .tabs {
 .haz-proposal .shell.horizontal:not(.wrap-tabs) .tab > button:first-child {
   padding-top: 0;
   padding-bottom: 0;
+}
+.haz-proposal .shell.horizontal:not(.wrap-tabs) .tab-unit:not(.pinned-tab-unit) > .tab > button:first-child {
+  padding: 0 4px 0 10px;
 }
 .haz-proposal .shell.horizontal:not(.wrap-tabs) .tab .close-tab {
   margin-bottom: 0;

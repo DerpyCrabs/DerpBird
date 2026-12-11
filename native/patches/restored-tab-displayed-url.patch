@@ -1,0 +1,53 @@
+--- a/Libraries/LibWebView/ViewImplementation.cpp
++++ b/Libraries/LibWebView/ViewImplementation.cpp
+@@ -551,6 +551,8 @@ void ViewImplementation::update_displayed_url()
+             displayed_url = ongoing->url;
+         else if (m_last_stopped_navigation.has_value() && m_last_stopped_navigation->url != URL::about_blank())
+             displayed_url = m_last_stopped_navigation->url;
++        else if (auto const& current_entry_url = traversable().session_history().current_entry().url; current_entry_url != URL::about_blank())
++            displayed_url = current_entry_url;
+     }
+     if (m_certificate_warning.has_value() && displayed_url.equals(URL::URL::about("certificate"sv), URL::ExcludeFragment::Yes))
+         displayed_url = m_certificate_warning->url;
+@@ -5256,6 +5258,7 @@ ErrorOr<void> ViewImplementation::restore_session_history_from_snapshot(SessionH
+     TRY(traversable().restore_session_history_from_ui_snapshot(move(snapshot)));
+ 
+     reconstruct_current_session_history_entry_with_history_operation("restored-session-history-from-ui-snapshot"sv);
++    update_displayed_url();
+     update_navigation_action_state();
+     return {};
+ }
+--- a/UI/Qt/RemoteView.h
++++ b/UI/Qt/RemoteView.h
+@@ -124,6 +124,7 @@ public:
+     pid_t web_content_pid() const { return m_state.web_content_pid; }
+     URL::URL url() const { return m_state.url; }
+     URL::URL const& displayed_url() const { return m_state.displayed_url; }
++    void set_initial_displayed_url(URL::URL url) { m_state.displayed_url = move(url); }
+     Utf16String const& title() const { return m_state.title; }
+     Optional<String> const& favicon_hash() const { return m_favicon_hash; }
+     void did_change_favicon(Optional<Gfx::Bitmap const&>);
+--- a/UI/Qt/Tab.cpp
++++ b/UI/Qt/Tab.cpp
+@@ -1209,6 +1209,10 @@ void Tab::ensure_loaded()
+     auto discarded_tab_state_id = m_deferred_tab->discarded_tab_state_id;
+     initialize({});
+     m_deferred_tab.clear();
++    if (deferred_url != URL::about_blank()) {
++        view().set_initial_displayed_url(deferred_url);
++        m_location_edit->set_url(deferred_url);
++    }
+     m_favicon_shrunk_until_loaded = true;
+     // NB: The view tells that its load started only later. Should no load start by then, the favicon grows back.
+     QTimer::singleShot(LOAD_START_WAIT_FOR_SHRUNK_FAVICON_MS, this, [this] {
+@@ -1248,6 +1252,10 @@ void Tab::restore_navigation(URL::URL const& url, Optional<WebView::SessionHisto
+             return;
+         }
+     }
++    if (url != URL::about_blank() && view().displayed_url() == URL::about_blank()) {
++        view().set_initial_displayed_url(url);
++        m_location_edit->set_url(url);
++    }
+     if (!history.has_value() || view().restore_session_history_from_snapshot(history.release_value()).is_error())
+         navigate(url);
+ }

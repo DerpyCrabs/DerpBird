@@ -28,6 +28,14 @@ export interface ShellPreferences { readonly theme?: 'dark' | 'light'; readonly 
 export interface ScriptCommand { readonly id: string; readonly script: string; readonly label: string; readonly title: string; readonly accessKey: string; readonly autoClose: boolean }
 export interface ScriptCommandEvent { readonly keyboard: boolean; readonly key: string; readonly ctrlKey: boolean; readonly altKey: boolean; readonly shiftKey: boolean; readonly metaKey: boolean }
 export interface BlockingLog { readonly tabId: string; readonly entries: readonly { readonly id: number; readonly url: string; readonly kind: string; readonly rule?: string }[] }
+export interface FindInPageState {
+  readonly tabId: string;
+  readonly open: boolean;
+  readonly query: string;
+  readonly caseSensitive: boolean;
+  readonly currentMatchIndex: number;
+  readonly totalMatchCount?: number;
+}
 export interface CredentialAutofill { readonly token: string; readonly origin: string; readonly x: number; readonly y: number; readonly items: readonly Credential[] }
 export interface SplitView { readonly id: string; readonly firstTabId: string; readonly secondTabId: string; readonly axis: 'horizontal' | 'vertical'; readonly ratio: number }
 export interface BrowserDownload {
@@ -81,6 +89,7 @@ export interface BrowserSnapshot {
   readonly dynamicRules?: string;
   readonly filterProposal?: { readonly tabId: string; readonly url: string; readonly rule: string };
   readonly blockingLog?: BlockingLog;
+  readonly findInPage?: FindInPageState | null;
   readonly scriptCommands?: readonly ScriptCommand[];
   readonly credentialProposal?: CapturedCredential | null;
   readonly version: typeof protocolVersion;
@@ -119,7 +128,8 @@ export type Command =
   | { readonly type: 'tab.create' | 'window.new'; readonly url?: string; readonly private: boolean }
   | { readonly type: 'tab.activate'; readonly tabId: string; readonly focus?: 'tab' }
   | { readonly type: 'tab.prewarm'; readonly tabId: string }
-  | { readonly type: 'tab.inspect' | 'tab.close' | 'tab.back' | 'tab.forward' | 'tab.reload' | 'tab.stop' | 'tab.duplicate' | 'tab.close-others' | 'tab.close-right' | 'tab.find' | 'tab.bookmark' | 'tab.site-settings' | 'tab.zoom-in' | 'tab.zoom-out' | 'tab.zoom-reset'; readonly tabId: string }
+  | { readonly type: 'tab.inspect' | 'tab.close' | 'tab.back' | 'tab.forward' | 'tab.reload' | 'tab.stop' | 'tab.duplicate' | 'tab.close-others' | 'tab.close-right' | 'tab.find' | 'tab.find-next' | 'tab.find-previous' | 'tab.find-end' | 'tab.bookmark' | 'tab.site-settings' | 'tab.zoom-in' | 'tab.zoom-out' | 'tab.zoom-reset'; readonly tabId: string }
+  | { readonly type: 'tab.find-query'; readonly tabId: string; readonly query: string; readonly caseSensitive: boolean }
   | { readonly type: 'tab.navigate' | 'tab.navigate-input'; readonly tabId: string; readonly url: string; readonly query?: string; readonly explicit?: boolean; readonly destinationKind?: 'url' | 'search' }
   | { readonly type: 'tab.pin' | 'tab.mute'; readonly tabId: string; readonly value: boolean }
   | { readonly type: 'tab.split'; readonly tabId: string; readonly targetId: string; readonly edge: 'left' | 'right' | 'top' | 'bottom' }
@@ -325,7 +335,25 @@ export function decodeSnapshot(value: unknown): BrowserSnapshot {
     || [file.startedAt, file.finishedAt].some(time => time !== undefined && (!Number.isSafeInteger(time) || time <= 0 || time > 8.64e15))
     || typeof file.resumable !== 'boolean' || !['Downloading','Paused','Finished','Canceled','Failed'].includes(file.status)))
     throw new Error('Invalid download snapshot');
-  return Object.freeze({ dialog, downloads: Object.freeze(downloads), ...(automation ? { automation } : {}), ...(windowInfo ? { windowInfo } : {}), workspaces: decodeWorkspaces(s.workspaces), splits: Object.freeze(splits), ...(s.proxyProfile === undefined ? {} : { proxyProfile: s.proxyProfile as string }), credentialAutofill, addressSuggestions, dynamicRules: s.dynamicRules as string | undefined, filterProposal, blockingLog, scriptCommands: Object.freeze(scriptCommands), credentialProposal, version: protocolVersion, revision: s.revision as number, preferences, tabs: Object.freeze(tabs), activeTabId: s.activeTabId as string | null });
+  let findInPage: FindInPageState | null = null;
+  if (s.findInPage != null) {
+    const f = s.findInPage as Record<string, unknown>;
+    if (!f || typeof f !== 'object' || typeof f.tabId !== 'string' || !ids.has(f.tabId)
+      || typeof f.open !== 'boolean' || typeof f.query !== 'string' || f.query.length > 4096
+      || typeof f.caseSensitive !== 'boolean'
+      || !Number.isSafeInteger(f.currentMatchIndex) || (f.currentMatchIndex as number) < 0
+      || (f.totalMatchCount !== undefined && (!Number.isSafeInteger(f.totalMatchCount) || (f.totalMatchCount as number) < 0)))
+      throw new Error('Invalid find-in-page state');
+    findInPage = Object.freeze({
+      tabId: f.tabId,
+      open: f.open,
+      query: f.query,
+      caseSensitive: f.caseSensitive,
+      currentMatchIndex: f.currentMatchIndex as number,
+      ...(f.totalMatchCount === undefined ? {} : { totalMatchCount: f.totalMatchCount as number }),
+    });
+  }
+  return Object.freeze({ dialog, downloads: Object.freeze(downloads), ...(automation ? { automation } : {}), ...(windowInfo ? { windowInfo } : {}), workspaces: decodeWorkspaces(s.workspaces), splits: Object.freeze(splits), ...(s.proxyProfile === undefined ? {} : { proxyProfile: s.proxyProfile as string }), credentialAutofill, addressSuggestions, dynamicRules: s.dynamicRules as string | undefined, filterProposal, blockingLog, ...(findInPage ? { findInPage } : {}), scriptCommands: Object.freeze(scriptCommands), credentialProposal, version: protocolVersion, revision: s.revision as number, preferences, tabs: Object.freeze(tabs), activeTabId: s.activeTabId as string | null });
 }
 
 export function navigationTarget(input: string): string {

@@ -43,7 +43,9 @@ export function observeContour(host: HTMLElement, list: HTMLElement, active: () 
    const next=document.createElementNS(svg.namespaceURI,'path');next.setAttribute('d',pathData);next.setAttribute('clip-path',`url(#${clipId})`);
    path?.remove();svg.append(next);path=next;
   }
-  const left=Math.max(0,viewport.left-box.left-hostLeft),right=Math.min(w,viewport.right-box.left-hostLeft);
+  const listLeft=Math.max(0,viewport.left-box.left-hostLeft),listRight=Math.min(w,viewport.right-box.left-hostLeft);
+  const left=shown&&x>=listLeft-.5?Math.max(0,Math.min(listLeft,x-r)):listLeft;
+  const right=shown&&end<=listRight+.5?Math.min(w,Math.max(listRight,end+r)):listRight;
   set(region,'x',String(left));set(region,'y','0');set(region,'width',String(Math.max(0,right-left)));set(region,'height',String(h+2));
   [[0,left],[right,w]].forEach(([start,end],i)=>{
    set(lines[i]!,'x1',String(start));set(lines[i]!,'x2',String(end));set(lines[i]!,'y1',String(y));set(lines[i]!,'y2',String(y));

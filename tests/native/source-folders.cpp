@@ -76,7 +76,8 @@ int main()
     write(configuration, QJsonDocument(selected).toJson());
     QStringList watches;
     auto unavailable = MUST(Ladybird::derpbird_source_folders(nullptr, configuration, true, request, true, &watches)).as_object();
-    VERIFY(unavailable.has("error"sv));
+    VERIFY(unavailable.get_string("error"sv).value().bytes_as_string_view().contains("пользовательские скрипты"sv));
+    VERIFY(scan().get_string("error"sv).value().bytes_as_string_view().contains("пользовательские стили"sv));
     VERIFY(watches.contains(temporary.path()));
     VERIFY(watches.contains(scripts_b));
     VERIFY(!watches.contains(missing));

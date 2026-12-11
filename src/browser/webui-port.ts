@@ -86,6 +86,10 @@ export function createWebUIPort(
         window.dispatchEvent(new Event('derpbird-shell-keyboard-focus'));
         window.dispatchEvent(new Event('derpbird-focus-address'));
       }
+      if (data && typeof data === 'object' && 'focusFind' in data && data.focusFind === true) {
+        window.dispatchEvent(new Event('derpbird-shell-keyboard-focus'));
+        window.dispatchEvent(new Event('derpbird-focus-find'));
+      }
       return;
     }
     if (name !== 'derpbird.response' || !data || typeof data !== 'object') return;

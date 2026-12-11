@@ -101,3 +101,31 @@ test('tab animation attributes do not remeasure native surfaces, but popover pla
     ghost.remove(); await settle(); expect(commands.at(-1)).not.toHaveProperty('captureInput');
   } finally { stop(); await window.happyDOM.close(); }
 });
+
+test('find bar reports an overlay rectangle without capturing full-page input', async () => {
+  const window = new Window();
+  const document = window.document;
+  document.body.innerHTML = '<main><section id="content-surface"></section></main>';
+  const surface = document.getElementById('content-surface')!;
+  surface.getBoundingClientRect = () => new window.DOMRect(0, 78, 1000, 700);
+  const commands: Command[] = [];
+  const stop = observeViewport(document as unknown as Document, command => commands.push(command), () => true);
+  const settle = () => new Promise(resolve => setTimeout(resolve, 30));
+  try {
+    await settle();
+    expect(commands.at(-1)).toEqual({ type: 'shell.viewport', rect: { x: 0, y: 78, width: 1000, height: 700 }, overlays: [] });
+    const bar = document.createElement('div');
+    bar.className = 'find-bar';
+    bar.getBoundingClientRect = () => new window.DOMRect(576, 88, 410, 42);
+    surface.append(bar);
+    await settle();
+    expect(commands.at(-1)).toEqual({
+      type: 'shell.viewport',
+      rect: { x: 0, y: 78, width: 1000, height: 700 },
+      overlays: [{ x: 576, y: 88, width: 410, height: 42 }],
+    });
+    bar.remove();
+    await settle();
+    expect(commands.at(-1)).toEqual({ type: 'shell.viewport', rect: { x: 0, y: 78, width: 1000, height: 700 }, overlays: [] });
+  } finally { stop(); await window.happyDOM.close(); }
+});

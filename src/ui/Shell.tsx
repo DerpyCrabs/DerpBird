@@ -10,6 +10,8 @@ import { Kbd } from '@derpycrabs/ui';
 import { Button } from './button';
 import ArrowLeft from '@effectweb/lucide/icons/arrow-left';
 import ArrowRight from '@effectweb/lucide/icons/arrow-right';
+import ChevronUp from '@effectweb/lucide/icons/chevron-up';
+import ChevronDown from '@effectweb/lucide/icons/chevron-down';
 import RotateCw from '@effectweb/lucide/icons/rotate-cw';
 import Plus from '@effectweb/lucide/icons/plus';
 import X from '@effectweb/lucide/icons/x';
@@ -68,6 +70,22 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
     const contextSiblingIndex = contextSiblings.findIndex(tab => tab.id === contextTab?.id);
     const { pinned, regular, parents, groupEnd } = shellTabLayout(model.browser);
     const activeSplit = splitFor(model.browser, active?.id);
+    const activeFind = active && model.browser.findInPage?.open && model.browser.findInPage.tabId === active.id ? model.browser.findInPage : null;
+    const findQuery = activeFind ? (model.findInput ?? activeFind.query) : '';
+    const findHasQuery = findQuery.length > 0;
+    const findTotal = activeFind && findHasQuery ? activeFind.totalMatchCount : undefined;
+    const findNoMatches = findTotal === 0;
+    const findCountLabel = findTotal === undefined ? '' : findTotal === 0 ? 'No matches' : `${activeFind!.currentMatchIndex + 1} / ${findTotal}`;
+    const canStepFind = findHasQuery && findTotal !== 0;
+    const findBarStyle = activeSplit
+      ? activeSplit.axis === 'horizontal'
+        ? active?.id === activeSplit.firstTabId
+          ? { '--split-ratio': activeSplit.ratio, right: 'calc((1 - var(--split-ratio)) * (100% - 6px) + 6px + 14px)', maxWidth: 'calc(var(--split-ratio) * (100% - 6px) - 28px)' }
+          : { '--split-ratio': activeSplit.ratio, maxWidth: 'calc((1 - var(--split-ratio)) * (100% - 6px) - 28px)' }
+        : active?.id === activeSplit.secondTabId
+          ? { '--split-ratio': activeSplit.ratio, top: 'calc(var(--split-ratio) * (100% - 6px) + 6px + 10px)' }
+          : undefined
+      : undefined;
     const openTabMenu = (tabId: string, x: number, y: number) => {
       controller.openTabMenu(tabId, Math.max(8, Math.min(x, window.innerWidth - 250)), Math.max(8, Math.min(y, window.innerHeight - 240)));
 
@@ -213,6 +231,22 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
       <section id="content-surface" data-new-tab={!activeSplit && isNewTabPage(active) ? true : undefined} class="content-surface" aria-label="Page">
         {activeSplit ? <div class={`split-divider ${activeSplit.axis}`} role="separator" aria-label="Resize split" aria-orientation={activeSplit.axis === 'horizontal' ? 'vertical' : 'horizontal'} aria-valuemin={20} aria-valuemax={80} aria-valuenow={Math.round(activeSplit.ratio * 100)} tabindex={0} style={{ '--split-ratio': activeSplit.ratio }} data-tab-id={activeSplit.firstTabId}/> : null}
         <div class="split-drag-surface" hidden={true}/>
+        {activeFind ? <div class={`find-bar ${findNoMatches ? 'no-matches' : ''}`} role="search" aria-label="Find in page" style={findBarStyle} onKeyDown={event => {
+          if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); controller.closeFind(); }
+        }}>
+          <div class="find-field">
+            <Search class="find-icon" size={14} aria-hidden="true"/>
+            <input id="find-in-page-input" type="text" aria-label="Find in page" placeholder="Find in page" value={findQuery} autocomplete="off" spellcheck={false} onInput={event => controller.editFind(event.currentTarget.value)} onKeyDown={event => {
+              if (event.key === 'Enter') { event.preventDefault(); event.shiftKey ? controller.findPrevious() : controller.findNext(); }
+            }}/>
+            {findCountLabel ? <span class={`find-count ${findNoMatches ? 'no-matches' : ''}`} aria-live="polite">{findCountLabel}</span> : null}
+          </div>
+          <Button variant="ghost" size="icon" class="find-action" aria-label="Previous match" title="Previous match (Shift+Enter)" disabled={!canStepFind} onClick={() => controller.findPrevious()}><ChevronUp size={15}/></Button>
+          <Button variant="ghost" size="icon" class="find-action" aria-label="Next match" title="Next match (Enter)" disabled={!canStepFind} onClick={() => controller.findNext()}><ChevronDown size={15}/></Button>
+          <Button variant="ghost" size="icon" class="find-action find-case" aria-label="Match case" title="Match case" aria-pressed={activeFind.caseSensitive} onClick={() => controller.toggleFindCaseSensitive()}>Aa</Button>
+          <span class="find-sep" aria-hidden="true"/>
+          <Button variant="ghost" size="icon" class="find-action" aria-label="Close find" title="Close (Esc)" onClick={() => controller.closeFind()}><X size={14}/></Button>
+        </div> : null}
         {!model.connected ? <div class="welcome"><div class="mark">d<span>b</span></div><h1>New tab</h1><p>Open the desktop browser.</p><p class="subtle">Browser connection unavailable.</p></div> : null}
       </section>
       {workspaceEditor(model,controller)}
@@ -294,7 +328,7 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
           <Button role="menuitem" variant="ghost" disabled={!active} title="Reset zoom" onClick={() => tabCommand('tab.zoom-reset')}>{Math.round((active?.zoom ?? 1) * 100)}%</Button>
           <Button role="menuitem" variant="ghost" disabled={!active} aria-label="Zoom in" onClick={() => tabCommand('tab.zoom-in')}>+</Button>
         </div>
-        <Button role="menuitem" variant="ghost" disabled={!active} onClick={() => { controller.setPanel(null); tabCommand('tab.find'); }}>Find in page <Kbd>Ctrl F</Kbd></Button>
+        <Button role="menuitem" variant="ghost" disabled={!active} onClick={() => controller.openFind()}>Find in page <Kbd>Ctrl F</Kbd></Button>
         <Button role="menuitem" variant="ghost" disabled={!active} onClick={() => { controller.setPanel(null); tabCommand('tab.bookmark'); }}>Bookmark page <Kbd>Ctrl D</Kbd></Button>
         <Button role="menuitem" variant="ghost" aria-label="Inspect" disabled={!active || !model.connected} onClick={() => { controller.setPanel(null); tabCommand('tab.inspect'); }}>Inspect <Kbd>F12</Kbd></Button>
         {list(['styles', 'scripts'] as const, kind => {

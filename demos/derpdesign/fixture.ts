@@ -13,10 +13,25 @@ export function createBirdFixture(layout:'horizontal'|'vertical',canDrop:CanDrop
  let dialog: BrowserSnapshot['dialog'];
  let addressSuggestions: BrowserSnapshot['addressSuggestions'];
  let splits:SplitView[]=[];
+ type FindEntry={open:boolean;query:string;caseSensitive:boolean;currentMatchIndex:number;totalMatchCount?:number};
+ const findStates=new Map<string,FindEntry>();
+ const countFixtureMatches=(query:string,caseSensitive:boolean)=>{
+  if(!query)return undefined;
+  const hay='DerpBird Where to next? Research notes Accessibility checklist Release planning Open in this workspace Reading notes Navigation study Keyboard focus visible';
+  const h=caseSensitive?hay:hay.toLowerCase();
+  const n=caseSensitive?query:query.toLowerCase();
+  let count=0,pos=0;
+  while((pos=h.indexOf(n,pos))!==-1){count++;pos+=n.length;}
+  return count;
+ };
  const pair=(id:string)=>splits.find(s=>s.firstTabId===id||s.secondTabId===id);
  const dissolve=(id:string)=>{splits=splits.filter(s=>s!==pair(id));};
  const closed:MutableTab[][]=[];const listeners=new Set<(s:unknown)=>void>();
- const snapshot=():BrowserSnapshot=>structuredClone({version:1,revision,dialog,preferences,activeTabId,tabs,splits,addressSuggestions,workspaces:workspaces() as BrowserSnapshot['workspaces']});
+ const snapshot=():BrowserSnapshot=>{
+  const activeFind=activeTabId?findStates.get(activeTabId):undefined;
+  const findInPage=activeFind?.open&&activeTabId?{tabId:activeTabId,open:true,query:activeFind.query,caseSensitive:activeFind.caseSensitive,currentMatchIndex:activeFind.currentMatchIndex,...(activeFind.totalMatchCount===undefined?{}:{totalMatchCount:activeFind.totalMatchCount})}:undefined;
+  return structuredClone({version:1,revision,dialog,preferences,activeTabId,tabs,splits,addressSuggestions,...(findInPage?{findInPage}:{}),workspaces:workspaces() as BrowserSnapshot['workspaces']});
+ };
  const get=(id:string)=>{const tab=tabs.find(t=>t.id===id);if(!tab)throw Error('Unknown fixture tab '+id);return tab;};
  const block=(id:string)=>tabs.filter(t=>t.id===id||t.parentId===id);
  const end=(id:string)=>{let i=tabs.findIndex(t=>t.id===id);while(tabs[i+1]?.parentId===id)i++;return i+1;};
@@ -100,6 +115,36 @@ export function createBirdFixture(layout:'horizontal'|'vertical',canDrop:CanDrop
    case 'tab.mute':get(c.tabId).muted=c.value;break;
    case 'tab.navigate':case 'tab.navigate-input':{const t=get(c.tabId);t.url=c.url;t.title=c.url;t.canGoBack=true;break;}
    case 'tab.reload':case 'tab.stop':get(c.tabId).loading=false;break;
+   case 'tab.find':{
+    get(c.tabId);
+    const entry=findStates.get(c.tabId)??{open:true,query:'',caseSensitive:false,currentMatchIndex:0};
+    entry.open=true;
+    findStates.set(c.tabId,entry);
+    break;
+   }
+   case 'tab.find-query':{
+    get(c.tabId);
+    const total=countFixtureMatches(c.query,c.caseSensitive);
+    findStates.set(c.tabId,{open:true,query:c.query,caseSensitive:c.caseSensitive,currentMatchIndex:0,...(total===undefined?{}:{totalMatchCount:total})});
+    break;
+   }
+   case 'tab.find-next':case 'tab.find-previous':{
+    get(c.tabId);
+    const entry=findStates.get(c.tabId)??{open:true,query:'',caseSensitive:false,currentMatchIndex:0};
+    entry.open=true;
+    const total=entry.totalMatchCount??countFixtureMatches(entry.query,entry.caseSensitive)??0;
+    if(total>0){
+     entry.totalMatchCount=total;
+     entry.currentMatchIndex=(entry.currentMatchIndex+(c.type==='tab.find-next'?1:-1)+total)%total;
+    }
+    findStates.set(c.tabId,entry);
+    break;
+   }
+   case 'tab.find-end':{
+    const entry=findStates.get(c.tabId);
+    if(entry){entry.open=false;entry.currentMatchIndex=0;delete entry.totalMatchCount;}
+    break;
+   }
    case 'tab.zoom-in':case 'tab.zoom-out':case 'tab.zoom-reset':{const t=get(c.tabId);t.zoom=c.type==='tab.zoom-reset'?1:Math.max(.25,Math.min(5,(t.zoom??1)+(c.type==='tab.zoom-in'?.1:-.1)));break;}
    default:throw Error(`DerpBird fixture does not implement ${c.type}`);
   }

@@ -1,0 +1,138 @@
+--- a/Libraries/LibWebView/NavigationFetch.cpp
++++ b/Libraries/LibWebView/NavigationFetch.cpp
+@@ -254,7 +254,7 @@ RefPtr<Web::Fetch::Engine::NetworkTransportHandle> NavigationNetworkLoader::load
+     auto protocol_data_received = [on_data_received = move(on_data_received), network_transport](auto data) {
+         on_data_received(network_transport.ptr(), move(data));
+     };
+-    auto protocol_complete = [on_complete = move(on_complete), network_transport, client](u64 total_size, Requests::RequestTimingInfo const& timing_info, Optional<Requests::NetworkError> const& network_error) {
++    auto protocol_complete = [on_complete = move(on_complete), network_transport, client, loader = NonnullRefPtr { *this }, request_url = *request.url()](u64 total_size, Requests::RequestTimingInfo const& timing_info, Optional<Requests::NetworkError> const& network_error) {
+         NetworkRequestEnd network_request_end {
+             .request_id = network_transport->request_id(),
+             .transport_id = network_transport->id(),
+@@ -265,6 +265,8 @@ RefPtr<Web::Fetch::Engine::NetworkTransportHandle> NavigationNetworkLoader::load
+             on_complete(true, timing_info, {}, network_request_end);
+             return;
+         }
++        if (loader->on_network_error && request_url.scheme().is_one_of("http"sv, "https"sv))
++            loader->on_network_error(request_url, *network_error);
+         auto error_description = ByteString::formatted("Request finished with error: {}", Requests::network_error_to_string(*network_error));
+         on_complete(false, timing_info, error_description, network_request_end);
+     };
+--- a/Libraries/LibWebView/NavigationFetch.h
++++ b/Libraries/LibWebView/NavigationFetch.h
+@@ -22,6 +22,7 @@
+ #include <LibFetch/Fetch/Infrastructure/FetchParams.h>
+ #include <LibFetch/Fetch/Infrastructure/HTTP/Requests.h>
+ #include <LibFetch/Fetch/Infrastructure/HTTP/Responses.h>
++#include <LibRequests/NetworkError.h>
+ #include <LibWebCommon/Fetch/Engine/Ids.h>
+ #include <LibWebCommon/Fetch/Engine/NetworkActivity.h>
+ #include <LibWebCommon/Loader/LoaderConfigSnapshot.h>
+@@ -59,6 +60,7 @@ public:
+ 
+     Function<bool(Optional<URL::URL> const&)> current_blocking_policy;
+     Function<void(URL::URL const&, StringView, String const&)> log_filter_action;
++    Function<void(URL::URL const&, Requests::NetworkError)> on_network_error;
+ 
+     void set_disk_cache_enabled_for_testing() { m_disk_cache_enabled_for_testing = true; }
+ 
+--- a/Libraries/LibWebView/ViewImplementation.cpp
++++ b/Libraries/LibWebView/ViewImplementation.cpp
+@@ -1307,6 +1307,11 @@ void ViewImplementation::reload(BypassCache bypass_cache)
+         return;
+     }
+ 
++    if (auto ongoing = navigation_to_retry_for_ongoing_navigation(); ongoing.has_value() && ongoing->url != URL::about_blank()) {
++        retry_navigation(ongoing.release_value(), Web::Bindings::NavigationHistoryBehavior::Replace);
++        return;
++    }
++
+     if (m_certificate_warning.has_value() && url().equals(URL::URL::about("certificate"sv), URL::ExcludeFragment::Yes)) {
+         auto warning = exchange(m_certificate_warning, {});
+         load(traversable().prepare_navigation(warning->url, {}, Web::Bindings::NavigationHistoryBehavior::Replace));
+--- a/Libraries/LibWebView/WebContentPage.cpp
++++ b/Libraries/LibWebView/WebContentPage.cpp
+@@ -3461,6 +3461,10 @@ RefPtr<NavigationParamsCreation> WebContentPage::start_creating_navigation_param
+             if (view)
+                 view->did_block_resource({}, url, kind, rule);
+         };
++        network_loader->on_network_error = [view = performance_view->make_weak_ptr()](auto const& url, Requests::NetworkError error) {
++            if (view)
++                view->did_fail_proxy_request(url, error);
++        };
+     }
+     NavigationParamsCreation::OtherProcessSteps other_process_steps;
+     if (source.has_value()) {
+--- a/Services/Hub/DerpBird.cpp
++++ b/Services/Hub/DerpBird.cpp
+@@ -525,8 +525,15 @@ void DerpBird::dispatch(u64 request_id, u64 view_id, String const& command, Json
+     if (command == "proxy.site"sv) {
+         auto result = [&]() -> ErrorOr<JsonValue> {
+             auto requested = object.get_string("url"sv);
+-            auto const& url = view->url();
+-            if (!requested.has_value() || url.serialize() != *requested)
++            auto const& url = view->displayed_url();
++            bool matches = requested.has_value() && url.serialize() == *requested;
++            if (!matches && requested.has_value() && url.scheme().is_one_of("http"sv, "https"sv)) {
++                if (auto parsed = URL::Parser::basic_parse(*requested); parsed.has_value()
++                    && parsed->scheme().is_one_of("http"sv, "https"sv)
++                    && parsed->serialized_host() == url.serialized_host())
++                    matches = true;
++            }
++            if (!matches)
+                 return Error::from_string_literal("The active page changed; reopen the proxy switcher");
+             if (!url.scheme().is_one_of("http"sv, "https"sv)) return Error::from_string_literal("Proxy rules require an HTTP or HTTPS page");
+             auto state = TRY(Ladybird::DerpBirdProxy::state());
+--- a/Services/RequestServer/Rust/src/request.rs
++++ b/Services/RequestServer/Rust/src/request.rs
+@@ -55,7 +55,7 @@ use crate::server::{Server, Transfer};
+ use crate::tls;
+ use crate::wire_log::{self, LifecycleEvent, WireStats};
+ 
+-const CONNECT_TIMEOUT_IN_SECONDS: c_long = 90;
++const CONNECT_TIMEOUT_IN_SECONDS: c_long = 15;
+ const ALTERNATIVE_SERVICE_CONNECT_TIMEOUT_IN_SECONDS: c_long = 2;
+ const MAX_AIA_FETCHES_PER_REQUEST: usize = 5;
+ 
+@@ -1401,6 +1401,21 @@ impl Request {
+         .any(|ext| path.ends_with(ext))
+     }
+ 
++    fn is_document_request(&self) -> bool {
++        if let Some(dest) = self.request_headers.get(b"Sec-Fetch-Dest") {
++            let dest = dest.to_ascii_lowercase();
++            if matches!(dest.as_slice(), b"document" | b"iframe") {
++                return true;
++            }
++        }
++        if let Some(accept) = self.request_headers.get(b"Accept")
++            && accept.to_ascii_lowercase().starts_with(b"text/html")
++        {
++            return true;
++        }
++        false
++    }
++
+     fn parse_expected_content_length(&self, status_code: u32) -> Option<u64> {
+         if self.method == b"HEAD"
+             || matches!(status_code, 204 | 304)
+@@ -1611,7 +1626,7 @@ impl Request {
+                     .count_other_stalled_pre_header_on_connection(id, self.request_id, pre_header_timeout, now)
+                     >= 1
+             });
+-            if self.is_static_asset_request() || multi_stream_stall {
++            if self.is_static_asset_request() || self.is_document_request() || multi_stream_stall {
+                 return StallWatchdogAction::PreHeaderStall(conn_id);
+             }
+             // Re-check periodically in case a second stream later stalls on the same dead connection or headers arrive.
+--- a/Services/RequestServer/Rust/src/websocket.rs
++++ b/Services/RequestServer/Rust/src/websocket.rs
+@@ -31,7 +31,7 @@ use crate::server::{Server, Transfer};
+ use crate::socket::{self, Socket, WatchedSocket};
+ use crate::tls;
+ 
+-const CONNECT_TIMEOUT_IN_SECONDS: c_long = 90;
++const CONNECT_TIMEOUT_IN_SECONDS: c_long = 15;
+ 
+ /// A message of at least this many bytes goes to the client through shared memory, since a single IPC message can't
+ /// carry more than `libipc_rust::MAX_MESSAGE_PAYLOAD_SIZE`.

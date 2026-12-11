@@ -20,7 +20,7 @@ import Trash from '@effectweb/lucide/icons/trash-2';
 import { exportSource } from '../browser/source-files';
 import { conditionTypes, decodeProxySnapshot, setDomainProxy, domainRulesKey, type ProxySite, exportProxyBackup, importProxyBackup, proxyProfiles, type ProxyEndpoint, type ProxyOptions, type ProxyPort, type ProxyProfile, type ProxyRule, type ProxySnapshot } from '../browser/proxy-protocol';
 interface Model { ruleIds: number[]; site: ProxySite | null; failuresOpen: boolean; undo: ProxySnapshot | null; lastProxy: string; settings: boolean; creating: boolean; snapshot: ProxySnapshot | null; options: ProxyOptions; active: string; selected: string; busy: boolean; dirty: boolean; error: string; message: string; search: string; page: number; newName: string; newType: string; discard: boolean }
-export function openProxyManager(host: HTMLElement, port: ProxyPort, onClosed: () => void, currentURL = '') {
+export function openProxyManager(host: HTMLElement, port: ProxyPort, onClosed: () => void, currentURL = '', onReload?: () => void) {
   let state: Model = { ruleIds: [], site: null, failuresOpen: false, undo: null, lastProxy: '', settings: false, creating: false, snapshot: null, options: { schemaVersion: 2 }, active: 'system', selected: '', busy: false, dirty: false, error: '', message: '', search: '', page: 0, newName: '', newType: 'FixedProfile', discard: false };
   const owner = modelOwner(state);
   const siteScoped = !!port.site && /^https?:/.test(currentURL);
@@ -50,7 +50,7 @@ export function openProxyManager(host: HTMLElement, port: ProxyPort, onClosed: (
       .pipe(Effect.catch(error => Effect.sync(() => patch({ error: error instanceof Error ? error.message : String(error) })))), 'queue');
   };
   const accept = (snapshot: ProxySnapshot) => patch({ snapshot, options: structuredClone(snapshot.options), active: snapshot.active, dirty: false, selected: snapshot.options[`+${state.selected}`] ? state.selected : proxyProfiles(snapshot.options)[0]?.name ?? '', discard: false });
-  const save = (active = state.active) => run(async () => { accept(await port.replace(decodeProxySnapshot({ revision: state.snapshot!.revision, active, options: state.options }))); patch({ message: 'Proxy settings applied. Reload existing pages to reconnect.' }); });
+  const save = (active = state.active) => run(async () => { accept(await port.replace(decodeProxySnapshot({ revision: state.snapshot!.revision, active, options: state.options }))); patch({ message: 'Proxy settings applied.' }); onReload?.(); });
   const change = (profile: ProxyProfile) => patch({ options: { ...state.options, [`+${profile.name}`]: { ...profile, revision: new Date().toISOString() } }, dirty: true, error: '', message: '', discard: false });
   const selected = () => state.options[`+${state.selected}`] as ProxyProfile;
   const editRule = (index: number, rule: ProxyRule | null, offset = 0) => {
@@ -103,16 +103,23 @@ export function openProxyManager(host: HTMLElement, port: ProxyPort, onClosed: (
     accept(await port.replace(setDomainProxy(previous, host, target), currentURL));
     await refreshSite();
     patch({ undo: previous, message: target === 'direct' ? 'Proxy disabled' : 'Proxy enabled' });
+    onReload?.();
   });
   const undoSite = () => run(async () => {
     if (!state.undo) return;
     accept(await port.replace({ ...state.undo, revision: state.snapshot!.revision }, currentURL));
     await refreshSite(); patch({ undo: null, message: '' });
+    onReload?.();
   });
   const choose = (active: string) => run(async () => {
     if (siteScoped && !state.site) throw new Error('Could not determine proxy routing for this page. Reopen the switcher to retry.');
-    if (state.site) await port.replace(setDomainProxy(state.snapshot!, state.site.host, active), currentURL);
-    else if (active !== state.snapshot!.active) await port.replace({ ...state.snapshot!, active });
+    if (state.site) {
+      await port.replace(setDomainProxy(state.snapshot!, state.site.host, active), currentURL);
+      onReload?.();
+    } else if (active !== state.snapshot!.active) {
+      await port.replace({ ...state.snapshot!, active });
+      onReload?.();
+    }
     dispose(); onClosed();
   });
   const pickFile = () => host.querySelector<HTMLInputElement>('[type=file]')?.click();
@@ -151,7 +158,7 @@ export function openProxyManager(host: HTMLElement, port: ProxyPort, onClosed: (
           <div class="proxy-popup-divider"/>
           <button type="button" id="site-proxy-toggle" role="menuitemcheckbox" aria-checked={m.site.proxied} class="proxy-profile-option" disabled={m.busy || (!m.site.proxied && !target)} title={target ? 'Change proxy routing only for this domain' : 'Add a proxy profile in Proxy settings'} onClick={() => routeHost(m.site!.host, m.site!.proxied ? 'direct' : target!)}><Network size={17}/><span><strong>Proxy this domain</strong></span><SwitchTrack checked={m.site.proxied}/></button>
           <button type="button" id="site-proxy-failures" role="menuitem" aria-expanded={m.failuresOpen} class="proxy-profile-option" onClick={() => patch({ failuresOpen: !m.failuresOpen })}><AlertTriangle size={17}/><span><strong>Failed requests</strong></span><span class="site-proxy-count">{m.site.failures.reduce((n, f) => n + f.count, 0)}</span><ChevronRight size={13}/></button>
-          {m.failuresOpen ? <div class="site-proxy-requests">{m.site.failures.length ? list(m.site.failures, f => f.host, f => <div class="site-proxy-request"><span title={f.error}>{f.host}</span><small>{f.count}</small><button type="button" data-host={f.host} disabled={m.busy || (!f.proxied && !target)} aria-label={`${f.proxied ? 'Remove proxy rule for' : 'Proxy'} ${f.host}`} title={`${f.error}. ${f.proxied ? 'Using proxy. Disable for this host' : 'Use proxy on next reload'}`} onClick={() => routeHost(f.host, f.proxied ? 'direct' : target!)}>{f.proxied ? <Check size={15}/> : <Plus size={15}/>}</button></div>) : <div class="site-proxy-empty">No failed requests</div>}</div> : null}
+          {m.failuresOpen ? <div class="site-proxy-requests">{m.site.failures.length ? list(m.site.failures, f => f.host, f => <div class="site-proxy-request"><span title={f.error}>{f.host}</span><small>{f.count}</small><button type="button" data-host={f.host} disabled={m.busy || (!f.proxied && !target)} aria-label={`${f.proxied ? 'Remove proxy rule for' : 'Proxy'} ${f.host}`} title={`${f.error}. ${f.proxied ? 'Using proxy. Disable for this host' : 'Use proxy and reload'}`} onClick={() => routeHost(f.host, f.proxied ? 'direct' : target!)}>{f.proxied ? <Check size={15}/> : <Plus size={15}/>}</button></div>) : <div class="site-proxy-empty">No failed requests</div>}</div> : null}
           {m.undo ? <div class="site-proxy-notice" role="status"><span>{m.message}</span><button type="button" id="site-proxy-undo" disabled={m.busy} onClick={undoSite}>Undo</button></div> : null}
         </div> : null}
         {m.error ? <p role="alert">{m.error}</p> : null}

@@ -2,6 +2,7 @@ import { tabDragPreview } from './ui/design/tab-drag';
 import { mountShellDialogs } from './ui/ShellDialogs';
 import { createDownloadMenu, downloadEntry } from './ui/collections/download-menu';
 import { focusAddress } from './browser/address-focus';
+import { focusFind } from './browser/find-focus';
 import { observeSplitInteractions } from './browser/splits';
 import { observeShellDismissal } from './browser/shell-interaction';
 import { openPageSources } from './ui/PageSources';
@@ -78,9 +79,12 @@ const showProxy = proxyPort ? () => {
   if (proxyManager) { proxyManager.toggle(); return; }
   if (styleManager || scriptManager || credentialManager || importManager || proxyManager || pageSourcePopup) return;
   const browser = controller.state().browser;
+  const tabId = browser.activeTabId;
   proxyManager = openProxyManager(document.getElementById('style-manager-host')!, proxyPort, () => {
     proxyManager = undefined;
-  }, browser.tabs.find(tab => tab.id === browser.activeTabId)?.url);
+  }, browser.tabs.find(tab => tab.id === tabId)?.url, () => {
+    if (tabId && controller.state().browser.activeTabId === tabId) controller.send({ type: 'tab.reload', tabId });
+  });
 } : undefined;
 const pageSourcesPort = (window.derpbird as (NativePort & { pageSources?: PageSourcesPort }) | undefined)?.pageSources ?? webui?.pageSources;
 let sourceRequest = 0;
@@ -193,8 +197,15 @@ const stopViewport = observeViewport(document, command => controller.send(comman
 const onKey = (event: KeyboardEvent) => {
   if (controller.state().browser.dialog) return;
   if (styleManager || scriptManager || credentialManager || importManager || proxyManager || pageSourcePopup) return;
+  if (!event.ctrlKey && !event.altKey && !event.metaKey && event.key === 'F3' && controller.state().browser.activeTabId) {
+    event.preventDefault();
+    if (event.shiftKey) controller.findPrevious(); else controller.findNext();
+    return;
+  }
   if (!event.ctrlKey || event.altKey || event.metaKey) return;
   const key = event.key.toLowerCase();
+  if ((key === 'f' || event.code === 'KeyF') && !event.shiftKey && controller.state().browser.activeTabId) { event.preventDefault(); controller.openFind(); focusFind(document); return; }
+  if ((key === 'g' || event.code === 'KeyG') && controller.state().browser.activeTabId) { event.preventDefault(); if (event.shiftKey) controller.findPrevious(); else controller.findNext(); return; }
   if (key === 'r' && !event.shiftKey && controller.state().browser.activeTabId) { event.preventDefault(); controller.send({ type: 'tab.reload', tabId: controller.state().browser.activeTabId! }); }
   if (key === 'h' && !event.shiftKey) { event.preventDefault(); controller.openPage('history'); }
   if (key === 'j' && !event.shiftKey) { event.preventDefault(); controller.openPage('downloads'); }
@@ -209,6 +220,8 @@ const onNewTab = () => controller.newTab();
 window.addEventListener('derpbird-new-tab', onNewTab);
 const onFocusAddress = () => focusAddress(document, controller);
 window.addEventListener('derpbird-focus-address', onFocusAddress);
+const onFocusFind = () => focusFind(document);
+window.addEventListener('derpbird-focus-find', onFocusFind);
 document.addEventListener('keydown', onKey);
 window.addEventListener('pagehide', () => {
   foldersDisposed = true;
@@ -217,6 +230,7 @@ window.addEventListener('pagehide', () => {
   stopSourceChanges?.();
   window.removeEventListener('derpbird-new-tab', onNewTab);
   window.removeEventListener('derpbird-focus-address', onFocusAddress);
+  window.removeEventListener('derpbird-focus-find', onFocusFind);
   document.removeEventListener('keydown', onKey);
   stopShellDismissal();
   window.removeEventListener('derpbird-open-downloads', downloads.open);

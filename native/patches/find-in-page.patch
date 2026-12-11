@@ -1,0 +1,33 @@
+--- a/UI/Qt/Tab.cpp
++++ b/UI/Qt/Tab.cpp
+@@ -1984,18 +1984,30 @@ FindInPageWidget& Tab::ensure_find_in_page()
+ 
+ void Tab::show_find_in_page()
+ {
++    if (auto* chrome = m_window->derpbird_chrome()) {
++        chrome->show_find_in_page(*this);
++        return;
++    }
+     auto& find_in_page = ensure_find_in_page();
+     find_in_page.setVisible(true);
+     find_in_page.focus_search_field();
+ }
+ 
+ void Tab::find_previous()
+ {
++    if (auto* chrome = m_window->derpbird_chrome()) {
++        chrome->find_previous(*this);
++        return;
++    }
+     ensure_find_in_page().find_previous();
+ }
+ 
+ void Tab::find_next()
+ {
++    if (auto* chrome = m_window->derpbird_chrome()) {
++        chrome->find_next(*this);
++        return;
++    }
+     ensure_find_in_page().find_next();
+ }
+ 

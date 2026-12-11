@@ -2,6 +2,7 @@ import {observeSplitInteractions} from '@bird/browser/splits';
 import {observeSidebarResize} from '@bird/browser/sidebar-resize';
 import {observeShellDismissal} from '@bird/browser/shell-interaction';
 import {focusAddress} from '@bird/browser/address-focus';
+import {focusFind} from '@bird/browser/find-focus';
 import {mount} from 'effectweb';
 import {canDropTab} from '@bird/browser/tab-tree';
 import {createBirdFixture} from './fixture';
@@ -51,9 +52,14 @@ runScenario(async ({conditions})=>{
   : {revision:1,active:'system',options:{schemaVersion:2,'+Office':{name:'Office',profileType:'FixedProfile',color:'#6b94c4',fallbackProxy:{scheme:'http',host:'proxy.example.test',port:8080},bypassList:[]}}};
  let manager:any;
  const show=()=>{if(manager){manager.toggle();return;}manager=openProxyManager(document.querySelector('#style-manager-host')!,proxyFixture?.port??{get:async()=>structuredClone(proxy),replace:async(s:any)=>{proxy={...structuredClone(s),revision:proxy.revision+1};return structuredClone(proxy)}},()=>{manager=undefined},'https://example.test/0')};
- if(conditions.workspaceDemo)fixture.enableWorkspaces(conditions.singleDefault===true,conditions.pinCount===9?9:3);
+ if(conditions.workspaceDemo)fixture.enableWorkspaces(conditions.singleDefault===true,typeof conditions.pinCount==='number'?conditions.pinCount:3);
  if(conditions.hazProposal){
-  if(!conditions.shortTabStrip)fixture.seedReadingTabs(['Tabs UI · Diego Haz','Scrollable interfaces','Ariakit components','Keyboard navigation','Focus and selection','Sidebar explorations','Design principles','Interaction details','Motion guidelines','Color and contrast','Typography notes','Component anatomy','Browser workspaces','Progressive disclosure','Touch target sizes','Release checklist','Team handbook','Reading list']);
+  const readingTitles=['Tabs UI · Diego Haz','Scrollable interfaces','Ariakit components','Keyboard navigation','Focus and selection','Sidebar explorations','Design principles','Interaction details','Motion guidelines','Color and contrast','Typography notes','Component anatomy','Browser workspaces','Progressive disclosure','Touch target sizes','Release checklist','Team handbook','Reading list'];
+  if(typeof conditions.readingTabCount==='number'){
+   if(conditions.readingTabCount>0)fixture.seedReadingTabs(readingTitles.slice(0,conditions.readingTabCount));
+  }else if(!conditions.shortTabStrip){
+   fixture.seedReadingTabs(readingTitles);
+  }
   if(conditions.hazSplit)await fixture.port.request({type:'tab.split',tabId:'accessibility',targetId:'research',edge:conditions.hazSplit==='vertical'?'bottom':'right'});
   if(conditions.hazChildren){
    for(const [tabId,targetId] of [['reading-1','research'],['reading-2','research'],['reading-3','research'],['reading-4','accessibility'],['reading-5','accessibility']])await fixture.port.request({type:'tab.tree-move',tabId,targetId,placement:'inside'});
@@ -74,7 +80,11 @@ runScenario(async ({conditions})=>{
  const stopInteractions=observeSplitInteractions(document,controller,beginTabDrag,fixture.moveToWorkspace);
  const stopResize=observeSidebarResize(document,controller.previewSidebarWidth,controller.setSidebarWidth);
  const stopDismissal=observeShellDismissal({deactivate:()=>controller.blurAddress()});
- const focusKey=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='l'){event.preventDefault();focusAddress(document,controller);}};
+ const focusKey=(event:KeyboardEvent)=>{
+  if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='l'){event.preventDefault();focusAddress(document,controller);}
+  else if((event.ctrlKey||event.metaKey)&&!event.shiftKey&&(event.key.toLowerCase()==='f'||event.code==='KeyF')){event.preventDefault();controller.openFind();focusFind(document);}
+  else if(((event.ctrlKey||event.metaKey)&&(event.key.toLowerCase()==='g'||event.code==='KeyG'))||(!event.ctrlKey&&!event.metaKey&&!event.altKey&&event.key==='F3')){event.preventDefault();if(event.shiftKey)controller.findPrevious();else controller.findNext();}
+ };
  document.addEventListener('keydown',focusKey);
  const layoutDemo = conditions.layoutDemo && !conditions.hazProposal ? await (await import('./layout-demo')).mountLayoutDemo(controller, conditions, fixture) : undefined;
  if(conditions.hazProposal)controller.setChromeLayout({preset:(conditions.preset??'sidebar') as any,side:'left',address:'top'});
