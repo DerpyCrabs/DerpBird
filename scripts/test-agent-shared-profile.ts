@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { useTestProfile } from './agent-test-profile';
+import { createTestProfile } from './agent-test-profile';
 import { AgentSessions } from '../src/automation/sessions';
 import { AgentBrowser } from '../src/automation/browser';
 import { NativeConnection } from '../src/automation/connection';
-const profile = await useTestProfile();
+const profile = await createTestProfile();
 const focus = () => { if (!process.env.HYPRLAND_INSTANCE_SIGNATURE) return undefined; try { return JSON.parse(execFileSync('hyprctl', ['activewindow', '-j'], { encoding:'utf8' })).address; } catch { return undefined; } };
 const beforeFocus = focus();
 const fixture = Bun.serve({ port:0, fetch:()=>new Response('<title>Shared profile fixture</title><h1>Shared profile fixture</h1>',{headers:{'Content-Type':'text/html'}}) });

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import {useTestProfile} from './agent-test-profile';
+import {createTestProfile} from './agent-test-profile';
 import {AgentSessions} from '../src/automation/sessions';
 import {execFileSync} from 'node:child_process';
-await useTestProfile();
+await createTestProfile();
 const active=()=>process.env.HYPRLAND_INSTANCE_SIGNATURE?JSON.parse(execFileSync('hyprctl',['activewindow','-j'],{encoding:'utf8'})).address:undefined;
 const focused=active();
 let ownPid=0, stoleFocus=false;

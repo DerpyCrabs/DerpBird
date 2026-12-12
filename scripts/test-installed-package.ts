@@ -1,5 +1,5 @@
-import { useTestProfile } from './agent-test-profile';
-await useTestProfile();
+import { createTestProfile } from './agent-test-profile';
+await createTestProfile();
 /** Exercise the installed standalone MCP, from outside the source tree. */
 import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/client';

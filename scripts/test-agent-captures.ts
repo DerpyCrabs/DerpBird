@@ -1,5 +1,5 @@
-import { useTestProfile } from './agent-test-profile';
-await useTestProfile();
+import { createTestProfile } from './agent-test-profile';
+await createTestProfile();
 /** Native capture regression: run on the configured desktop in a disposable agent profile. */
 import assert from 'node:assert/strict';
 import { mkdtemp } from 'node:fs/promises';

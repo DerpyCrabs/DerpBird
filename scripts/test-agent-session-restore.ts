@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { Database } from 'bun:sqlite';
 import { AgentSessions } from '../src/automation/sessions';
-import { useTestProfile } from './agent-test-profile';
+import { createTestProfile } from './agent-test-profile';
 
-const profile = await useTestProfile();
+const profile = await createTestProfile();
 const settingsPath = profile + '/config/Settings.json';
 const settings = await Bun.file(settingsPath).json();
 await Bun.write(settingsPath, JSON.stringify({ ...settings, restorePreviousSession: true }));

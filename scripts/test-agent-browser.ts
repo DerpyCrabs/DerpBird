@@ -1,5 +1,5 @@
-import { useTestProfile } from './agent-test-profile';
-await useTestProfile();
+import { createTestProfile } from './agent-test-profile';
+await createTestProfile();
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { symlink, unlink } from 'node:fs/promises';

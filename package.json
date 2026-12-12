@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "vite build",
-    "check": "tsc --noEmit",
+    "check": "tsrs --noEmit && bun run lint",
     "test": "bun test ./tests/*.test.ts",
     "build:engine": "python3 scripts/workflow.py build",
     "test:ui:dom": "bun run build && bun scripts/check-ui.ts",
@@ -41,35 +41,41 @@
     "test:perf:pages": "bun scripts/benchmark-page-filtering.ts",
     "test:perf:pages:engine": "DERPBIRD_BLOCKER_PERF=1 python3 scripts/test-native-regressions.py --suite TestDerpBirdBlocking",
     "test:agent": "python3 scripts/test-agent-browser.py",
-    "test:agent:captures": "bun scripts/test-agent-captures.ts"
+    "test:agent:captures": "bun scripts/test-agent-captures.ts",
+    "prepare": "effect-tsgo patch --no-typescript --oxlint --tsrs",
+    "lint": "oxlint src tests scripts demos vite.config.ts"
   },
   "dependencies": {
     "@derpycrabs/ui": "file:../DerpUI",
-    "@effectweb/base-ui": "0.16.1",
-    "@effectweb/lucide": "0.16.1",
-    "@effectweb/shadcn": "0.16.1",
-    "@modelcontextprotocol/server": "^2.4.0",
+    "@effectweb/base-ui": "0.17.0",
+    "@effectweb/lucide": "0.17.0",
+    "@effectweb/shadcn": "0.17.0",
+    "@modelcontextprotocol/server": "^2.5.0",
     "colorjs.io": "0.7.1",
-    "effect": "4.1.0",
-    "effectweb": "0.16.1",
+    "effect": "4.2.1",
+    "effectweb": "0.17.0",
     "less": "4.9.1",
-    "postcss": "8.5.32",
+    "postcss": "8.5.35",
     "stylus-lang-bundle": "github:openstyles/stylus-lang-bundle#ad941359ffd800eb6a16fa8459902573e7d5e240",
     "usercss-meta": "0.12.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@derpdesign/harness": "file:../DerpDesign/packages/harness",
-    "@effectweb/compiler": "0.16.1",
-    "@modelcontextprotocol/client": "^2.4.0",
-    "@tailwindcss/vite": "4.3.3",
-    "@types/bun": "1.4.4",
+    "@effect/tsgo": "0.77.1",
+    "@effectweb/compiler": "0.17.0",
+    "@modelcontextprotocol/client": "^2.5.0",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/bun": "1.4.5",
     "happy-dom": "21.0.4",
-    "tailwindcss": "4.3.3",
+    "oxfmt": "0.82.0",
+    "oxlint": "1.97.0",
+    "tailwindcss": "4.3.5",
+    "tsrs": "7.1.0-rc.3",
     "typescript": "7.0.2",
-    "vite": "8.3.5"
+    "vite": "8.4.2"
   },
   "patchedDependencies": {
-    "vite@8.3.5": "patches/vite@8.3.5.patch"
+    "vite@8.4.2": "patches/vite@8.4.2.patch"
   }
 }
