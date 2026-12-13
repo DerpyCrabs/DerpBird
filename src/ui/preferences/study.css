@@ -1,6 +1,7 @@
 @import '@derpycrabs/ui/tab-row.css';
 
 body.unified {
+  --secondary-text-color: var(--derp-muted);
   --checkbox-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2 4.9 8.6 9.5 3.6' fill='none' stroke='%23111513' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   font: 14px/1.5 var(--derp-font-sans);
   grid-template-columns: 218px minmax(0, 1fr);
@@ -498,7 +499,7 @@ body.unified[data-theme='light'] nav button[role='tab']:hover {
     justify-self: start;
     text-align: start;
   }
-  .unified .inline-container:has(> :is(.input-with-reset, .segmented, .theme-choices, .color-swatches, select, input[type='text'], input[type='url'])) > * {
+  .unified .inline-container:has(> .setting-controls > select, > :is(.input-with-reset, .segmented, .theme-choices, .color-swatches, select, input[type='text'], input[type='url'])) > * {
     grid-column: 1 / -1;
   }
   .unified .inline-container .aligned-help,
@@ -508,6 +509,15 @@ body.unified[data-theme='light'] nav button[role='tab']:hover {
   .unified .config-row {
     flex-wrap: wrap;
   }
+}
+/* Ladybird draws its switch knob with a border and moves it with left.
+   DerpUI supplies the knob size and moves it with a transform. */
+.unified input[type='checkbox'][switch]::before,
+.unified input[type='checkbox'][switch]:checked::before {
+  border: 0;
+  margin: 0;
+  bottom: auto;
+  left: 3px;
 }
 .unified input[type='checkbox']:not([switch]):not([role='switch']) {
   background-color: var(--derp-bg);

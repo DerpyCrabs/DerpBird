@@ -326,6 +326,9 @@ export function mountBrowserPages(
                             <option value="240">Comfortable · 240 px</option>
                             <option value="196">Compact · 196 px</option>
                             <option value="280">Wide · 280 px</option>
+                            {![196, 240, 280].includes(m.sidebarWidth) ? (
+                              <option value={String(m.sidebarWidth)}>Custom · {m.sidebarWidth} px</option>
+                            ) : null}
                           </select>
                         </PreferenceField>
                       </div>

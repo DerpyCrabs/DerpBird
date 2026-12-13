@@ -150,13 +150,14 @@
 .layout-position legend {
   float: left;
   font-size: 13px;
-  padding-top: 7px;
+  padding: 0;
 }
 .layout-position > div {
   display: flex;
   gap: 4px;
 }
 .layout-position label {
+  margin: 0;
   cursor: pointer;
 }
 .layout-position input {
@@ -224,7 +225,6 @@
   }
   .layout-position legend {
     float: none;
-    padding-top: 0;
   }
   .layout-position > div {
     margin-top: 8px;

@@ -22,13 +22,25 @@ export function bindShellSettings(shell: SettingsShell) {
     const spaces = shell.state().browser.workspaces!;
     return spaces.items.find((space) => space.id === spaces.active)!;
   };
+  const widthSelect = get<HTMLSelectElement>('#sidebar-width');
+  const customWidth = document.createElement('option');
   let workspaceKey = '';
   function syncShell() {
     const current = shell.state(),
       spaces = current.browser.workspaces!;
     get<HTMLInputElement>('#always-close').checked = current.browser.preferences.alwaysClose !== false;
     get<HTMLInputElement>('#wrap-tabs').checked = current.wrapTabs;
-    get<HTMLSelectElement>('#sidebar-width').value = String(current.sidebarWidth);
+    const width = String(current.sidebarWidth);
+    if (customWidth.value !== width) customWidth.remove();
+    if (widthSelect.value !== width) {
+      widthSelect.value = width;
+      if (!widthSelect.value) {
+        customWidth.value = width;
+        customWidth.textContent = `Custom · ${width} px`;
+        widthSelect.append(customWidth);
+        customWidth.selected = true;
+      }
+    }
     const key = JSON.stringify(spaces);
     if (key === workspaceKey) return;
     workspaceKey = key;
@@ -63,7 +75,7 @@ export function bindShellSettings(shell: SettingsShell) {
     });
   get<HTMLInputElement>('#wrap-tabs').onchange = (event) =>
     shell.setWrapTabs((event.currentTarget as HTMLInputElement).checked);
-  get<HTMLSelectElement>('#sidebar-width').onchange = (event) =>
+  widthSelect.onchange = (event) =>
     shell.setSidebarWidth(Number((event.currentTarget as HTMLSelectElement).value));
   const workspaceDialog = get<HTMLDialogElement>('#workspace-dialog');
   document.body.append(workspaceDialog);
