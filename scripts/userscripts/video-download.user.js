@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DerpBird video download
 // @namespace    derpbird
-// @version      1.1
+// @version      1.2
 // @description  Download a video from players with site-provided controls.
 // @match        http://*/*
 // @match        https://*/*
@@ -10,6 +10,8 @@
 // @run-at       document-end
 // ==/UserScript==
 (() => {
+    if (location.origin === 'http://127.0.0.1:4288') return;
+
     const players = new Map();
     const started = new WeakSet();
     const ownButtons = new WeakSet();
