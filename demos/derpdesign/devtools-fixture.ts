@@ -42,6 +42,10 @@ export function devToolsTransport(large=false, controls?: {dock(position:string)
   onDevTools(listener:(value:unknown)=>void){listeners.add(listener);return()=>listeners.delete(listener);},
   async devtoolsRequest(payload:Record<string,unknown>):Promise<unknown>{
    switch(payload.type){
+    case 'devtools.panel':
+     if(!['Elements','Console','Sources','Network'].includes(String(payload.panel)))throw Error('Invalid developer tools panel');
+     if(payload.panel==='Elements')emit({dom:root});
+     return null;
     case 'devtools.dock':if(!controls)throw Error('Dock controls unavailable');dock=String(payload.position);controls.dock(dock);emit({dock});return null;
     case 'devtools.dismiss':if(!controls)throw Error('Close unavailable');controls.dismiss();return null;
     case 'devtools.pick':if(!controls)throw Error('Picker unavailable');picking=!picking;emit({picking});controls.pick(()=>{picking=false;emit({revealElement:true,picking,nodeId:'5',styles:fixture.elements[3]?.styles??{}});});return null;
