@@ -6,13 +6,13 @@
       "name": "derpbird",
       "dependencies": {
         "@derpycrabs/ui": "file:../DerpUI",
-        "@effectweb/base-ui": "0.17.0",
-        "@effectweb/lucide": "0.17.0",
-        "@effectweb/shadcn": "0.17.0",
+        "@effectweb/base-ui": "0.18.0",
+        "@effectweb/lucide": "0.18.0",
+        "@effectweb/shadcn": "0.18.0",
         "@modelcontextprotocol/server": "^2.5.0",
         "colorjs.io": "0.7.1",
         "effect": "4.2.1",
-        "effectweb": "0.17.0",
+        "effectweb": "0.18.0",
         "less": "4.9.1",
         "postcss": "8.5.35",
         "stylus-lang-bundle": "github:openstyles/stylus-lang-bundle#ad941359ffd800eb6a16fa8459902573e7d5e240",
@@ -22,7 +22,7 @@
       "devDependencies": {
         "@derpdesign/harness": "file:../DerpDesign/packages/harness",
         "@effect/tsgo": "0.77.1",
-        "@effectweb/compiler": "0.17.0",
+        "@effectweb/compiler": "0.18.0",
         "@modelcontextprotocol/client": "^2.5.0",
         "@tailwindcss/vite": "4.3.5",
         "@types/bun": "1.4.5",
@@ -42,7 +42,7 @@
   "packages": {
     "@derpdesign/harness": ["@derpdesign/harness@file:../DerpDesign/packages/harness", {}],
 
-    "@derpycrabs/ui": ["@derpycrabs/ui@file:../DerpUI", { "devDependencies": { "@effect/tsgo": "0.77.1", "@effectweb/base-ui": "0.17.0", "@effectweb/compiler": "0.17.0", "@effectweb/lucide": "0.17.0", "@types/bun": "1.4.5", "effect": "4.2.1", "effectweb": "0.17.0", "happy-dom": "21.0.4", "oxfmt": "0.82.0", "oxlint": "1.97.0", "tsrs": "7.1.0-rc.3", "typescript": "7.0.2" }, "peerDependencies": { "@effectweb/base-ui": ">=0.16.0", "@effectweb/lucide": ">=0.16.0", "effectweb": ">=0.16.0" }, "optionalPeers": ["@effectweb/base-ui", "@effectweb/lucide", "effectweb"], "hasInstallScript": true }],
+    "@derpycrabs/ui": ["@derpycrabs/ui@file:../DerpUI", { "devDependencies": { "@effect/tsgo": "0.77.1", "@effectweb/base-ui": "0.18.0", "@effectweb/compiler": "0.18.0", "@effectweb/lucide": "0.18.0", "@types/bun": "1.4.5", "effect": "4.2.1", "effectweb": "0.18.0", "happy-dom": "21.0.4", "oxfmt": "0.82.0", "oxlint": "1.97.0", "tsrs": "7.1.0-rc.3", "typescript": "7.0.2" }, "peerDependencies": { "@effectweb/base-ui": ">=0.16.0", "@effectweb/lucide": ">=0.16.0", "effectweb": ">=0.16.0" }, "optionalPeers": ["@effectweb/base-ui", "@effectweb/lucide", "effectweb"], "hasInstallScript": true }],
 
     "@effect/tsgo": ["@effect/tsgo@0.77.1", "", { "optionalDependencies": { "@effect/tsgo-darwin-arm64": "0.77.1", "@effect/tsgo-darwin-x64": "0.77.1", "@effect/tsgo-linux-arm": "0.77.1", "@effect/tsgo-linux-arm64": "0.77.1", "@effect/tsgo-linux-x64": "0.77.1", "@effect/tsgo-win32-arm64": "0.77.1", "@effect/tsgo-win32-x64": "0.77.1" }, "bin": { "effect-tsgo": "dist/effect-tsgo.cjs" } }, "sha512-q2R5JNJwHiSu8SL/M28mN3mA4NgDIBfza5ARYhMUmqt0VrRgEizOXim5CIMup60gueULI7gH78t8+38FIppOXA=="],
 
@@ -60,23 +60,23 @@
 
     "@effect/tsgo-win32-x64": ["@effect/tsgo-win32-x64@0.77.1", "", { "os": "win32", "cpu": "x64" }, "sha512-anhR1adD4fdeWDEo9A61tT1rATZhfcuHSmD940FgauJJcTcTH2ldluNJpT1MMS5Jtw0JpQjScm5qrdfrTwZwvA=="],
 
-    "@effectweb/base-ui": ["@effectweb/base-ui@0.17.0", "", { "peerDependencies": { "effect": "^4.0.0", "effectweb": "0.17.0" } }, "sha512-cmZn/70zWVP8Aa/bc79x/LEtLlKs6dfCXBmhLGcf9tgyC/V9XuC90iCzBBnyD2t3V22pz0t5YNkSPU1Xx+Hlfw=="],
+    "@effectweb/base-ui": ["@effectweb/base-ui@0.18.0", "", { "peerDependencies": { "effect": "^4.0.0", "effectweb": "0.18.0" } }, "sha512-iBjje0OhJRbYB+xLymBfeqQ72yjxZosckrgW7G1TJtJU9RPwLLuABmHa6qqnNZq3M0qKpkDvr6LGLPZQejRFQA=="],
 
-    "@effectweb/compiler": ["@effectweb/compiler@0.17.0", "", { "optionalDependencies": { "@effectweb/compiler-darwin-arm64": "0.17.0", "@effectweb/compiler-darwin-x64": "0.17.0", "@effectweb/compiler-linux-arm64-gnu": "0.17.0", "@effectweb/compiler-linux-x64-gnu": "0.17.0", "@effectweb/compiler-win32-x64-msvc": "0.17.0" }, "peerDependencies": { "typescript": ">=5.4", "vite": "*" }, "optionalPeers": ["typescript", "vite"] }, "sha512-2RtVYfWuakqPZY2+51bqYrV1oSt2XpeGRv4rWBvPr5Y7V5Zr2nOxm+biJTrn8+80fMS267ClAnEUiwhuBJydJg=="],
+    "@effectweb/compiler": ["@effectweb/compiler@0.18.0", "", { "optionalDependencies": { "@effectweb/compiler-darwin-arm64": "0.18.0", "@effectweb/compiler-darwin-x64": "0.18.0", "@effectweb/compiler-linux-arm64-gnu": "0.18.0", "@effectweb/compiler-linux-x64-gnu": "0.18.0", "@effectweb/compiler-win32-x64-msvc": "0.18.0" }, "peerDependencies": { "typescript": ">=5.4", "vite": "*" }, "optionalPeers": ["typescript", "vite"] }, "sha512-axJU2N6USEij64szbUjXJ2ijj/gBP3vsJwh844F/SAphrgcKxC7JPKbGDSxDl5UITMmbgevFl4wZFhFo146oDw=="],
 
-    "@effectweb/compiler-darwin-arm64": ["@effectweb/compiler-darwin-arm64@0.17.0", "", { "os": "darwin", "cpu": "arm64" }, "sha512-57Dg5FWFBjR5Sp4urqpZFM5AFlA8DXh/Cdc1T7wUczzd3Sf18ZTgTT/zVldIF/rabHbmcxyHu7vyDWYQ0uRcSQ=="],
+    "@effectweb/compiler-darwin-arm64": ["@effectweb/compiler-darwin-arm64@0.18.0", "", { "os": "darwin", "cpu": "arm64" }, "sha512-pJ68OD/q8gS5EM/GRNrLOSnn23jeIu8z3E+XGhTIgtm/YC08wwjDvNdyREWkeh4h2RIi0WidBYtkKx1aBmW4QA=="],
 
-    "@effectweb/compiler-darwin-x64": ["@effectweb/compiler-darwin-x64@0.17.0", "", { "os": "darwin", "cpu": "x64" }, "sha512-geS9uCQB8orQ318oBnYm81/o1KDw1Lyr/cTbMYZnA1XgriCQ5pMBoOJ6klL073skv3aSMKdEjm36u/tAA49CPw=="],
+    "@effectweb/compiler-darwin-x64": ["@effectweb/compiler-darwin-x64@0.18.0", "", { "os": "darwin", "cpu": "x64" }, "sha512-2/1E0A4P4NOK7btnMV0P8JDMKrnoILrkeaXmgc572YQiC91UUlwBcd2xN55R6Lj6mxfQOY0+QNacazLzsXOMtw=="],
 
-    "@effectweb/compiler-linux-arm64-gnu": ["@effectweb/compiler-linux-arm64-gnu@0.17.0", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-2euWeTtsvjEshYjMDw9+7njrvtLu4u9LgaZ26CJXP20wm4ts6BIq/xViJJPNLx26iIIKK6Ax8UlXyI/I/p5dqw=="],
+    "@effectweb/compiler-linux-arm64-gnu": ["@effectweb/compiler-linux-arm64-gnu@0.18.0", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-Y5yaDa80daq9G9ua6JXLK9uyuV3ztT6gyx1siZcdEIAw5k3kYz90rGXAmkJB0OvfDSXxGt+Ph2NNChu2NycCYA=="],
 
-    "@effectweb/compiler-linux-x64-gnu": ["@effectweb/compiler-linux-x64-gnu@0.17.0", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-T/ovgyECq8uXtoOlb3etmQKSy391pTzV/nWF9xMyXjAIJg02OyjrsSXuBoOcAl/a9XWKtMQ4g1OQ39B3SYLNvQ=="],
+    "@effectweb/compiler-linux-x64-gnu": ["@effectweb/compiler-linux-x64-gnu@0.18.0", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-oSkjxuY6OR0O6lBYJo0dZxvecq73nl4/7AjWSkM/MZmrJEuletSZoC6MxsPukgj+vBEP3CGeBVdbyYiYRD2wPQ=="],
 
-    "@effectweb/compiler-win32-x64-msvc": ["@effectweb/compiler-win32-x64-msvc@0.17.0", "", { "os": "win32", "cpu": "x64" }, "sha512-drigGILFTZp/RSP9Qe8nteGnvKQNperI6SupHFmUxyU/YbYONVYfNa3O14XHo9Plnf3na21sCTt8qzM8ocPLmw=="],
+    "@effectweb/compiler-win32-x64-msvc": ["@effectweb/compiler-win32-x64-msvc@0.18.0", "", { "os": "win32", "cpu": "x64" }, "sha512-ZYHBqS4kY86Z2Ai2am8b+zfUd3RPyTcXrz6oT0LJhEJdMxDnfZ1lQlpiblto4xh+DCnKOCHBJesGTOuB5Bh2sw=="],
 
-    "@effectweb/lucide": ["@effectweb/lucide@0.17.0", "", { "dependencies": { "@lucide/icons": "1.91.0" }, "peerDependencies": { "effect": "^4.0.0", "effectweb": "0.17.0" } }, "sha512-JdWHUpRgcg6mnycUM77s5pCK8bQIbJhdhG63uAmFKTsF9odDZifzTWeM3tcfB3/SnhJhaFPnxSrIu6GOBNYXwg=="],
+    "@effectweb/lucide": ["@effectweb/lucide@0.18.0", "", { "dependencies": { "@lucide/icons": "1.91.0" }, "peerDependencies": { "effect": "^4.0.0", "effectweb": "0.18.0" } }, "sha512-xMLAPRlkn2SIcaJkYFLTXN1Rqm623C02bkqnK/4bm8/O9Pfb2GnoSktAw+T3z3Ll0uPYbhk6qBfJI6CTFhfhHA=="],
 
-    "@effectweb/shadcn": ["@effectweb/shadcn@0.17.0", "", { "dependencies": { "@effectweb/base-ui": "0.17.0", "@effectweb/lucide": "0.17.0", "class-variance-authority": "0.7.1", "cn": "0.5.2", "tw-animate-css": "1.4.0" }, "peerDependencies": { "effect": "^4.0.0", "effectweb": "0.17.0", "tailwindcss": "^4.0.0" } }, "sha512-q2b7Grv06YBbDAPc6XbU9mwVoT+FXO9Y0L58X9HK+/bbGEMdNur+9Md07pfjkPflGJ5X+qWAGlOgmV6y9eNvIA=="],
+    "@effectweb/shadcn": ["@effectweb/shadcn@0.18.0", "", { "dependencies": { "@effectweb/base-ui": "0.18.0", "@effectweb/lucide": "0.18.0", "class-variance-authority": "0.7.1", "cn": "0.5.2", "tw-animate-css": "1.4.0" }, "peerDependencies": { "effect": "^4.0.0", "effectweb": "0.18.0", "tailwindcss": "^4.0.0" } }, "sha512-faKjGYwPJFAdzo7gNOOVerUmUz7nqdK1c1VBs/Rm53GsCDalh6xzYxTxk5qulEFJb8APGKdGDH3iakptl0e+iA=="],
 
     "@jridgewell/gen-mapping": ["@jridgewell/gen-mapping@0.3.13", "", { "dependencies": { "@jridgewell/sourcemap-codec": "^1.5.0", "@jridgewell/trace-mapping": "^0.3.24" } }, "sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA=="],
 
@@ -326,7 +326,7 @@
 
     "effect": ["effect@4.2.1", "", {}, "sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw=="],
 
-    "effectweb": ["effectweb@0.17.0", "", { "peerDependencies": { "effect": "^4.0.0", "typescript": ">=5.4" }, "optionalPeers": ["typescript"] }, "sha512-tdttaTlHGJDLHB9ZijH64MLFDwrQcTdTJBvjUn2mTXz1yU96wEvqqiqB0A5HD9+Td7oGspVS5yi8cMEPfCTkiw=="],
+    "effectweb": ["effectweb@0.18.0", "", { "peerDependencies": { "effect": "^4.0.0", "typescript": ">=5.4" }, "optionalPeers": ["typescript"] }, "sha512-J7xlroYLvcaoCwoputrvaKFRnZEwWTf+ScM7tT4/daz2/mH+MiqmWxCBKvjo3jyYTV4BxYUMqE4hcPtykUdsKA=="],
 
     "enhanced-resolve": ["enhanced-resolve@5.26.1", "", { "dependencies": { "graceful-fs": "^4.2.4", "tapable": "^2.3.3" } }, "sha512-PPnnSJq3azKOIewXR/uppBV/6h98dprBJ/WaQ9Qgj10xX1lJLNfg+XShpbsrSqcDSy2yYYyhfXM1wWhftqgyzw=="],
 
