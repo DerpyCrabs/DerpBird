@@ -1932,8 +1932,7 @@ JsonObject DerpBirdChrome::window_info_snapshot() const
 
 ErrorOr<void> DerpBirdChrome::transfer_tab_to_window(Tab& tab, BrowserWindow* target)
 {
-    auto source_index = m_window.tab_index(&tab);
-    if (source_index < 0)
+    if (m_window.tab_index(&tab) < 0)
         return Error::from_string_literal("Tab not found");
     if (target == &m_window)
         return {};
@@ -1941,6 +1940,7 @@ ErrorOr<void> DerpBirdChrome::transfer_tab_to_window(Tab& tab, BrowserWindow* ta
         return Error::from_string_literal("Cannot move tab between regular and private windows");
 
     normalize_tree_order();
+    auto source_index = m_window.tab_index(&tab);
     QVector<QPointer<Tab>> bundle;
     bundle.append(&tab);
     if (!tree_parent(tab)) {
@@ -2004,9 +2004,13 @@ ErrorOr<void> DerpBirdChrome::transfer_tab_to_window(Tab& tab, BrowserWindow* ta
         if (!member || !source_window || !target_window) continue;
         auto idx = source_window->tab_index(member);
         if (idx < 0) continue;
+        // adopt_tab activates the tab synchronously. Its workspace must already
+        // match the destination when observe_tab reads the saved assignment.
+        if (target_chrome)
+            target_chrome->assign_workspace(*member, target_workspace);
         source_window->move_tab_to_window(idx, *target_window, target_index++);
-        if (target_window && target_window->derpbird_chrome())
-            target_window->derpbird_chrome()->assign_workspace(*member, target_workspace);
+        if (target_window && target_chrome && member && primary_tab && member != primary_tab && target_window->tab_index(member) >= 0)
+            TRY(target_chrome->set_tree_parent(*member, primary_tab));
     }
     if (target_window) {
         if (primary_tab) {
@@ -2029,13 +2033,20 @@ ErrorOr<void> DerpBirdChrome::transfer_tab_to_window(Tab& tab, BrowserWindow* ta
     return {};
 }
 
-void DerpBirdChrome::notify_external_tab_drag(bool active)
+void DerpBirdChrome::notify_external_tab_drag(Tab* tab, QPoint position, bool dropped)
 {
     if (!m_shell || !m_shell->derpbird_page_open())
         return;
-    m_shell->run_javascript(active
-            ? "window.dispatchEvent(new CustomEvent('derpbird-external-tab-drag',{detail:{active:true}}))"_string
-            : "window.dispatchEvent(new CustomEvent('derpbird-external-tab-drag',{detail:{active:false}}))"_string);
+    JsonObject detail;
+    detail.set("active"sv, tab && !dropped);
+    if (tab) {
+        detail.set("tabId"sv, tab_id(*tab));
+        detail.set("pinned"sv, tab->is_pinned());
+        detail.set("x"sv, position.x());
+        detail.set("y"sv, position.y());
+        detail.set("dropped"sv, dropped);
+    }
+    m_shell->run_javascript(MUST(String::formatted("window.dispatchEvent(new CustomEvent('derpbird-external-tab-drag',{{detail:{}}}))", detail.serialized())));
 }
 
 void DerpBirdChrome::start_external_tab_drag(Tab& tab)
@@ -2083,57 +2094,56 @@ void DerpBirdChrome::start_external_tab_drag(Tab& tab)
     }
 }
 
+bool DerpBirdChrome::handle_tab_drag(QDropEvent& event, QWidget& receiver)
+{
+    auto source = s_active_tab_drag.source_window;
+    auto tab = s_active_tab_drag.tab;
+    if (!source || !tab || source->is_private() != m_window.is_private()
+        || !event.mimeData()->hasFormat(QString::fromLatin1(DERPBIRD_TAB_DRAG_MIME)))
+        return false;
+
+    event.setDropAction(Qt::MoveAction);
+    event.accept();
+    // The content view and the tab strip have different local origins.
+    auto position = receiver.mapTo(this, event.position().toPoint());
+    if (event.type() != QEvent::Drop) {
+        notify_external_tab_drag(tab, position);
+        return true;
+    }
+
+    s_active_tab_drag.dropped_in_browser = true;
+    // Let QDrag unwind first. Resolve the final position against the preview
+    // rows before the queued snapshot changes them.
+    QTimer::singleShot(0, this, [this, source, tab, position] {
+        if (source && tab && source != &m_window && source->derpbird_chrome())
+            (void)source->derpbird_chrome()->transfer_tab_to_window(*tab, &m_window);
+        notify_external_tab_drag(tab && m_window.tab_index(tab) >= 0 ? tab.data() : nullptr, position, true);
+    });
+    return true;
+}
+
 void DerpBirdChrome::dragEnterEvent(QDragEnterEvent* event)
 {
-    if (event->mimeData()->hasFormat(QString::fromLatin1(DERPBIRD_TAB_DRAG_MIME))
-        && s_active_tab_drag.source_window && s_active_tab_drag.tab
-        && s_active_tab_drag.source_window->is_private() == m_window.is_private()) {
-        event->setDropAction(Qt::MoveAction);
-        event->accept();
-        notify_external_tab_drag(true);
-        return;
-    }
-    QWidget::dragEnterEvent(event);
+    if (!handle_tab_drag(*event, *this))
+        QWidget::dragEnterEvent(event);
 }
 
 void DerpBirdChrome::dragMoveEvent(QDragMoveEvent* event)
 {
-    if (event->mimeData()->hasFormat(QString::fromLatin1(DERPBIRD_TAB_DRAG_MIME))
-        && s_active_tab_drag.source_window && s_active_tab_drag.tab
-        && s_active_tab_drag.source_window->is_private() == m_window.is_private()) {
-        event->setDropAction(Qt::MoveAction);
-        event->accept();
-        return;
-    }
-    QWidget::dragMoveEvent(event);
+    if (!handle_tab_drag(*event, *this))
+        QWidget::dragMoveEvent(event);
 }
 
 void DerpBirdChrome::dragLeaveEvent(QDragLeaveEvent* event)
 {
-    notify_external_tab_drag(false);
+    notify_external_tab_drag(nullptr);
     QWidget::dragLeaveEvent(event);
 }
 
 void DerpBirdChrome::dropEvent(QDropEvent* event)
 {
-    notify_external_tab_drag(false);
-    if (event->mimeData()->hasFormat(QString::fromLatin1(DERPBIRD_TAB_DRAG_MIME))
-        && s_active_tab_drag.source_window && s_active_tab_drag.tab
-        && s_active_tab_drag.source_window->is_private() == m_window.is_private()) {
-        s_active_tab_drag.dropped_in_browser = true;
-        auto source_window = s_active_tab_drag.source_window;
-        auto dragged_tab = s_active_tab_drag.tab;
-        event->setDropAction(Qt::MoveAction);
-        event->accept();
-        if (source_window != &m_window && source_window->derpbird_chrome()) {
-            QTimer::singleShot(0, &m_window, [source = source_window, target = QPointer(&m_window), tab = dragged_tab] {
-                if (source && target && tab && source->derpbird_chrome())
-                    (void)source->derpbird_chrome()->transfer_tab_to_window(*tab, target.data());
-            });
-        }
-        return;
-    }
-    QWidget::dropEvent(event);
+    if (!handle_tab_drag(*event, *this))
+        QWidget::dropEvent(event);
 }
 
 JsonObject DerpBirdChrome::settings_snapshot(bool use_window_overrides) const
@@ -2462,18 +2472,12 @@ void DerpBirdChrome::activate_workspace_tab_shortcut(int slot)
 
 bool DerpBirdChrome::eventFilter(QObject* watched, QEvent* event)
 {
-    if (watched == m_shell || s_active_tab_drag.tab != nullptr) {
-        if (event->type() == QEvent::DragEnter) {
-            dragEnterEvent(static_cast<QDragEnterEvent*>(event));
-            if (event->isAccepted()) return true;
-        } else if (event->type() == QEvent::DragMove) {
-            dragMoveEvent(static_cast<QDragMoveEvent*>(event));
-            if (event->isAccepted()) return true;
+    if (s_active_tab_drag.tab) {
+        if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove || event->type() == QEvent::Drop) {
+            if (auto* receiver = qobject_cast<QWidget*>(watched); receiver && handle_tab_drag(*static_cast<QDropEvent*>(event), *receiver))
+                return true;
         } else if (event->type() == QEvent::DragLeave) {
-            dragLeaveEvent(static_cast<QDragLeaveEvent*>(event));
-        } else if (event->type() == QEvent::Drop) {
-            dropEvent(static_cast<QDropEvent*>(event));
-            if (event->isAccepted()) return true;
+            notify_external_tab_drag(nullptr);
         }
     }
 

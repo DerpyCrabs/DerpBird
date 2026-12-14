@@ -18,13 +18,14 @@
 }
 .haz-proposal .drag-pin .tab-title { display: none; }
 .haz-proposal .drag-pin > button:first-child { justify-content: center; }
-.haz-proposal .shell.vertical .drag-projection .drag-slot {
+.haz-proposal .shell.vertical .drag-projection .tab-unit > .tab.drag-slot {
   border-radius: var(--derp-radius-item);
-  background: rgb(255 255 255 / 5%);
+  background: rgb(255 255 255 / 8%);
+  box-shadow: inset 0 0 0 1px var(--derp-line);
   opacity: 1;
   border-color: transparent;
 }
-[data-theme='light'] .haz-proposal .shell.vertical .drag-projection .drag-slot {
+[data-theme='light'] .haz-proposal .shell.vertical .drag-projection .tab-unit > .tab.drag-slot {
   background: rgb(0 0 0 / 5%);
 }
 .haz-proposal .drag-slot > * { visibility: hidden; }
@@ -32,3 +33,6 @@
 .haz-proposal .drag-landing { opacity: 0; }
 /* Hit-test the row throughout the gesture. Its buttons have native tooltips. */
 .haz-proposal .drag-original .tab > button { pointer-events: none; }
+
+.haz-proposal .shell.horizontal .tab-unit > .tab[data-drop=before] { box-shadow: inset 3px 0 var(--derp-accent); }
+.haz-proposal .shell.horizontal .tab-unit > .tab[data-drop=after] { box-shadow: inset -3px 0 var(--derp-accent); }

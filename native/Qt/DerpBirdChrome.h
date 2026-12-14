@@ -207,7 +207,8 @@ private:
     JsonObject window_info_snapshot() const;
     ErrorOr<void> transfer_tab_to_window(Tab& tab, BrowserWindow* target);
     void start_external_tab_drag(Tab& tab);
-    void notify_external_tab_drag(bool active);
+    void notify_external_tab_drag(Tab*, QPoint position = {}, bool dropped = false);
+    bool handle_tab_drag(QDropEvent&, QWidget& receiver);
     void dragEnterEvent(QDragEnterEvent*) override;
     void dragMoveEvent(QDragMoveEvent*) override;
     void dragLeaveEvent(QDragLeaveEvent*) override;

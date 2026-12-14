@@ -63,11 +63,12 @@ export function splitEdge(x: number, y: number, width: number, height: number): 
 }
 export const splitRatio = (position: number, length: number) => Math.max(.2, Math.min(.8, (position - 3) / Math.max(1, length - 6)));
 
+export type DragPoint = Pick<PointerEvent, 'clientX' | 'clientY'>;
 export type TabDragPreview = {
-  target(event: PointerEvent): { tabId?: string; placement: TabPlacement };
+  target(event: DragPoint): { tabId?: string; placement: TabPlacement };
   dispose(settle?: boolean): void;
 };
-type BeginTabDragPreview = (id: string, x: number, y: number) => TabDragPreview | undefined;
+type BeginTabDragPreview = (id: string, x: number, y: number, incoming?: Tab) => TabDragPreview | undefined;
 
 /** Own the whole gesture, including grouping, without relying on pointer capture
  * (not implemented by every supported engine). The temporary page overlay gives
@@ -113,13 +114,47 @@ export function observeSplitInteractions(document: Document, controller: Pick<Sh
     if (!tab?.dataset.tabId) return;
     drag = { pointer: event.pointerId, x: event.clientX, y: event.clientY, tabId: tab.dataset.tabId, started: false, layout: layoutKey() };
   };
-  const targetAt = (event: PointerEvent) => {
+  const targetAt = (event: DragPoint) => {
     const row = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('.tab');
     const tabId = row?.querySelector<HTMLElement>('[data-tab-id]')?.dataset.tabId;
     const rect = row?.getBoundingClientRect();
     const vertical = controller.state().layout === 'vertical';
     const placement = rect ? tabDropPlacement(vertical ? event.clientY - rect.top : event.clientX - rect.left, vertical ? rect.height : rect.width) : 'after';
     return { row, tabId, placement };
+  };
+  // Qt owns the drag image outside the source window. Use the same stationary
+  // hit boxes and projection as a local drag, including the final drop point.
+  let external: { id: string; preview?: TabDragPreview } | undefined;
+  const clearExternal = () => {
+    if (!external) return;
+    external.preview?.dispose();
+    external = undefined;
+    clearMarkers();
+  };
+  const externalDrag = (event: Event) => {
+    const { tabId, pinned, x, y, dropped } = (event as CustomEvent<{
+      tabId?: string; pinned: boolean; x: number; y: number; dropped: boolean;
+    }>).detail;
+    if (!tabId) { clearExternal(); return; }
+    const browser = controller.state().browser;
+    const point = { clientX: x, clientY: y };
+    const local = browser.tabs.find(tab => tab.id === tabId);
+    if (external?.id !== tabId) {
+      clearExternal();
+      const incoming: Tab = local ?? {
+        id: tabId, pinned, private: browser.tabs[0]?.private ?? false,
+        title: '', url: '', loading: false, canGoBack: false, canGoForward: false, audible: false, muted: false,
+      };
+      external = { id: tabId, preview: beginPreview?.(tabId, x, y, incoming) };
+    }
+    clearMarkers();
+    const target = external.preview ? external.preview.target(point) : targetAt(point);
+    const anchor = browser.tabs.find(tab => tab.id === target.tabId);
+    if (anchor && anchor.id !== tabId && anchor.pinned === pinned && !(pinned && target.placement === 'inside')) {
+      if (dropped) controller.send({ type: 'tab.tree-move', tabId, targetId: anchor.id, placement: target.placement });
+      else if ('row' in target && target.row instanceof window.HTMLElement) target.row.dataset.drop = target.placement;
+    }
+    if (dropped) clearExternal();
   };
   const edgeAt = (event: PointerEvent) => {
     const rect = content.getBoundingClientRect();
@@ -233,6 +268,7 @@ export function observeSplitInteractions(document: Document, controller: Pick<Sh
     reset();
     controller.send({ type: 'tab.drag-out', tabId });
   };
+  window.addEventListener('derpbird-external-tab-drag', externalDrag);
   document.addEventListener('dragstart', nativeDrag);
   document.addEventListener('pointerdown', down, true);
   document.addEventListener('pointermove', move);
@@ -244,6 +280,8 @@ export function observeSplitInteractions(document: Document, controller: Pick<Sh
   window.addEventListener('blur', reset);
   return () => {
     reset();
+    clearExternal();
+    window.removeEventListener('derpbird-external-tab-drag', externalDrag);
     document.removeEventListener('dragstart', nativeDrag);
     document.removeEventListener('pointerdown', down, true); document.removeEventListener('pointermove', move);
     document.removeEventListener('pointerup', up); document.removeEventListener('pointercancel', reset);

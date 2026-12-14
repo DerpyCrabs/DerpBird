@@ -1,6 +1,7 @@
 import type { ShellController } from '../../browser/controller';
 import { canDropTab, projectTabMove, type TabPlacement } from '../../browser/tab-tree';
-import { tabUnits, type TabDragPreview } from '../../browser/splits';
+import type { Tab } from '../../browser/protocol';
+import { tabUnits, type DragPoint, type TabDragPreview } from '../../browser/splits';
 import './tab-drag.css';
 
 function visualCopy(element: HTMLElement) {
@@ -14,18 +15,19 @@ function visualCopy(element: HTMLElement) {
 }
 
 export function tabDragPreview(controller: ShellController) {
-  return (sourceId: string, downX: number, downY: number): TabDragPreview | undefined => {
+  return (sourceId: string, downX: number, downY: number, incoming?: Tab): TabDragPreview | undefined => {
     const tabList = document.querySelector<HTMLElement>('.shell.vertical .tab-list');
     if (!tabList) return;
     const list = tabList;
     const sidebar = list.parentElement!;
-    const browser = controller.state().browser;
+    const current = controller.state().browser;
+    const browser = incoming && !current.tabs.some(tab => tab.id === sourceId)
+      ? { ...current, tabs: [...current.tabs, incoming] } : current;
     const source = browser.tabs.find(tab => tab.id === sourceId)!;
     const originals = new Map(Array.from(list.querySelectorAll<HTMLElement>('[role=tab]'), button =>
       [button.dataset.tabId!, button.closest<HTMLElement>('.tab')!] as const));
     const row = originals.get(sourceId);
-    if (!row) return;
-    const bounds = row.getBoundingClientRect();
+    if (!row && !incoming) return;
     const area = list.getBoundingClientRect();
     const layer = document.createElement('div');
     layer.className = 'tab-list drag-projection';
@@ -35,17 +37,23 @@ export function tabDragPreview(controller: ShellController) {
     const pins = document.createElement('div');
     pins.className = 'pinned-tabs';
     const copies = new Map(Array.from(originals, ([id, el]) => [id, visualCopy(el)]));
-    const slot = copies.get(sourceId)!;
-    slot.classList.add('drag-slot');
-    const lifted = visualCopy(row);
-    lifted.classList.add('drag-lifted');
-    lifted.classList.toggle('drag-pin', !!source.pinned);
-    Object.assign(lifted.style, { left: bounds.left+'px', top: bounds.top+'px', width: bounds.width+'px', height: bounds.height+'px' });
-    sidebar.append(layer, lifted);
+    const slot = copies.get(sourceId) ?? document.createElement('div');
+    slot.classList.add('tab', 'drag-slot');
+    copies.set(sourceId, slot);
+    sidebar.append(layer);
+    // Qt already draws the dragged tab during a native window-to-window drag.
+    const lifted = row && !incoming ? visualCopy(row) : undefined;
+    const bounds = row?.getBoundingClientRect();
+    if (lifted && bounds) {
+      lifted.classList.add('drag-lifted');
+      lifted.classList.toggle('drag-pin', !!source.pinned);
+      Object.assign(lifted.style, { left: bounds.left+'px', top: bounds.top+'px', width: bounds.width+'px', height: bounds.height+'px' });
+      sidebar.append(lifted);
+    }
     list.classList.add('drag-original');
     const animate = !matchMedia('(prefers-reduced-motion: reduce)').matches;
     let previous = '', scrollFrame = 0, scrollSpeed = 0;
-    let pointer: PointerEvent;
+    let pointer: DragPoint;
     const motions = new Map<HTMLElement, Animation>();
     const draw = (tabId?: string, placement: TabPlacement = 'after') => {
       const key = JSON.stringify([tabId, placement]);
@@ -55,7 +63,7 @@ export function tabDragPreview(controller: ShellController) {
       const old = new Map([...copies].map(([id, el]) => [id, el.getBoundingClientRect()]));
       for (const motion of motions.values()) motion.cancel();
       motions.clear();
-      const projected = tabId ? {...browser, ...projectTabMove(browser.tabs, browser.splits ?? [], sourceId, tabId, placement)} : browser;
+      const projected = tabId ? {...browser, ...projectTabMove(browser.tabs, browser.splits ?? [], sourceId, tabId, placement)} : current;
       const parents = new Set(projected.tabs.map(tab => tab.parentId).filter(Boolean));
       layer.replaceChildren();
       pins.replaceChildren();
@@ -101,10 +109,10 @@ export function tabDragPreview(controller: ShellController) {
       list.scrollTop += scrollSpeed;
       if (before !== list.scrollTop) target(pointer);
     };
-    function target(event: PointerEvent) {
+    function target(event: DragPoint) {
       pointer = event;
       const x = event.clientX, y = event.clientY;
-      lifted.style.transform = 'translate('+(x-downX)+'px,'+(y-downY)+'px)';
+      if (lifted) lifted.style.transform = 'translate('+(x-downX)+'px,'+(y-downY)+'px)';
       // Only the original, stationary hit boxes participate. Animated neighbours
       // cannot switch the target back underneath a stationary pointer.
       const hit = document.elementFromPoint(x, y);
@@ -127,9 +135,14 @@ export function tabDragPreview(controller: ShellController) {
         tabId = browser.tabs.findLast(tab => !tab.pinned && !tab.parentId && tab.id !== sourceId)?.id;
       } else if (tabId) {
         const targetTab = browser.tabs.find(t => t.id === tabId);
-        const before = browser.tabs.findIndex(t => t.id === tabId) < browser.tabs.indexOf(source);
+        const rect = originals.get(tabId)?.getBoundingClientRect();
+        if (!rect) return { placement };
+        const before = incoming
+          ? (source.pinned ? x < rect.left + rect.width / 2 : y < rect.top + rect.height / 2)
+          : browser.tabs.findIndex(t => t.id === tabId) < browser.tabs.indexOf(source);
         placement = before ? 'before' : 'after';
-        if (!source.pinned && x-downX >= 24 && canDropTab(browser.tabs, sourceId, tabId, 'inside')) placement = 'inside';
+        const indent = incoming ? x >= rect.left + rect.width / 2 + 24 && y >= rect.top && y <= rect.bottom : x-downX >= 24;
+        if (!source.pinned && indent && canDropTab(browser.tabs, sourceId, tabId, 'inside')) placement = 'inside';
         else if (!source.parentId && targetTab?.parentId) {
           // Keep top-level vertical drags out of groups unless the user explicitly indents right.
           tabId = targetTab.parentId;
@@ -149,6 +162,7 @@ export function tabDragPreview(controller: ShellController) {
       list.removeEventListener('scroll', syncScroll);
       list.classList.remove('drag-original');
       layer.remove();
+      if (!lifted || !bounds) return;
       if (!settle || !animate) { lifted.remove(); return; }
       const from = lifted.getBoundingClientRect();
       requestAnimationFrame(() => {
