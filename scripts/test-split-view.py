@@ -41,6 +41,10 @@ def main():
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     pointer = module.Pointer(env, [1280, 800])
     colors = {'Notes': '#e8e4da', 'Checklist': '#dce5ec', 'Release': '#f0e0d8'}
+    # Leave enough channel contrast to detect the page through the 66% palette backdrop.
+    layout_color = (232, 214, 168)
+    if args.layouts:
+        colors['Notes'] = '#%02x%02x%02x' % layout_color
     image_bytes = io.BytesIO()
     Image.new('RGB', (64, 64), 'royalblue').save(image_bytes, format='PNG')
     class Fixture(BaseHTTPRequestHandler):
@@ -95,10 +99,10 @@ def main():
         if preview: capture(preview)
         if cancel: evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));true")
         pointer.button(False); time.sleep(.5)
-    def group_by_drag(source, target):
+    def group_by_drag(source, target, held=None):
         x, y = tab_center(target)
         vertical = evaluate('document.querySelector(".shell.vertical") !== null')
-        drag(tab_center(source), (x + (32 if vertical else 0), y))
+        drag(tab_center(source), (x + (32 if vertical else 0), y), held=held)
     def capture(name):
         time.sleep(.3)
         path = args.output / (name+'.png')
@@ -303,6 +307,47 @@ def main():
         restored = snapshot()
         assert restored['workspaces']['active'] == original['workspaces']['active']
         assert [(t['url'], t['pinned']) for t in restored['tabs']] == [(t['url'], t['pinned']) for t in original['tabs']]
+    def delayed_tab_landing():
+        # Hold the real command past the end of the animation. No model or
+        # DOM changes are injected, so an early reveal shows the old order.
+        before = snapshot()['tabs']
+        source = before[0]['id']
+        x, y = tab_center(source)
+        footer = bounds('.tab-list .new-tab')
+        def hold_move():
+            assert evaluate("""(() => {
+                const slot = document.querySelector('.drag-slot');
+                const footer = document.querySelector('.drag-projection .new-tab');
+                if (!slot || slot.classList.contains('tree-child') || !footer?.offsetHeight) return false;
+                const y = slot.getBoundingClientRect().y;
+                const send = ladybird.sendMessage;
+                window.landingTrace = [];
+                ladybird.sendMessage = function(name, data) {
+                    if (data.payload?.command?.type !== 'tab.tree-move') return send.call(this, name, data);
+                    ladybird.sendMessage = send;
+                    const sample = () => {
+                        const lifted = document.querySelector('.drag-lifted');
+                        landingTrace.push({
+                            dy: lifted ? lifted.getBoundingClientRect().y - y : null,
+                            projected: !!document.querySelector('.drag-projection') &&
+                                getComputedStyle(document.querySelector('.drag-original')).opacity === '0'
+                        });
+                        if (lifted) requestAnimationFrame(sample);
+                        else send.call(this, name, data);
+                    };
+                    requestAnimationFrame(sample);
+                };
+                return true;
+            })()""")
+        drag((x, y), (x+32, footer['y']+100), held=hold_move)
+        until('!document.querySelector(".drag-projection, .drag-lifted, .drag-original")')
+        trace = json.loads(evaluate('JSON.stringify(landingTrace)'))
+        assert trace and all(frame['projected'] for frame in trace), trace
+        assert all(frame['dy'] is None or frame['dy'] >= -1 for frame in trace), trace
+        after = snapshot()['tabs']
+        assert [t['id'] for t in after] == [t['id'] for t in before[1:]] + [source]
+        assert not after[-1].get('parentId')
+        command({'type':'tab.tree-move','tabId':source,'targetId':before[1]['id'],'placement':'before'})
     def layout_cases():
         arrangements = [dict(preset='classic', side='left', address='top'), dict(preset='bottom', side='left', address='bottom')]
         for side in ['left', 'right']:
@@ -320,7 +365,7 @@ def main():
                 until('document.querySelector("input[name=tab-side]") !== null','about:settings')
                 choose('tab-side',layout['side'])
             if layout['preset']=='sidebar':choose('address-position',layout['address'])
-            expected=dict(layout)
+            expected=dict(layout, autoHide=False)
             # Compact mode retains the last full-width address preference.
             if layout['preset']=='compact':expected['address']='bottom'
             until('document.querySelector(".shell").classList.contains('+json.dumps('horizontal' if layout['preset'] in ['classic','bottom'] else 'vertical')+')')
@@ -331,16 +376,16 @@ def main():
             image=capture('layout-'+str(index))
             # A real page must paint all the way to the shell edges.
             for x,y in [(page['x']+page['width']/2,page['y']+page['height']/2),(page['x']+page['width']-2,page['y']+page['height']-2)]:
-                assert image.getpixel((round(x),round(y)))[:3]==(232,228,218), ('unpainted content',layout,x,y)
+                assert image.getpixel((round(x),round(y)))[:3]==layout_color, ('unpainted content',layout,x,y)
             address = bounds('.compact-address' if layout['preset']=='compact' else '#location')
             address_pixel = image.getpixel((round(address['x'] + address['width']/2), round(address['y'] + address['height']/2)))[:3]
-            assert address_pixel != (232,228,218), ('page covers the address bar', layout, address)
+            assert address_pixel != layout_color, ('page covers the address bar', layout, address)
             if layout['preset']=='compact':
                 assert evaluate("""(() => {
                     const buttons = [...document.querySelectorAll('.navigation > button:not(.compact-address)')]
                         .map(button => button.getBoundingClientRect()).filter(rect => rect.width);
                     const address = document.querySelector('.compact-address').getBoundingClientRect();
-                    return buttons.length === 8 && buttons.every(rect => rect.y === buttons[0].y && rect.bottom <= address.y);
+                    return buttons.length === 6 && buttons.every(rect => rect.y === buttons[0].y && rect.bottom <= address.y);
                 })()"""), 'All compact navigation actions must fit on the row above the URL'
             evaluate('window.layoutKeys=[];document.addEventListener("keydown",e=>layoutKeys.push([e.key,e.ctrlKey]));window.addEventListener("derpbird-focus-address",()=>layoutKeys.push("native-focus"));true')
             click(page['x']+page['width']/2,page['y']+page['height']/2)
@@ -384,7 +429,18 @@ def main():
                 after = snapshot()['tabs']
                 assert [t['id'] for t in after] == [second, first, *[t['id'] for t in tabs[2:]]]
                 assert not after[1].get('parentId')
-            group_by_drag(ids['Release'], ids['Notes'])
+            if layout == dict(preset='sidebar', side='left', address='top'):
+                delayed_tab_landing()
+            def check_group_preview():
+                assert evaluate("""(() => {
+                    const slot = document.querySelector('.drag-slot.tree-child');
+                    const lifted = document.querySelector('.drag-lifted');
+                    const layer = document.querySelector('.drag-projection');
+                    return slot && lifted && layer && getComputedStyle(layer).position === 'fixed' &&
+                        document.querySelector('.drag-projection [data-drag-parent]') !== null &&
+                        (!document.querySelector('.shell.vertical') || slot.offsetWidth < lifted.offsetWidth);
+                })()"""), layout
+            group_by_drag(ids['Release'], ids['Notes'], held=check_group_preview)
             assert next(t for t in snapshot()['tabs'] if t['id']==ids['Release']).get('parentId')==ids['Notes']
             assert until("""(() => {
                 const parent = document.querySelector('.tree-root .tab-title');
@@ -404,7 +460,7 @@ def main():
         until('document.querySelector("input[name=browser-layout][value=compact]:checked")!==null','about:settings')
         assert evaluate('document.querySelector("input[name=tab-side][value=right]").checked','about:settings')
         capture('settings-restored')
-        (args.output/'report.json').write_text(json.dumps({'passed':True,'layouts':arrangements,'checks':['real Settings controls','native saved preferences','native content edge coverage','native Ctrl+L','URL node/focus/caret stability','drag grouping','Escape cancellation','ungroup','restart and Settings restoration']},indent=2))
+        (args.output/'report.json').write_text(json.dumps({'passed':True,'layouts':arrangements,'checks':['real Settings controls','native saved preferences','native content edge coverage','native Ctrl+L','URL node/focus/caret stability','drag grouping','delayed tab landing','Escape cancellation','ungroup','restart and Settings restoration']},indent=2))
         print('Native browser layouts passed:',args.output)
     def check_pair_highlight():
         assert evaluate('document.querySelectorAll(".split-tab .tab.active").length') == 2

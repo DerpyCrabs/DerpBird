@@ -66,7 +66,7 @@ export const splitRatio = (position: number, length: number) => Math.max(.2, Mat
 export type DragPoint = Pick<PointerEvent, 'clientX' | 'clientY'>;
 export type TabDragPreview = {
   target(event: DragPoint): { tabId?: string; placement: TabPlacement };
-  dispose(settle?: boolean): void;
+  dispose(settle?: boolean | 'cancel'): void;
 };
 type BeginTabDragPreview = (id: string, x: number, y: number, incoming?: Tab) => TabDragPreview | undefined;
 
@@ -245,6 +245,7 @@ export function observeSplitInteractions(document: Document, controller: Pick<Sh
   const key = (event: KeyboardEvent) => {
     if (event.key === 'Escape' && (drag || resize)) {
       if (resize) controller.send({ type: 'split.resize', tabId: resize.split.firstTabId, ratio: resize.split.ratio });
+      preview?.dispose('cancel'); preview = undefined;
       event.preventDefault(); reset(); return;
     }
     if (!(event.target instanceof window.Element) || !event.target.closest('.split-divider')) return;

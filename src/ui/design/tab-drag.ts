@@ -1,5 +1,5 @@
 import type { ShellController } from '../../browser/controller';
-import { canDropTab, projectTabMove, type TabPlacement } from '../../browser/tab-tree';
+import { canDropTab, projectTabMove, tabDropPlacement, type TabPlacement } from '../../browser/tab-tree';
 import type { Tab } from '../../browser/protocol';
 import { tabUnits, type DragPoint, type TabDragPreview } from '../../browser/splits';
 import './tab-drag.css';
@@ -15,8 +15,12 @@ function visualCopy(element: HTMLElement) {
 }
 
 export function tabDragPreview(controller: ShellController) {
+  let finishLanding: (() => void) | undefined;
   return (sourceId: string, downX: number, downY: number, incoming?: Tab): TabDragPreview | undefined => {
-    const tabList = document.querySelector<HTMLElement>('.shell.vertical .tab-list');
+    finishLanding?.();
+    const tabList = document.querySelector<HTMLElement>('.shell .tab-list');
+    const vertical = !!tabList?.closest('.vertical');
+    if (!vertical && incoming) return; // Native horizontal drags use the Qt image and insertion marker.
     if (!tabList) return;
     const list = tabList;
     const sidebar = list.parentElement!;
@@ -29,6 +33,8 @@ export function tabDragPreview(controller: ShellController) {
     const row = originals.get(sourceId);
     if (!row && !incoming) return;
     const area = list.getBoundingClientRect();
+    const scrollY = vertical || !!list.closest('.wrap-tabs');
+    const footer = Array.from(list.querySelectorAll<HTMLElement>('.new-tab, .tab-list-overscroll'), visualCopy);
     const layer = document.createElement('div');
     layer.className = 'tab-list drag-projection';
     layer.inert = true;
@@ -36,10 +42,13 @@ export function tabDragPreview(controller: ShellController) {
     Object.assign(layer.style, { left: area.left+'px', top: area.top+'px', width: area.width+'px', height: area.height+'px' });
     const pins = document.createElement('div');
     pins.className = 'pinned-tabs';
+    const pinBasis = list.querySelector<HTMLElement>('.pinned-tabs')?.style.getPropertyValue('--haz-pin-basis');
+    if (pinBasis) pins.style.setProperty('--haz-pin-basis', pinBasis);
     const copies = new Map(Array.from(originals, ([id, el]) => [id, visualCopy(el)]));
     const slot = copies.get(sourceId) ?? document.createElement('div');
     slot.classList.add('tab', 'drag-slot');
     copies.set(sourceId, slot);
+    layer.style.setProperty('--tab-overscroll', list.style.getPropertyValue('--tab-overscroll'));
     sidebar.append(layer);
     // Qt already draws the dragged tab during a native window-to-window drag.
     const lifted = row && !incoming ? visualCopy(row) : undefined;
@@ -55,10 +64,12 @@ export function tabDragPreview(controller: ShellController) {
     let previous = '', scrollFrame = 0, scrollSpeed = 0;
     let pointer: DragPoint;
     const motions = new Map<HTMLElement, Animation>();
+    let expected: readonly Tab[] = [];
+    const syncScroll = () => { layer.scrollTop = list.scrollTop; layer.scrollLeft = list.scrollLeft; };
     const draw = (tabId?: string, placement: TabPlacement = 'after') => {
       const key = JSON.stringify([tabId, placement]);
       if (previous === key) return;
-      const wasDrawn = !!previous;
+
       previous = key;
       const old = new Map([...copies].map(([id, el]) => [id, el.getBoundingClientRect()]));
       for (const motion of motions.values()) motion.cancel();
@@ -67,7 +78,9 @@ export function tabDragPreview(controller: ShellController) {
       const parents = new Set(projected.tabs.map(tab => tab.parentId).filter(Boolean));
       layer.replaceChildren();
       pins.replaceChildren();
-      for (const unit of tabUnits(projected)) {
+      const units = tabUnits(projected);
+      expected = units.flatMap(unit => unit.tabs);
+      for (const unit of units) {
         const pinned = unit.tabs[0]!.pinned;
         const wrap = document.createElement('div');
         wrap.className = 'tab-unit' + (pinned ? ' pinned-tab-unit' : '') + (unit.tabs.length === 2 ? ' split-tab' : '');
@@ -85,29 +98,25 @@ export function tabDragPreview(controller: ShellController) {
           wrap.append(copy);
         }
       }
-      const tailHeight = Math.max(0, list.scrollHeight - layer.scrollHeight);
-      if (tailHeight > 0) {
-        const tail = document.createElement('div');
-        tail.style.flex = `0 0 ${tailHeight}px`;
-        layer.append(tail);
-      }
-      layer.scrollTop = list.scrollTop;
-      if (!animate || !wasDrawn) return;
+      layer.append(...footer);
+      syncScroll();
+      if (!animate) return;
       const positions = [...copies].map(([id, el]) => ({el, before: old.get(id)!, after: el.getBoundingClientRect()}));
       for (const {el, before, after} of positions) {
         const dx = before.left-after.left, dy = before.top-after.top;
-        if (el === slot || (!dx && !dy)) continue;
+        if (el === slot || !before.width || (!dx && !dy)) continue;
         motions.set(el, el.animate([{transform: 'translate('+dx+'px,'+dy+'px)'}, {transform: 'none'}],
           {duration: 145, easing: 'cubic-bezier(.2,.7,.2,1)'}));
       }
     };
-    const syncScroll = () => { layer.scrollTop = list.scrollTop; };
+    draw();
     list.addEventListener('scroll', syncScroll);
     const autoScroll = () => {
       scrollFrame = 0;
-      const before = list.scrollTop;
-      list.scrollTop += scrollSpeed;
-      if (before !== list.scrollTop) target(pointer);
+      const axis = scrollY ? 'scrollTop' : 'scrollLeft';
+      const before = list[axis];
+      list[axis] += scrollSpeed;
+      if (before !== list[axis]) target(pointer);
     };
     function target(event: DragPoint) {
       pointer = event;
@@ -131,53 +140,85 @@ export function tabDragPreview(controller: ShellController) {
         }
       }
       let placement: TabPlacement = 'after';
-      if (inside && !tabId && y >= area.bottom && !source.pinned) {
+      if (inside && !tabId && (vertical ? y >= area.bottom : x >= area.right) && !source.pinned) {
         tabId = browser.tabs.findLast(tab => !tab.pinned && !tab.parentId && tab.id !== sourceId)?.id;
       } else if (tabId) {
         const targetTab = browser.tabs.find(t => t.id === tabId);
         const rect = originals.get(tabId)?.getBoundingClientRect();
         if (!rect) return { placement };
-        const before = incoming
-          ? (source.pinned ? x < rect.left + rect.width / 2 : y < rect.top + rect.height / 2)
-          : browser.tabs.findIndex(t => t.id === tabId) < browser.tabs.indexOf(source);
-        placement = before ? 'before' : 'after';
-        const indent = incoming ? x >= rect.left + rect.width / 2 + 24 && y >= rect.top && y <= rect.bottom : x-downX >= 24;
-        if (!source.pinned && indent && canDropTab(browser.tabs, sourceId, tabId, 'inside')) placement = 'inside';
-        else if (!source.parentId && targetTab?.parentId) {
-          // Keep top-level vertical drags out of groups unless the user explicitly indents right.
-          tabId = targetTab.parentId;
+        const onRow = x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
+        if (!vertical) {
+          placement = onRow ? tabDropPlacement(x - rect.left, rect.width) : x < rect.left ? 'before' : 'after';
+        } else {
+          const before = incoming
+            ? (source.pinned ? x < rect.left + rect.width / 2 : y < rect.top + rect.height / 2)
+            : browser.tabs.findIndex(t => t.id === tabId) < browser.tabs.indexOf(source);
           placement = before ? 'before' : 'after';
+          const indent = x >= (incoming ? rect.left + rect.width / 2 : downX) + 24;
+          if (!source.pinned && onRow && indent && canDropTab(browser.tabs, sourceId, tabId, 'inside')) placement = 'inside';
+          else if (!source.parentId && targetTab?.parentId) tabId = targetTab.parentId;
         }
       }
       if (!tabId || !canDropTab(browser.tabs, sourceId, tabId, placement)) tabId = undefined;
       draw(tabId, placement);
-      scrollSpeed = inside && y >= area.top && y <= area.bottom
-        ? Math.max(0, 24-(area.bottom-y))/3 - Math.max(0, 24-(y-area.top))/3 : 0;
+      const start = scrollY ? y-area.top : x-area.left;
+      const end = scrollY ? area.bottom-y : area.right-x;
+      scrollSpeed = inside && start >= 0 && end >= 0
+        ? (Math.max(0, 24-end) - Math.max(0, 24-start))/3 : 0;
       if (scrollSpeed && !scrollFrame) scrollFrame = requestAnimationFrame(autoScroll);
       return {tabId, placement};
     }
     return {target, dispose(settle) {
       cancelAnimationFrame(scrollFrame);
-      for (const motion of motions.values()) motion.cancel();
       list.removeEventListener('scroll', syncScroll);
-      list.classList.remove('drag-original');
-      layer.remove();
-      if (!lifted || !bounds) return;
-      if (!settle || !animate) { lifted.remove(); return; }
+      let observer: MutationObserver | undefined;
+      let timeout: number | undefined;
+      let landing: Animation | undefined;
+      const finish = () => {
+        observer?.disconnect();
+        window.clearTimeout(timeout);
+        if (landing) { landing.onfinish = landing.oncancel = null; landing.cancel(); }
+        for (const motion of motions.values()) motion.cancel();
+        lifted?.remove();
+        layer.remove();
+        list.classList.remove('drag-original');
+        finishLanding = undefined;
+      };
+      if (!settle || !lifted || !bounds) { finish(); return; }
+      if (settle === 'cancel') draw();
+      finishLanding = finish;
+      // The WebUI response can arrive several paints after pointerup. Keep the
+      // projection until both the landing and the real list have caught up.
+      const reveal = () => {
+        const buttons = list.querySelectorAll<HTMLElement>('[role=tab]');
+        if (buttons.length !== expected.length || !expected.every((tab, i) => {
+          const button = buttons[i]!;
+          const row = button.closest<HTMLElement>('.tab')!;
+          return button.dataset.tabId === tab.id && (row.classList.contains('tree-child') ? row.dataset.group : undefined) === tab.parentId;
+        })) return;
+        finish();
+      };
+      const landed = () => {
+        lifted.remove();
+        slot.classList.remove('drag-slot');
+        observer = new MutationObserver(reveal);
+        observer.observe(list, { childList: true, subtree: true, attributes: true, attributeFilter: ['class','data-group','data-tab-id'] });
+        reveal();
+      };
+      // A rejected command or a concurrent tab close must never leave the rail hidden.
+      timeout = window.setTimeout(finish, 1000);
       const from = lifted.getBoundingClientRect();
-      requestAnimationFrame(() => {
-        const destination = list.querySelector<HTMLElement>('[data-tab-id="'+CSS.escape(sourceId)+'"]')?.closest<HTMLElement>('.tab');
-        if (!destination || !lifted.isConnected) { lifted.remove(); return; }
-        const to = destination.getBoundingClientRect();
-        if (Math.hypot(to.x-from.x, to.y-from.y) < 2) { lifted.remove(); return; }
-        destination.classList.add('drag-landing');
-        const landing = lifted.animate([
-          {transform: 'translate('+(from.x-bounds.x)+'px,'+(from.y-bounds.y)+'px)'},
-          {transform: 'translate('+(to.x-bounds.x)+'px,'+(to.y-bounds.y)+'px)'},
-        ], {duration: 115, easing: 'ease-out', fill: 'forwards'});
-        const finish = () => { destination.classList.remove('drag-landing'); lifted.remove(); };
-        landing.onfinish = landing.oncancel = finish;
-      });
+      const to = slot.getBoundingClientRect();
+      if (!animate || Math.hypot(to.x-from.x, to.y-from.y, to.width-from.width, to.height-from.height) < 2) {
+        landed();
+        return;
+      }
+      landing = lifted.animate([from, to].map(rect => ({
+        transform: 'translate('+(rect.x-bounds.x)+'px,'+(rect.y-bounds.y)+'px)',
+        width: rect.width+'px', height: rect.height+'px',
+      })), {duration: 145, easing: 'ease-out', fill: 'forwards'});
+      landing.onfinish = landed;
+      landing.oncancel = finish;
     }};
   };
 }
