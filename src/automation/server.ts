@@ -73,6 +73,20 @@ export function createAgentServer(sessions: AgentSessions) {
   }, true);
   tool('browser_console_messages', 'Return captured console messages for the selected tab.', { level: z.enum(['error', 'warning', 'info', 'debug']).default('info') }, async args => { await sessions.browser.target(); return text(sessions.browser.consoleMessages(args.level)); }, true);
   tool('browser_network_requests', 'Return compact, paginated network events for the selected tab. Filter by URL substring, HTTP method or status. Use details for headers and complete event data.', { url:z.string().optional(), method:z.string().optional(), status:z.number().int().optional(), offset:z.number().int().nonnegative().optional(), limit:z.number().int().min(1).max(200).optional(), details:z.boolean().optional() }, async args => { await sessions.browser.target(); return text(sessions.browser.networkRequests(args)); }, true);
+  tool('derpbird_headers', 'Manage temporary HTTP request header overrides (such as User-Agent and Sec-CH-UA) for the selected tab or browser session, optionally restricted to specific domains. Automatically cleans up on clear or session close. When User-Agent is overridden and syncNavigator is true (default), also syncs navigator.userAgent via a preload script for subsequent loads.', {
+    action: z.enum(['list', 'set', 'clear']),
+    scope: z.enum(['tab', 'session']).optional().describe('Target scope: selected tab (default) or entire agent session'),
+    domains: z.array(z.string()).optional().describe('Optional hostnames to match (e.g. ["example.com"] matches example.com and subdomains; ["*.example.com"] matches subdomains only)'),
+    headers: z.record(z.string(), z.string()).optional().describe('HTTP request headers to set, e.g. {"User-Agent": "...", "Sec-CH-UA": "..."}'),
+    userAgent: z.string().optional().describe('Convenience shorthand for setting the User-Agent header'),
+    secChUa: z.string().optional().describe('Convenience shorthand for setting the Sec-CH-UA header'),
+    syncNavigator: z.boolean().optional().describe('When User-Agent is overridden, also override navigator.userAgent on matching pages (default true)'),
+    id: z.string().optional().describe('Rule ID to clear when action="clear"'),
+  }, async args => {
+    if (args.action === 'list') return text(await sessions.browser.listRequestHeaders(args.scope));
+    if (args.action === 'set') return text(await sessions.browser.setRequestHeaders(args));
+    return text(await sessions.browser.clearRequestHeaders(args));
+  });
   tool('derpbird_inspect', 'Inspect an element DOM, computed styles and layout, or open the browser’s native DevTools for the selected tab.', { ref: ref.optional(), properties: z.array(z.string()).optional(), openDevTools: z.boolean().optional() }, async args => {
     if (args.openDevTools) await sessions.browser.openDevTools();
     if (args.ref) return text(await sessions.browser.inspect(args.ref, args.properties));

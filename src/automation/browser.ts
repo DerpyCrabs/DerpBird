@@ -1,4 +1,5 @@
 import { scriptResult, type BrowserConnection, type BrowserEvent } from './connection';
+import { RequestHeaderManager, type ClearHeadersInput, type HeaderScope, type SetHeadersInput } from './headers';
 
 export interface AgentTab { id: string; context?: string; url: string; title: string; active: boolean; workspace: string; windowId: string; fileChooser?: boolean }
 export interface AgentWindow { windowId: string; agentId?: string; activityFeedback?: boolean; profile: string; private: boolean; tabs: Omit<AgentTab, 'windowId'>[] }
@@ -15,17 +16,46 @@ export class AgentBrowser {
   private needsSettle = new Set<string>();
   private events: BrowserEvent[] = [];
   private pendingOperation: { completion: Promise<unknown>; context: string } | undefined;
+  private readonly headers: RequestHeaderManager;
   private unsubscribe: () => void;
   constructor(readonly connection: BrowserConnection) {
+    this.headers = new RequestHeaderManager(connection, async () => {
+      if (!this.ownedWindow) return { restricted: false, contexts: [] };
+      const tabs = await this.tabs();
+      return { restricted: true, contexts: tabs.map(tab => tab.context).filter((ctx): ctx is string => !!ctx) };
+    });
     this.unsubscribe = connection.subscribe(event => {
       this.events.push(event);
       if (this.events.length > 2000) this.events.shift();
+      this.headers.handleEvent(event);
       if (event.method === 'browsingContext.navigationStarted' || event.method === 'browsingContext.contextDestroyed') {
         for (const [ref, value] of this.references) if (value.context === event.params.context || value.tabContext === event.params.context) this.references.delete(ref);
       }
+      if (event.method === 'browsingContext.contextDestroyed' && typeof event.params?.context === 'string') {
+        void this.headers.onContextDestroyed(event.params.context);
+      }
+      if (event.method === 'browsingContext.contextCreated' && this.ownedWindow && this.headers.hasSessionRules()) {
+        void this.headers.onContextsChanged();
+      }
     });
   }
-  close() { this.unsubscribe(); this.connection.close(); }
+  detach() { this.unsubscribe(); }
+  close() { this.detach(); this.connection.close(); }
+  async listRequestHeaders(scope?: HeaderScope) {
+    const context = scope === 'session' ? undefined : (this.context ?? (await this.target().catch(() => undefined)));
+    return this.headers.list(scope === 'tab' ? context : undefined);
+  }
+  async setRequestHeaders(input: SetHeadersInput) {
+    const context = (input.scope ?? 'tab') === 'tab' ? await this.target() : undefined;
+    return this.headers.set(input, context);
+  }
+  async clearRequestHeaders(input: ClearHeadersInput = {}) {
+    const context = !input.id && (input.scope ?? 'tab') === 'tab' ? (this.context ?? await this.target()) : undefined;
+    return this.headers.clear(input, context);
+  }
+  async clearAllRequestHeaders() {
+    await this.headers.clearAll();
+  }
   /** A page prompt suspends the original script/input. Return control so the next tool can answer it. */
   private async run<T = any>(method: string, params: Record<string, unknown>, context: string): Promise<T> {
     if (this.pendingOperation) throw new Error('A browser dialog is awaiting browser_handle_dialog; the previous operation is still suspended');
@@ -202,6 +232,7 @@ export class AgentBrowser {
     }
     await this.waitReady(tab.context!);
     this.context = tab.context;
+    await this.headers.onContextsChanged();
     return this.snapshot();
   }
   async closeTab(index?: number) {

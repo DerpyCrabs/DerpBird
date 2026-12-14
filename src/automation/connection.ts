@@ -14,6 +14,7 @@ export class NativeConnection implements BrowserConnection {
   private listeners = new Set<(event: BrowserEvent) => void>();
   private buffer = Buffer.alloc(0);
   private closed = false;
+  get isClosed() { return this.closed; }
   private constructor(private socket: Socket) {
     socket.on('data', bytes => {
       this.buffer = Buffer.concat([this.buffer, typeof bytes === 'string' ? Buffer.from(bytes) : bytes]);

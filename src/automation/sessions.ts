@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { NativeConnection } from './connection';
 import { AgentBrowser } from './browser';
 
-interface Session { id: string; mode: 'attached' | 'agent-window'; socket: string; browser: AgentBrowser; ownedWindow?: string; log?: () => string }
+interface Session { id: string; mode: 'attached' | 'agent-window'; socket: string; connection: NativeConnection; browser: AgentBrowser; ownedWindow?: string; log?: () => string }
 export class AgentSessions {
   private sessions = new Map<string, Session>();
   private selected: string | undefined;
@@ -19,31 +19,56 @@ export class AgentSessions {
     return session.browser;
   }
   select(id: string) { if (!this.sessions.has(id)) throw new Error('Unknown session'); this.selected = id; return this.list(); }
+  // Each window keeps its own tab selection and references. Only the IPC socket is shared.
+  private connectionFor(socket: string) {
+    for (const session of this.sessions.values()) {
+      if (session.socket !== socket) continue;
+      if (!session.connection.isClosed) return session.connection;
+      this.sessions.delete(session.id);
+      if (this.selected === session.id) this.selected = undefined;
+    }
+  }
   async discover() {
     const directory = process.env.XDG_RUNTIME_DIR || (process.getuid ? `/run/user/${process.getuid()}` : join(tmpdir(), `runtime-${userInfo().username}`));
     const candidates = await readdir(directory).catch(() => []);
     const available = [];
     for (const name of candidates.filter(name => /^derpbird-automation-\d+\.sock$/.test(name))) {
       const socket = join(directory, name);
-      let connection: NativeConnection | undefined;
+      let probe: NativeConnection | undefined;
       try {
         const info = await stat(socket);
         if (!info.isSocket() || (process.getuid && info.uid !== process.getuid()) || (info.mode & 0o077)) continue;
-        connection = await NativeConnection.connect(socket);
+        const connection = this.connectionFor(socket) ?? (probe = await NativeConnection.connect(socket));
         available.push({ socket, ...(await connection.request('derpbird.windows')) });
       } catch { /* Ignore stale sockets belonging to browsers that have exited. */ }
-      finally { connection?.close(); }
+      finally { probe?.close(); }
     }
     return available;
   }
   async attach(socket: string) {
+    await this.openSession(socket, 'attached');
+    return this.list();
+  }
+  private async openSession(socket: string, mode: Session['mode']): Promise<Session> {
     const info = await stat(socket);
     if (!info.isSocket() || (process.getuid && info.uid !== process.getuid()) || (info.mode & 0o077)) throw new Error('Expected an owner-only browser socket owned by the current user');
-    const browser = new AgentBrowser(await NativeConnection.connect(socket));
-    try { await browser.windows(); } catch (error) { browser.close(); throw error; }
+    const shared = this.connectionFor(socket);
+    if (shared && mode === 'attached') {
+      const existing = [...this.sessions.values()].find(session => session.connection === shared && session.mode === 'attached');
+      if (existing) {
+        await existing.browser.windows();
+        this.selected = existing.id;
+        return existing;
+      }
+    }
+    const connection = shared ?? await NativeConnection.connect(socket);
+    try { await connection.request('derpbird.windows'); }
+    catch (error) { if (!shared) connection.close(); throw error; }
     const id = `session-${++this.nextId}`;
-    this.sessions.set(id, { id, mode: 'attached', socket, browser }); this.selected = id;
-    return this.list();
+    const session = { id, mode, socket, connection, browser: new AgentBrowser(connection) };
+    this.sessions.set(id, session);
+    this.selected = id;
+    return session;
   }
   async launch() {
     const profile = resolve(process.env.DERPBIRD_PROFILE || join(process.env.XDG_DATA_HOME || join(homedir(), '.local/share'), 'derpbird/profile'));
@@ -58,7 +83,7 @@ export class AgentSessions {
       if (Number.isInteger(pid) && pid > 0) {
         try { process.kill(pid, 0); running = true; } catch (error: any) { running = error.code === 'EPERM'; }
       }
-      if (running) throw new Error('This profile is open in an older browser without automatic AI access. Reopen DerpBird to load the installed update; existing tabs and profile have not been touched.');
+      if (running) throw new Error('The profile is in use but its automation endpoint did not respond. Check browser availability and the automation client limit. Existing tabs and profile have not been touched.');
       const launcher = process.env.DERPBIRD_EXECUTABLE;
       // Use the real profile. The browser's normal single-instance coordination remains authoritative.
       const env = { ...process.env, DERPBIRD_PROFILE: profile, DERPBIRD_AGENT_WINDOW: agentId };
@@ -80,8 +105,7 @@ export class AgentSessions {
       }
       child.unref();
     }
-    await this.attach(available.socket);
-    const session = this.sessions.get(this.selected!)!;
+    const session = await this.openSession(available.socket, 'agent-window');
     try {
       let windows = await session.browser.windows();
       let owned = windows.find(window => window.agentId === agentId);
@@ -100,7 +124,6 @@ export class AgentSessions {
         await new Promise(resolve => setTimeout(resolve, 100));
       }
       session.browser.restrictToWindow(owned!.windowId);
-      session.mode = 'agent-window';
       session.log = () => stderr;
       const tabs = await session.browser.tabs();
       await session.browser.select(tabs.findIndex(tab => tab.windowId === owned!.windowId && !!tab.context));
@@ -114,9 +137,13 @@ export class AgentSessions {
     this.sessions.delete(id);
     if (this.selected === id) this.selected = undefined;
     try {
+      await session.browser.clearAllRequestHeaders().catch(() => {});
       if (session.ownedWindow && (await session.browser.windows()).some(window => window.windowId === session.ownedWindow))
         await session.browser.shell(session.ownedWindow, { type: 'command', command: { type: 'window.close' } });
-    } finally { session.browser.close(); }
+    } finally {
+      session.browser.detach();
+      if (![...this.sessions.values()].some(other => other.connection === session.connection)) session.connection.close();
+    }
   }
   async closeAll() { for (const id of this.sessions.keys()) await this.close(id); }
 }
