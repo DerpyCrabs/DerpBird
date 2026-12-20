@@ -1409,43 +1409,141 @@ body.native-shell .shell.compact-chrome.tabs-right #content-surface {
   box-shadow: 0 0 0 2px var(--derp-panel);
 }
 .proxy-popup.vsr-popup {
-  min-width: 0;
-  width: auto;
-  padding: 4px;
+  min-width: 264px;
+  width: 268px;
+  padding: 11px 13px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   overflow: visible;
 }
-.vsr-segmented {
+.vsr-header {
   display: flex;
   align-items: center;
-  gap: 2px;
-  user-select: none;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 18px;
 }
-.vsr-segment {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 28px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--derp-radius-item);
-  background: transparent;
-  color: var(--derp-muted);
+.vsr-title {
   font-size: 12px;
   font-weight: 500;
+  color: var(--derp-muted);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+.vsr-upscale {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--derp-muted);
+  white-space: nowrap;
+}
+.vsr-upscale strong {
+  font-weight: 600;
+  color: var(--derp-accent-text);
+}
+.vsr-upscale-arrow {
+  opacity: 0.55;
+  font-size: 10.5px;
+}
+.vsr-upscale-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--derp-accent);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--derp-accent) 70%, transparent);
+  flex-shrink: 0;
+}
+.vsr-control {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  user-select: none;
+}
+.vsr-slider {
+  --vsr-progress: 0;
+  position: relative;
+  flex: 1 1 auto;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--derp-raised);
+  box-shadow: inset 0 0 0 1px var(--derp-line);
+  cursor: pointer;
+  touch-action: none;
+  outline: none;
+}
+.vsr-slider:hover {
+  box-shadow: inset 0 0 0 1px var(--derp-line-strong);
+}
+:root[data-input-method='keyboard'] .vsr-slider:focus-visible {
+  outline: 2px solid var(--derp-accent);
+  outline-offset: 2px;
+}
+.vsr-slider-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: calc(28px + var(--vsr-progress) * (100% - 28px));
+  border-radius: 999px;
+  background: var(--derp-accent);
+  transition: width 150ms cubic-bezier(0.2, 0.9, 0.3, 1), opacity 140ms var(--derp-ease);
+}
+.vsr-slider.is-off .vsr-slider-fill {
+  opacity: 0;
+}
+.vsr-slider-dot {
+  position: absolute;
+  top: 50%;
+  left: calc(14px + var(--dot-pos) * (100% - 28px));
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: color-mix(in srgb, var(--derp-text) 26%, transparent);
+  pointer-events: none;
+  transition: opacity 120ms var(--derp-ease), background-color 120ms var(--derp-ease);
+}
+.vsr-slider-dot.is-filled {
+  background: color-mix(in srgb, var(--derp-accent-ink) 38%, transparent);
+}
+.vsr-slider-dot.is-current {
+  opacity: 0;
+}
+.vsr-slider-thumb {
+  position: absolute;
+  top: 2px;
+  left: calc(2px + var(--vsr-progress) * (100% - 28px));
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 34%), 0 0 0 0.5px rgb(0 0 0 / 10%);
+  pointer-events: none;
+  transition: left 150ms cubic-bezier(0.2, 0.9, 0.3, 1), background-color 140ms var(--derp-ease), transform 120ms var(--derp-ease);
+}
+.vsr-slider.is-off .vsr-slider-thumb {
+  background: color-mix(in srgb, var(--derp-text) 82%, var(--derp-panel));
+}
+.vsr-slider:active .vsr-slider-thumb {
+  transform: scale(0.95);
+}
+.vsr-mode-label {
+  min-width: 50px;
+  text-align: right;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--derp-text);
   line-height: 1;
   white-space: nowrap;
-  cursor: pointer;
-  transition: color 120ms var(--derp-ease), background-color 120ms var(--derp-ease);
+  transition: color 120ms var(--derp-ease);
 }
-.vsr-segment:hover {
-  color: var(--derp-text);
-  background: color-mix(in srgb, var(--derp-raised) 65%, transparent);
-}
-.vsr-segment.is-selected {
-  color: var(--derp-text);
-  background: var(--derp-raised);
-  font-weight: 600;
-  box-shadow: inset 0 0 0 1px var(--derp-line-strong);
+.vsr-mode-label.is-off {
+  color: var(--derp-muted);
+  font-weight: 500;
 }
 .proxy-popup, .proxy-manager { color: var(--derp-text); font-size: 13px; line-height: 1.45; outline: none; }
 .proxy-popup {

@@ -35,8 +35,8 @@
   width: 320px;
 }
 .haz-proposal .vsr-popup {
-  width: auto;
-  min-width: 0;
+  width: 268px;
+  min-width: 264px;
 }
 
 @media (prefers-reduced-motion: reduce) {

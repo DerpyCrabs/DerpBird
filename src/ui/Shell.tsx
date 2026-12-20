@@ -336,6 +336,8 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
       </ShellMenu> : null}
       {model.panel === 'vsr' ? (() => {
         const vsrMode: VideoSuperResolutionMode = model.browser.preferences.videoSuperResolution ?? 'adaptive';
+        const vsr = model.browser.videoSuperResolution;
+        const vsrActive = !!vsr?.active && vsrMode !== 'off' && vsr.inputWidth > 0 && vsr.outputWidth > 0;
         const options: readonly { readonly mode: VideoSuperResolutionMode; readonly label: string }[] = [
           { mode: 'off', label: 'Off' },
           { mode: 'adaptive', label: 'Auto' },
@@ -344,41 +346,77 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
           { mode: 'high', label: 'High' },
           { mode: 'ultra', label: 'Ultra' },
         ];
+        const activeIndex = Math.max(0, options.findIndex(item => item.mode === vsrMode));
+        const activeOption = options[activeIndex] ?? options[1]!;
+        const progress = activeIndex / (options.length - 1);
+        const formatRes = (width: number, height: number): string => {
+          const shortSide = Math.min(width, height);
+          const longSide = Math.max(width, height);
+          if (longSide >= 5000 || shortSide >= 2800) return '5K';
+          if (longSide >= 3800 || shortSide >= 2100) return '4K';
+          if (shortSide >= 1400 && shortSide <= 1480) return '1440p';
+          if (shortSide >= 1040 && shortSide <= 1120) return '1080p';
+          if (shortSide >= 700 && shortSide <= 740) return '720p';
+          if (shortSide >= 520 && shortSide <= 560) return '540p';
+          if (shortSide >= 460 && shortSide <= 500) return '480p';
+          if (shortSide >= 340 && shortSide <= 380) return '360p';
+          return `${shortSide}p`;
+        };
         const selectMode = (mode: VideoSuperResolutionMode) => {
           if (mode !== vsrMode) controller.send({ type: 'shell.set-video-super-resolution', mode });
         };
         const selectAtPointer = (event: PointerEvent) => {
-          const group = event.currentTarget as HTMLElement;
-          const rect = group.getBoundingClientRect();
+          const track = event.currentTarget as HTMLElement;
+          const rect = track.getBoundingClientRect();
           if (rect.width <= 0) return;
-          const hit = document.elementFromPoint(event.clientX, rect.top + rect.height / 2)?.closest<HTMLElement>('[data-vsr-mode]');
-          const mode = hit?.dataset.vsrMode as VideoSuperResolutionMode | undefined;
-          if (mode) selectMode(mode);
+          const pad = 14;
+          const usable = Math.max(1, rect.width - pad * 2);
+          const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left - pad) / usable));
+          const idx = Math.round(ratio * (options.length - 1));
+          selectMode(options[idx]!.mode);
         };
         return <ShellPopover id="vsr-menu" side={bottomAddress ? 'top' : 'bottom'} class="style-manager proxy-popup vsr-popup" aria-label="Video Super Resolution" trigger={() => document.querySelector('button[aria-label="Video Super Resolution"]')} onDismiss={() => controller.setPanel(null)}>
-          <div class="vsr-segmented" role="radiogroup" aria-label="Video Super Resolution mode" onPointerDown={event => {
-            if (event.button !== 0) return;
-            event.currentTarget.setPointerCapture?.(event.pointerId);
-            selectAtPointer(event);
-          }} onPointerMove={event => {
-            if ((event.buttons & 1) !== 1) return;
-            selectAtPointer(event);
-          }} onKeyDown={event => {
-            const idx = options.findIndex(item => item.mode === vsrMode);
-            if (idx < 0) return;
-            let nextIdx = -1;
-            if (event.key === 'ArrowRight' || event.key === 'ArrowUp') nextIdx = Math.min(options.length - 1, idx + 1);
-            else if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') nextIdx = Math.max(0, idx - 1);
-            else if (event.key === 'Home') nextIdx = 0;
-            else if (event.key === 'End') nextIdx = options.length - 1;
-            if (nextIdx >= 0) {
-              event.preventDefault();
-              selectMode(options[nextIdx]!.mode);
-              const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>('[data-vsr-mode]');
-              buttons[nextIdx]?.focus();
-            }
-          }}>
-            {list(options, item => item.mode, item => <button type="button" role="radio" data-vsr-mode={item.mode} class={`vsr-segment${vsrMode === item.mode ? ' is-selected' : ''}`} aria-checked={vsrMode === item.mode} tabindex={vsrMode === item.mode ? 0 : -1} onClick={() => selectMode(item.mode)}>{item.label}</button>)}
+          <div class="vsr-header">
+            <span class="vsr-title">Super Resolution</span>
+            {vsrActive ? <span class="vsr-upscale" title={`${vsr!.inputWidth}×${vsr!.inputHeight} → ${vsr!.outputWidth}×${vsr!.outputHeight} · Q${vsr!.effectiveQuality} · ${vsr!.costMs.toFixed(1)} ms`}><span class="vsr-upscale-dot" aria-hidden="true"/>{formatRes(vsr!.inputWidth, vsr!.inputHeight)}<span class="vsr-upscale-arrow" aria-hidden="true">→</span><strong>{formatRes(vsr!.outputWidth, vsr!.outputHeight)}</strong></span> : null}
+          </div>
+          <div class="vsr-control">
+            <div
+              class={`vsr-slider${vsrMode === 'off' ? ' is-off' : ''}`}
+              role="slider"
+              tabindex={0}
+              aria-label="Video Super Resolution quality"
+              aria-valuemin={0}
+              aria-valuemax={options.length - 1}
+              aria-valuenow={activeIndex}
+              aria-valuetext={activeOption.label}
+              style={{ '--vsr-progress': progress }}
+              onPointerDown={event => {
+                if (event.button !== 0) return;
+                event.currentTarget.setPointerCapture?.(event.pointerId);
+                selectAtPointer(event);
+              }}
+              onPointerMove={event => {
+                if ((event.buttons & 1) !== 1) return;
+                selectAtPointer(event);
+              }}
+              onKeyDown={event => {
+                let nextIdx = -1;
+                if (event.key === 'ArrowRight' || event.key === 'ArrowUp') nextIdx = Math.min(options.length - 1, activeIndex + 1);
+                else if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') nextIdx = Math.max(0, activeIndex - 1);
+                else if (event.key === 'Home') nextIdx = 0;
+                else if (event.key === 'End') nextIdx = options.length - 1;
+                if (nextIdx >= 0) {
+                  event.preventDefault();
+                  selectMode(options[nextIdx]!.mode);
+                }
+              }}
+            >
+              <span class="vsr-slider-fill" aria-hidden="true"/>
+              {list(options, item => item.mode, (item, index) => <span class={`vsr-slider-dot${index < activeIndex ? ' is-filled' : ''}${index === activeIndex ? ' is-current' : ''}`} style={{ '--dot-pos': index / (options.length - 1) }} aria-hidden="true"/>)}
+              <span class="vsr-slider-thumb" aria-hidden="true"/>
+            </div>
+            <span class={`vsr-mode-label${vsrMode === 'off' ? ' is-off' : ''}`}>{activeOption.label}</span>
           </div>
         </ShellPopover>;
       })() : null}
