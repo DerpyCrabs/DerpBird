@@ -129,6 +129,22 @@ body.native-shell .shell #content-surface:not([data-new-tab]) {
   height: 28px;
   padding: 5px;
 }
+.shell .navigation > button.stop-sharing {
+  flex: none;
+  gap: 7px;
+  width: auto;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fff;
+  background: #ad354a;
+  border-radius: 14px;
+}
+.shell .navigation > button.stop-sharing:hover:not(:disabled) { background: #c33c52; color: white; }
+.shell.compact-chrome .navigation > button.stop-sharing { width: 28px; padding: 0; }
+@media (max-width: 580px) {
+  .shell .stop-sharing span { display: none; }
+}
 .navigation > .credential-suggestion {
   flex-shrink: 0;
   width: auto;
@@ -851,7 +867,12 @@ body.native-shell .shell.compact-chrome.tabs-right #content-surface {
   color: var(--derp-text);
   background: var(--derp-hover);
 }
-.window-name-dialog {
+:is(.window-name-dialog, .http-auth-dialog) {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  max-height: calc(100vh - 32px);
+  overflow: auto;
   width: min(360px, calc(100vw - 32px));
   padding: 18px;
   border-radius: 12px;
@@ -860,7 +881,7 @@ body.native-shell .shell.compact-chrome.tabs-right #content-surface {
   color: var(--derp-text);
   box-shadow: 0 18px 42px rgb(0 0 0 / 42%);
 }
-.window-name-dialog h2 {
+:is(.window-name-dialog, .http-auth-dialog) h2 {
   margin: 0 0 6px;
   font-size: 15px;
   font-weight: 600;
@@ -878,12 +899,12 @@ body.native-shell .shell.compact-chrome.tabs-right #content-surface {
   background: var(--derp-raised);
   color: var(--derp-text);
 }
-.window-name-dialog form {
+:is(.window-name-dialog, .http-auth-dialog) form {
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
-.window-name-dialog input {
+:is(.window-name-dialog, .http-auth-dialog) input {
   width: 100%;
   height: 34px;
   padding: 0 10px;
@@ -892,12 +913,39 @@ body.native-shell .shell.compact-chrome.tabs-right #content-surface {
   background: var(--derp-bg);
   color: var(--derp-text);
 }
-.window-name-actions {
+.window-name-actions, .http-auth-actions {
   display: flex;
   align-items: center;
   gap: 8px;
   justify-content: flex-end;
 }
+
+:is(.window-name-dialog, .http-auth-dialog)::backdrop { background: rgb(8 9 11 / 60%); }
+.http-auth-accounts {
+  display: grid;
+  gap: 4px;
+  max-height: 132px;
+  overflow: auto;
+  margin-bottom: 12px;
+}
+.http-auth-accounts button { justify-content: flex-start; overflow-wrap: anywhere; }
+.http-auth-dialog label {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+.http-auth-dialog input:focus {
+  outline: 2px solid var(--derp-accent);
+  outline-offset: 1px;
+}
+.http-auth-origin, .http-auth-warning {
+  margin: 0 0 14px;
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  color: var(--derp-muted);
+}
+.http-auth-warning { margin-bottom: 14px; color: var(--derp-danger, #e78272); }
 
 /* ── Auto-hide Chrome Overlay ── */
 .shell.auto-hide-chrome #content-surface {
@@ -1345,8 +1393,12 @@ body.native-shell .shell.compact-chrome.tabs-right #content-surface {
 .credential-autofill small { padding: 4px 6px; font-size: 10px; color: var(--derp-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ── Proxy Switcher Popup & Proxy Manager Dialog ── */
-.navigation > .proxy-switcher-button { position: relative; flex: 0 0 28px; overflow: visible; }
-.proxy-active-dot {
+.navigation > .proxy-switcher-button,
+.navigation > .vsr-switcher-button { position: relative; flex: 0 0 28px; overflow: visible; }
+.navigation > .vsr-switcher-button.is-off > svg { opacity: 0.45; }
+.navigation > .vsr-switcher-button.is-active > svg { color: var(--derp-text); }
+.proxy-active-dot,
+.vsr-active-dot {
   position: absolute;
   right: 3px;
   bottom: 3px;
@@ -1355,6 +1407,45 @@ body.native-shell .shell.compact-chrome.tabs-right #content-surface {
   border-radius: 50%;
   background: var(--derp-accent);
   box-shadow: 0 0 0 2px var(--derp-panel);
+}
+.proxy-popup.vsr-popup {
+  min-width: 0;
+  width: auto;
+  padding: 4px;
+  overflow: visible;
+}
+.vsr-segmented {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  user-select: none;
+}
+.vsr-segment {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--derp-radius-item);
+  background: transparent;
+  color: var(--derp-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 120ms var(--derp-ease), background-color 120ms var(--derp-ease);
+}
+.vsr-segment:hover {
+  color: var(--derp-text);
+  background: color-mix(in srgb, var(--derp-raised) 65%, transparent);
+}
+.vsr-segment.is-selected {
+  color: var(--derp-text);
+  background: var(--derp-raised);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--derp-line-strong);
 }
 .proxy-popup, .proxy-manager { color: var(--derp-text); font-size: 13px; line-height: 1.45; outline: none; }
 .proxy-popup {
@@ -1763,6 +1854,28 @@ dialog.blocking-log::backdrop { background: rgb(8 9 11 / 66%); }
 :root[data-input-method='keyboard'] .split-divider:focus-visible { background: var(--derp-accent); }
 .split-drag-surface { position: absolute; inset: 0; z-index: 3; }
 .split-drag-surface[hidden] { display: none; }
+.split-drag-surface[data-detach]::before {
+  content: '';
+  position: absolute;
+  inset: 25%;
+  border: 1px solid var(--derp-accent);
+  border-radius: var(--derp-radius-item);
+  background: var(--derp-accent-soft);
+  pointer-events: none;
+}
+.split-drag-surface[data-detach]::after {
+  content: 'Move to new window';
+  position: absolute;
+  left: 50%;
+  top: 62%;
+  transform: translate(-50%, -50%);
+  padding: 8px 14px;
+  white-space: nowrap;
+  border-radius: var(--derp-radius-item);
+  background: var(--derp-raised);
+  color: var(--derp-text);
+  pointer-events: none;
+}
 .split-drag-surface[data-edge]::after { content: ''; position: absolute; background: var(--derp-accent-soft); border: 1px solid var(--derp-accent); pointer-events: none; }
 .split-drag-surface[data-edge=left]::after { inset: 0 50% 0 0; }
 .split-drag-surface[data-edge=right]::after { inset: 0 0 0 50%; }
@@ -1799,7 +1912,8 @@ dialog.blocking-log::backdrop { background: rgb(8 9 11 / 66%); }
 .chrome-layout.compact-chrome.tabs-right .navigation { grid-column: 2; }
 .chrome-layout.compact-chrome .tabs { border-right: 0; padding-top: 4px; }
 .chrome-layout.compact-chrome .content-surface { grid-row: 1 / -1; }
-.chrome-layout.compact-chrome .proxy-switcher-button { display: inline-flex; }
+.chrome-layout.compact-chrome .proxy-switcher-button,
+.chrome-layout.compact-chrome .vsr-switcher-button { display: inline-flex; }
 .chrome-layout.compact-chrome .navigation > #downloads-indicator,
 .chrome-layout.compact-chrome .navigation > .proxy-switcher-button { margin-left: auto; }
 .chrome-layout.compact-chrome .navigation > #downloads-indicator ~ .proxy-switcher-button { margin-left: 0; }

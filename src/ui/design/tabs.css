@@ -214,6 +214,34 @@ body.haz-proposal:not(.native-shell) {
   padding: 0;
   gap: 4px;
 }
+.haz-proposal .shell.vertical:not(.auto-hide-chrome):not(.tabs-right) > .tabs,
+.haz-proposal .shell.compact-chrome:not(.auto-hide-chrome):not(.tabs-right) > .navigation,
+.haz-proposal .shell.compact-chrome:not(.auto-hide-chrome):not(.tabs-right) > .tabs {
+  box-shadow:
+    inset -1px 0 0 rgb(255 255 255 / 7%),
+    inset -10px 0 10px -8px rgb(0 0 0 / 50%);
+}
+.haz-proposal .shell.vertical:not(.auto-hide-chrome).tabs-right > .tabs,
+.haz-proposal .shell.compact-chrome:not(.auto-hide-chrome).tabs-right > .navigation,
+.haz-proposal .shell.compact-chrome:not(.auto-hide-chrome).tabs-right > .tabs {
+  box-shadow:
+    inset 1px 0 0 rgb(255 255 255 / 7%),
+    inset 10px 0 10px -8px rgb(0 0 0 / 50%);
+}
+.haz-proposal[data-theme='light'] .shell.vertical:not(.auto-hide-chrome):not(.tabs-right) > .tabs,
+.haz-proposal[data-theme='light'] .shell.compact-chrome:not(.auto-hide-chrome):not(.tabs-right) > .navigation,
+.haz-proposal[data-theme='light'] .shell.compact-chrome:not(.auto-hide-chrome):not(.tabs-right) > .tabs {
+  box-shadow:
+    inset -1px 0 0 rgb(0 0 0 / 8%),
+    inset -8px 0 8px -6px rgb(0 0 0 / 16%);
+}
+.haz-proposal[data-theme='light'] .shell.vertical:not(.auto-hide-chrome).tabs-right > .tabs,
+.haz-proposal[data-theme='light'] .shell.compact-chrome:not(.auto-hide-chrome).tabs-right > .navigation,
+.haz-proposal[data-theme='light'] .shell.compact-chrome:not(.auto-hide-chrome).tabs-right > .tabs {
+  box-shadow:
+    inset 1px 0 0 rgb(0 0 0 / 8%),
+    inset 8px 0 8px -6px rgb(0 0 0 / 16%);
+}
 .haz-proposal .shell.vertical .tab-list {
   flex: 1 1 auto;
   padding: 2px 0 4px;
@@ -878,3 +906,30 @@ body.native-shell .shell.horizontal:not(.wrap-tabs) .tabs {
     transition: none;
   }
 }
+
+.shell .client-frame {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding-inline-end: 8px;
+}
+.shell.horizontal .client-frame { order: 1; align-self: center; }
+.shell .frame-grip { flex: 1 0 12px; height: 100%; cursor: move; }
+.shell .client-frame button {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  min-width: 20px;
+  height: 20px;
+  min-height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  color: var(--haz-tab-text);
+  background: color-mix(in srgb, currentColor 11%, transparent);
+}
+.shell .client-frame button svg { width: 12px; height: 12px; }
+.shell .client-frame button:nth-of-type(2) svg { width: 8px; height: 8px; stroke-width: 4; }
+.shell .client-frame button:hover { background: color-mix(in srgb, currentColor 21%, transparent); }
+.shell .client-frame button:last-child:hover { background: #be3545; color: white; }

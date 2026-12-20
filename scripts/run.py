@@ -12,4 +12,5 @@ if not binary.is_file():
 data_home = Path(os.environ.get('XDG_DATA_HOME', str(Path.home() / '.local/share')))
 profile = Path(os.environ.get('DERPBIRD_PROFILE', str(data_home / 'derpbird/profile'))).expanduser().resolve()
 os.environ['DERPBIRD_UI'] = '1'
+os.environ['QT_QPA_PLATFORMTHEME'] = 'xdgdesktopportal'
 os.execv(str(binary), [str(binary), '--profile-path', str(profile), *sys.argv[1:]])

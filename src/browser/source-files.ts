@@ -1,9 +1,10 @@
 import { decodeStyleImports, type StyleImports } from './style-imports';
 export interface SourceFolderSnapshot {
   readonly error?: string;
+  readonly missingRoots?: readonly string[];
   readonly directories: readonly string[];
   readonly imports?: StyleImports;
-  readonly files: readonly { readonly id: string; readonly name: string; readonly source: string; readonly dependencyRevision?: string; readonly sourceBaseURL?: string }[];
+  readonly files: readonly { readonly id: string; readonly name: string; readonly source: string; readonly dependencyRevision?: string; readonly sourceRoot?: string; readonly sourceBaseURL?: string }[];
 }
 export interface SourceFolderPort {
   folders(action: 'list' | 'add' | 'remove', path?: string): Promise<SourceFolderSnapshot>;
@@ -15,11 +16,14 @@ export function decodeSourceFolders(input: unknown): SourceFolderSnapshot {
   if (!Array.isArray(value.directories) || value.directories.length > 16 || value.directories.some(path => typeof path !== 'string' || path.length > 4096)
     || !Array.isArray(value.files) || value.files.length > 256) return fail();
   if (value.error !== undefined && (typeof value.error !== 'string' || value.error.length > 2048)) return fail();
+  const validRoot = (root: unknown) => typeof root === 'string' && /^[a-f0-9]{64}$/.test(root);
+  if (value.missingRoots !== undefined && (!Array.isArray(value.missingRoots) || value.missingRoots.length > value.directories.length || !value.missingRoots.every(validRoot))) return fail();
   let bytes = 0;
   const ids = new Set<string>();
   for (const file of value.files) {
     if (!file || typeof file.id !== 'string' || !/^folder_[a-f0-9]{64}$/.test(file.id) || ids.has(file.id) || typeof file.name !== 'string' || typeof file.source !== 'string') return fail();
     if (file.dependencyRevision !== undefined && (typeof file.dependencyRevision !== 'string' || !/^[a-f0-9]{64}$/.test(file.dependencyRevision))) return fail();
+    if (file.sourceRoot !== undefined && !validRoot(file.sourceRoot)) return fail();
     if (file.sourceBaseURL !== undefined && (typeof file.sourceBaseURL !== 'string' || new URL(sourceURL(file.sourceBaseURL)).hostname !== 'derpbird-source.invalid')) return fail();
     ids.add(file.id);
     bytes += new TextEncoder().encode(file.source).length;

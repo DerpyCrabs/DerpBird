@@ -8,22 +8,30 @@ import layoutCSS from './ui/browser-layout-settings.css?inline';
 export function mountSettingsLayout(document: Document, send: (name: string, value: unknown) => void) {
   const host = document.querySelector<HTMLElement>('#tab-layout-group');
   if (!host) throw new Error('Settings layout host is missing');
-  const owner = modelOwner<{value: ChromeLayout}>({value: layoutFromSettings({})});
+  type LayoutModel = { value: ChromeLayout; windowName?: string; clientFrame?: boolean };
+  const owner = modelOwner<LayoutModel>({value: layoutFromSettings({})});
   let tabs: Record<string, unknown> = {};
   const style = document.createElement('style');
   style.textContent = layoutCSS;
   document.head.append(style);
   host.replaceChildren();
-  const mounted = mount(host, view<{value: ChromeLayout}>(model => LayoutSettings({value:model.value,onChange:value=>{
-    tabs = {...tabs,...layoutToSettings(value)};
-    owner.patch({value:layoutFromSettings(tabs)});
-    send('setTabSettings', tabs);
-  }})), owner.source);
+  const mounted = mount(host, view<LayoutModel>(model => LayoutSettings({
+    ...model,
+    onFrameChange: value => send('derpbird.settings', { type: 'window.client-frame', value }),
+    onChange: value => {
+      tabs = {...tabs,...layoutToSettings(value)};
+      owner.patch({value:layoutFromSettings(tabs)});
+      send('setTabSettings', tabs);
+    },
+  })), owner.source);
   const message = (event: Event) => {
     const detail = (event as CustomEvent).detail;
     if (detail?.name === 'loadSettings' && detail.data?.tabs) {
       tabs = {...detail.data.tabs};
       owner.patch({value:layoutFromSettings(tabs)});
+    }
+    if (detail?.name === 'derpbird.settings') {
+      owner.patch({ windowName: detail.data.windowName ?? '', clientFrame: detail.data.clientFrame === true });
     }
     if (detail?.name === 'loadFeatures') host.classList.toggle('hidden', !detail.data?.verticalTabs);
   };

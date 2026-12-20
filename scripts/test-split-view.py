@@ -20,11 +20,36 @@ def main():
     parser.add_argument('--environment', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--browser', type=Path, default=Path('vendor/ladybird/Build/release/bin/ladybird'))
+    parser.add_argument('--http-auth', action='store_true')
     parser.add_argument('--download-files', action='store_true')
     parser.add_argument('--close-only', action='store_true')
+    parser.add_argument('--detach', choices=['desktop', 'page'])
     parser.add_argument('--layouts', action='store_true')
     parser.add_argument('--workspaces', action='store_true')
     args = parser.parse_args()
+    if args.http_auth:
+        # Keep test credentials in a disposable Secret Service, including across relaunch.
+        if not os.environ.get('DERPBIRD_AUTH_TEST_BUS'):
+            env = dict(os.environ, DERPBIRD_AUTH_TEST_BUS='1')
+            for key in ('DBUS_SESSION_BUS_ADDRESS', 'GNOME_KEYRING_CONTROL', 'DISPLAY'):
+                env.pop(key, None)
+            for key in ('XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_RUNTIME_DIR'):
+                directory = args.output.resolve() / key
+                directory.mkdir(mode=0o700, parents=True)
+                env[key] = str(directory)
+            os.execvpe('dbus-run-session', ['dbus-run-session','--',sys.executable,*sys.argv], env)
+        import atexit
+        daemon = subprocess.Popen(['gnome-keyring-daemon','--foreground','--unlock','--components=secrets'],
+                                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+        daemon.stdin.write(b'isolated-http-auth-test')
+        daemon.stdin.close()
+        atexit.register(daemon.terminate)
+        deadline = time.monotonic() + 10
+        while True:
+            ready = subprocess.run(['gdbus','call','--session','--dest','org.freedesktop.DBus','--object-path','/org/freedesktop/DBus','--method','org.freedesktop.DBus.NameHasOwner','org.freedesktop.secrets'],capture_output=True)
+            if b'true' in ready.stdout: break
+            assert time.monotonic() < deadline, 'Test keyring unavailable'
+            time.sleep(.05)
     env = dict(os.environ, **json.loads(args.environment.read_text()), DERPBIRD_UI='1')
     if args.download_files:
         env['QT_QPA_PLATFORMTHEME'] = 'generic'  # Keep the save dialog inside the test compositor.
@@ -158,6 +183,109 @@ def main():
             until('document.querySelectorAll("[role=tab]").length==='+str(len(existing_ids)))
             command({'type':'tab.activate','tabId':ids[name]})
         return child['id']
+    def authentication_cases():
+        from base64 import b64encode
+        nonlocal browser
+        expected = 'Basic ' + b64encode(b'fixture:correct').decode()
+        seen = []
+        posts = []
+        class Protected(BaseHTTPRequestHandler):
+            def do_POST(self):
+                posts.append((self.rfile.read(int(self.headers['Content-Length'])), self.headers.get('Authorization') == expected))
+                self.do_GET()
+            def log_message(self, *_): pass
+            def do_GET(self):
+                header = self.headers.get('Authorization')
+                seen.append((self.path, header == expected, header is not None))
+                accepted = header == expected
+                self.send_response(200 if accepted else 401)
+                if not accepted:
+                    self.send_header('WWW-Authenticate', 'Basic realm="Other"' if self.path == '/outside' else 'Basic realm="Test, fixture"')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Content-Type', 'text/html')
+                self.end_headers()
+                if not accepted:
+                    self.wfile.write(b'<title>Cancelled</title>Unauthorized')
+                elif self.path.startswith('/private/page'):
+                    self.wfile.write(b"""<title>Signed in</title><h1>Signed in</h1>
+                        <script>Promise.all([fetch('asset'), fetch('omit',{credentials:'omit'}),
+                          fetch('explicit',{headers:{Authorization:'Bearer fixture'}}), fetch('/outside'), fetch('/assets/data'),
+                          fetch('/rpc/ListMessages',{method:'POST', body:new Uint8Array([0,1,255,42])})])
+                          .then(r=>document.title=r.map(x=>x.status).join(','))</script>""")
+        protected = ThreadingHTTPServer(('127.0.0.1', 0), Protected)
+        Thread(target=protected.serve_forever, daemon=True).start()
+        base = f'http://127.0.0.1:{protected.server_port}'
+        def navigate(url):
+            command({'type':'tab.navigate','tabId':snapshot()['activeTabId'],'url':url})
+        def keys(*args):
+            subprocess.run(['wtype', *args], env=env, check=True, timeout=10)
+        def wait_path(path, n=1):
+            deadline = time.monotonic() + 10
+            while sum(p == path for p, *_ in seen) < n:
+                assert time.monotonic() < deadline, seen
+                time.sleep(.05)
+            time.sleep(.45)
+        try:
+            until('document.querySelectorAll("[role=tab]").length===3 && document.readyState==="complete"')
+            navigate(base+'/cancel')
+            wait_path('/cancel')
+            capture('basic-cancel')
+            keys('-k','Escape')
+            until('document.title==="Cancelled"',base+'/cancel')
+            navigate(base+'/private/page?q=1#test')
+            wait_path('/private/page?q=1')
+            until('document.activeElement?.id==="http-auth-user"')
+            assert evaluate('document.querySelector(".http-auth-dialog input[name=password]").type') == 'password'
+            capture('basic-login')
+            rect = bounds('.http-auth-dialog')
+            viewport = json.loads(evaluate('JSON.stringify([innerWidth, innerHeight])'))
+            assert abs(rect['x'] + rect['width']/2 - viewport[0]/2) < 3, rect
+            assert abs(rect['y'] + rect['height']/2 - viewport[1]/2) < 3, rect
+            keys('fixture','-k','Tab','incorrect','-k','Return')
+            wait_path('/private/page?q=1',2)
+            until('document.querySelector(".http-auth-dialog [role=alert]")?.textContent.includes("failed")')
+            assert evaluate('document.querySelector(".http-auth-dialog input[name=password]").value.length') == 0
+            assert not snapshot().get('credentialProposal')
+            capture('basic-retry')
+            keys('fixture','-k','Tab','correct','-k','Return')
+            wait_path('/private/page?q=1',3)
+            capture('basic-result')
+            wait_path('/private/asset')
+            assert ('/private/asset', True, True) in seen, seen
+            assert ('/private/omit', False, False) in seen, seen
+            assert ('/private/explicit', False, True) in seen, seen
+            wait_path('/assets/data',2)
+            assert [ok for path, ok, _ in seen if path == '/assets/data'] == [False, True], seen
+            assert [(ok, sent) for path, ok, sent in seen if path == '/outside'] == [(False, False)], seen
+            until('document.title==="200,401,401,401,200,200" && location.hash==="#test"',base+'/private/page?q=1#test')
+            assert posts == [(bytes([0,1,255,42]), False), (bytes([0,1,255,42]), True)], posts
+            until('!!document.querySelector(".credential-suggestion")')
+            evaluate('document.querySelector(".credential-suggestion").click();true')
+            until('document.querySelector("[data-do=save-capture]")?.disabled===false')
+            capture('basic-save')
+            evaluate('document.querySelector("[data-do=save-capture]").click();true')
+            until('!document.querySelector(".credential-suggestion")')
+            navigate(base+'/private/again')
+            wait_path('/private/again')
+            assert [ok for path, ok, _ in seen if path == '/private/again'] == [True], seen
+            assert len([p for p, *_ in seen if p == '/cancel']) == 1, seen
+            try: command({'type':'app.quit'})
+            except (subprocess.CalledProcessError, AssertionError): pass
+            assert browser.wait(timeout=15) == 0
+            launch(list(urls.values()))
+            navigate(base+'/private/again?restart')
+            wait_path('/private/again?restart')
+            until('document.querySelector(".http-auth-accounts button")?.textContent.includes("fixture")')
+            capture('basic-saved-login')
+            evaluate('document.querySelector(".http-auth-accounts button").click();true')
+            wait_path('/private/again?restart',2)
+            assert [ok for path, ok, _ in seen if path == '/private/again?restart'] == [False, True], seen
+            assert not snapshot().get('credentialProposal')
+            print('EffectWeb HTTP Basic authentication passed', args.output, flush=True)
+        finally:
+            protected.shutdown()
+            protected.server_close()
+
     def download_cases():
         folder = args.output.resolve() / 'chosen-download-directory'
         folder.mkdir()
@@ -525,6 +653,11 @@ def main():
         time.sleep(.3)
         command({'type':'workspace.switch','id':'default'})
         assert {t['url'] for t in snapshot()['tabs']}==original
+        # Leave a stale workspaceTabs/<id>=default entry whose session id will be reused after restart.
+        command({'type':'tab.create','private':False})
+        time.sleep(.2)
+        command({'type':'tab.close','tabId':snapshot()['activeTabId']})
+        time.sleep(.6)
         try:command({'type':'window.close'})
         except (subprocess.CalledProcessError,AssertionError):pass
         assert browser.wait(timeout=15)==0
@@ -533,6 +666,13 @@ def main():
         command({'type':'workspace.switch','id':research})
         state=snapshot();assert sum(t['pinned'] for t in state['tabs'])==9,state
         assert next(w for w in state['workspaces']['items'] if w['id']==research)['name']=='Project'
+        before_count=len(state['tabs'])
+        command({'type':'tab.create','private':False})
+        until(f'document.querySelectorAll("[role=tab]").length==={before_count+1}')
+        after_new=snapshot()
+        assert after_new['workspaces']['active']==research,after_new
+        command({'type':'tab.close','tabId':after_new['activeTabId']})
+        until(f'document.querySelectorAll("[role=tab]").length==={before_count}')
         command({'type':'workspace.switch','id':'default'})
         assert {t['url'] for t in snapshot()['tabs']}==original
         assert sum(t['pinned'] for t in snapshot()['tabs'])==1
@@ -559,6 +699,9 @@ def main():
 
     try:
         launch(list(urls.values()))
+        if args.http_auth:
+            authentication_cases()
+            return
         if args.workspaces:
             workspace_cases()
             return
@@ -571,9 +714,46 @@ def main():
             (args.output/'report.json').write_text(json.dumps({'passed':True,'checks':['ordinary foreground/background close','both split halves with children','group parent close','nested opening and close order','classic and compact Ctrl+T','Ctrl+Shift+T group position','workspace and pinned position','final tab close']}))
             print('Native close regression passed:',args.output)
             return
+        if args.detach:
+            # Wait for the fixture pages and the initial shell render to settle.
+            until('document.querySelector(".tabs").textContent.includes("Checklist")')
+            time.sleep(.2)
         state = snapshot()
         (args.output / 'initial.json').write_text(json.dumps(state, indent=2))
         ids = {tab['title']: tab['id'] for tab in state['tabs']}
+        if args.detach:
+            socket = next(Path(env['XDG_RUNTIME_DIR']).glob('sway-ipc.*.sock'))
+            def sway(*args):
+                return json.loads(subprocess.check_output(['swaymsg', '-s', str(socket), '-r', *args], env=env))
+            def windows(node):
+                if node.get('pid') == browser.pid:
+                    return [node['name']]
+                return [title for child in node['nodes'] + node['floating_nodes'] for title in windows(child)]
+            if args.detach == 'desktop':
+                sway('floating enable, resize set 880 620, move position 0 0')
+                until('innerWidth <= 880')
+                target = (1120, 360)
+            else:
+                command({'type': 'shell.set-layout', 'layout': 'vertical'})
+                until('document.querySelector(".shell.vertical") !== null')
+                page = bounds('#content-surface')
+                target = (page['x'] + page['width']/2, page['y'] + page['height']/2)
+            evaluate('window.draft = "unsaved"', urls['Checklist'])
+            def cancel_drag():
+                subprocess.run(['wtype', '-k', 'Escape'], env=env, check=True)
+                time.sleep(.15)
+            drag(tab_center(ids['Checklist']), target, held=cancel_drag)
+            assert len(windows(sway('-t', 'get_tree'))) == 1
+            assert snapshot()['tabs'] == state['tabs']
+            def check_preview():
+                assert evaluate('document.querySelector(".split-drag-surface").hasAttribute("data-detach")')
+            drag(tab_center(ids['Checklist']), target, held=check_preview, preview='preview')
+            capture('detached')
+            titles = windows(sway('-t', 'get_tree'))
+            assert len(titles) == 2 and any('Checklist' in title for title in titles), titles
+            assert evaluate('window.draft', urls['Checklist']) == 'unsaved'
+            print('Tab detach passed', args.detach, flush=True)
+            return
         if args.layouts:
             layout_cases()
             return

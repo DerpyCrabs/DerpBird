@@ -71,3 +71,56 @@ test('drag grouping suppresses its tab click without swallowing a subsequent men
     expect(document.querySelector('.split-drag-surface')!.hasAttribute('hidden')).toBe(true);
   } finally { stop(); await window.happyDOM.close(); }
 });
+
+test('detach follows the final page target and leaves a tab in the source window', async () => {
+  const window = new Window();
+  const document = window.document;
+  document.body.innerHTML = '<button role="tab" data-tab-id="a">A</button><section id="content-surface"><div class="split-drag-surface" hidden></div></section>';
+  const overlay = document.querySelector('.split-drag-surface')!;
+  const source = document.querySelector('button')!;
+  document.getElementById('content-surface')!.getBoundingClientRect = () => new window.DOMRect(0, 60, 800, 400);
+  document.elementFromPoint = () => overlay;
+  const commands: Command[] = [];
+  let browser = decodeSnapshot({ ...fixture, activeTabId: 'b', splits: [] });
+  const stop = observeSplitInteractions(document as unknown as Document, {
+    state: () => ({ browser, layout: 'horizontal' } as ReturnType<ShellController['state']>),
+    send: command => commands.push(command),
+  });
+  const point = (type: string, x: number, y: number) => source.dispatchEvent(new window.PointerEvent(type, {
+    bubbles: true, clientX: x, clientY: y, pointerId: 1, button: 0,
+  }));
+  const start = () => { point('pointerdown', 60, 16); point('pointermove', 400, 260); };
+  try {
+    start();
+    expect(overlay.hasAttribute('data-detach')).toBe(true);
+    point('pointerup', 6, 260);
+    expect(commands.pop()).toEqual({ type: 'tab.split', tabId: 'a', targetId: 'b', edge: 'left' });
+    start();
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }));
+    point('pointerup', 400, 260);
+    expect(overlay.hasAttribute('data-detach')).toBe(false);
+    expect(commands).toEqual([]);
+    start();
+    point('pointerup', 400, 260);
+    expect(commands.pop()).toEqual({ type: 'tab.move-to-window', tabId: 'a' });
+    start();
+    point('pointermove', -50, 90);
+    point('pointerup', -50, 90);
+    expect(commands.pop()).toEqual({ type: 'tab.move-to-window', tabId: 'a' });
+    browser = { ...browser, windowInfo: {
+      id: 'one', isPrimary: true, hasLayoutOverrides: false, canName: true, closedNamed: [], recentlyClosed: [],
+      open: [{ id: 'two', current: false, tabCount: 1, title: 'Other', isPrimary: false }],
+    } };
+    start();
+    point('pointermove', -50, 90);
+    point('pointerup', -50, 90);
+    expect(commands.splice(0)).toEqual([{ type: 'tab.drag-out', tabId: 'a' }]);
+    for (const tabs of [[tab('a')], [tab('a'), { ...tab('b'), parentId: 'a' }]]) {
+      browser = decodeSnapshot({ ...fixture, tabs, splits: [] });
+      start();
+      expect(overlay.hasAttribute('data-detach')).toBe(false);
+      point('pointerup', 400, 260);
+    }
+    expect(commands).toEqual([]);
+  } finally { stop(); await window.happyDOM.close(); }
+});

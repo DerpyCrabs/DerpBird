@@ -93,7 +93,7 @@ export function observeSplitInteractions(document: Document, controller: Pick<Sh
     document.body.classList.remove('tab-dragging');
     preview?.dispose(); preview = undefined;
     drag = undefined; resize = undefined;
-    overlay.hidden = true; overlay.removeAttribute('data-edge'); clearMarkers();
+    overlay.hidden = true; overlay.removeAttribute('data-edge'); overlay.removeAttribute('data-detach'); clearMarkers();
     if (frame !== undefined) window.cancelAnimationFrame(frame);
     frame = undefined;
   };
@@ -156,14 +156,27 @@ export function observeSplitInteractions(document: Document, controller: Pick<Sh
     }
     if (dropped) clearExternal();
   };
-  const edgeAt = (event: PointerEvent) => {
+  // Keep the implicit mouse grab until release when there is no other
+  // window to receive a native drag. Wayland reports both Escape and a
+  // desktop drop as a cancelled native drag.
+  const needsNativeDrag = () => controller.state().browser.windowInfo?.open.some(win => !win.current);
+  const outside = (event: PointerEvent, margin = 0) => window.innerWidth > 0 && window.innerHeight > 0
+    && (event.clientX < -margin || event.clientY < -margin || event.clientX >= window.innerWidth + margin || event.clientY >= window.innerHeight + margin);
+  const pageDrop = (event: PointerEvent, browser: BrowserSnapshot, tabId: string, hit: Element | null) => {
     const rect = content.getBoundingClientRect();
-    return splitEdge(event.clientX - rect.left, event.clientY - rect.top, rect.width, rect.height);
-  };
-  const allowedEdge = (event: PointerEvent, browser: BrowserSnapshot, tabId: string) => {
-    const active = browser.tabs.find(tab => tab.id === browser.activeTabId);
+    const x = event.clientX - rect.left, y = event.clientY - rect.top;
     const source = browser.tabs.find(tab => tab.id === tabId);
-    return active && source && active !== source && !source.pinned && !active.pinned && source.private === active.private ? edgeAt(event) : undefined;
+    if (!source) return;
+    const externalDrop = outside(event);
+    const edge = externalDrop ? undefined : splitEdge(x, y, rect.width, rect.height);
+    if (edge) {
+      const active = browser.tabs.find(tab => tab.id === browser.activeTabId);
+      return active && active !== source && !source.pinned && !active.pinned && source.private === active.private ? edge : undefined;
+    }
+    // A parent takes its children with it. Leave at least one tab behind.
+    const center = hit === overlay && x > 0 && x < rect.width && y > 0 && y < rect.height;
+    if ((center || externalDrop) && browser.tabs.some(tab => tab.id !== tabId && tab.parentId !== tabId))
+      return 'detach';
   };
   const move = (event: PointerEvent) => {
     if (resize && event.pointerId === resize.pointer) {
@@ -184,9 +197,7 @@ export function observeSplitInteractions(document: Document, controller: Pick<Sh
     }
     drag.started = true; suppressClick = true; overlay.hidden = false;
     event.preventDefault(); clearMarkers();
-    const outOfWindow = window.innerWidth > 0 && window.innerHeight > 0
-      && (event.clientX < -16 || event.clientY < -16 || event.clientX > window.innerWidth + 16 || event.clientY > window.innerHeight + 16);
-    if (outOfWindow) {
+    if (outside(event, 16) && needsNativeDrag()) {
       const tabId = drag.tabId;
       reset();
       controller.send({ type: 'tab.drag-out', tabId });
@@ -202,8 +213,9 @@ export function observeSplitInteractions(document: Document, controller: Pick<Sh
     const workspaceTarget = moveToWorkspace && hit?.closest<HTMLElement>('[data-workspace-id]');
     if (workspaceTarget && workspaceTarget.dataset.workspaceId !== browser.workspaces?.active)
       workspaceTarget.dataset.drop = 'workspace';
-    const edge = workspaceTarget ? undefined : allowedEdge(event, browser, drag.tabId);
-    if (edge) overlay.dataset.edge = edge; else overlay.removeAttribute('data-edge');
+    const drop = workspaceTarget ? undefined : pageDrop(event, browser, drag.tabId, hit);
+    overlay.toggleAttribute('data-detach', drop === 'detach');
+    if (drop && drop !== 'detach') overlay.dataset.edge = drop; else overlay.removeAttribute('data-edge');
     if (preview) { preview.target(event); return; }
     const target = targetAt(event);
     if (target.tabId && canDropTab(browser.tabs, drag.tabId, target.tabId, target.placement)) target.row!.dataset.drop = target.placement;
@@ -223,7 +235,11 @@ export function observeSplitInteractions(document: Document, controller: Pick<Sh
         if (id && id !== browser.workspaces?.active) moveToWorkspace(drag.tabId, id);
         reset(); return;
       }
-      const edge = allowedEdge(event, browser, drag.tabId);
+      const edge = pageDrop(event, browser, drag.tabId, hit);
+      if (edge === 'detach') {
+        controller.send({ type: 'tab.move-to-window', tabId: drag.tabId });
+        reset(); return;
+      }
       const target = preview ? preview.target(event) : targetAt(event);
       if (edge && browser.activeTabId) controller.send({ type: 'tab.split', tabId: drag.tabId, targetId: browser.activeTabId, edge });
       else if (target.tabId && canDropTab(browser.tabs, drag.tabId, target.tabId, target.placement)) controller.send({ type: 'tab.tree-move', tabId: drag.tabId, targetId: target.tabId, placement: target.placement });
@@ -264,7 +280,7 @@ export function observeSplitInteractions(document: Document, controller: Pick<Sh
   };
   const leaveWindow = (event: PointerEvent) => {
     if (!drag?.started || event.pointerId !== drag.pointer || !(event.buttons & 1)) return;
-    if (window.innerWidth <= 0 || window.innerHeight <= 0) return;
+    if (window.innerWidth <= 0 || window.innerHeight <= 0 || !needsNativeDrag()) return;
     const tabId = drag.tabId;
     reset();
     controller.send({ type: 'tab.drag-out', tabId });

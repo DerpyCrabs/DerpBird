@@ -1,4 +1,5 @@
 """Dependency-aware build operations shared by the command-line workflows."""
+import shlex
 import subprocess
 import sys
 import shutil
@@ -17,6 +18,11 @@ def prepare():
 
 def build_engine(targets=('Ladybird',)):
     run([sys.executable, 'scripts/engine.py', 'build', '--jobs', build_jobs(), *targets])
+    if sys.platform.startswith('linux') and 'Ladybird' in targets:
+        flags = subprocess.check_output(['pkg-config', '--cflags', '--libs', 'libportal',
+                                         'gstreamer-app-1.0', 'gstreamer-video-1.0'], text=True)
+        run(['c++', '-std=c++20', '-O2', '-Wall', '-Wextra', 'native/DisplayCapture.cpp',
+             '-o', engine_build() / 'libexec/DisplayCapture', *shlex.split(flags)])
 
 
 def suite_sources():

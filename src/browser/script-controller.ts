@@ -184,7 +184,7 @@ export function createScriptController(port: UserScriptPort) {
         // A conflict acknowledgement rebases the local draft onto the current
         // disk snapshot. Do not let the next folder scan immediately undo it.
         const savedItem = current && item.id.startsWith('folder_')
-          ? { ...item, dependencyRevision: current.dependencyRevision } : item;
+          ? { ...item, sourceRoot: current.sourceRoot, dependencyRevision: current.dependencyRevision } : item;
         const items = current ? latest.items.map(old => old.id === item.id ? savedItem : old) : [...latest.items, savedItem];
         accept(await port.replace({ revision: latest.revision, items }), item.id);
       });

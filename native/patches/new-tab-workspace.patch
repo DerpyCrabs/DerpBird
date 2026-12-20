@@ -1,0 +1,20 @@
+diff --git a/UI/Qt/BrowserWindow.cpp b/UI/Qt/BrowserWindow.cpp
+--- a/UI/Qt/BrowserWindow.cpp
++++ b/UI/Qt/BrowserWindow.cpp
+@@ -1123,6 +1123,7 @@
+ 
+ void BrowserWindow::initialize_tab(Tab* tab, Optional<SessionStore::ReopenedTab> reopened)
+ {
++    bool is_existing_session_tab = tab->session_tab_id().has_value() || reopened.has_value();
+     if (m_session_window_id.has_value() && !tab->session_tab_id().has_value()) {
+         auto insertion_index = tab_index(tab);
+         SessionStore::TabOpened opened {
+@@ -1156,7 +1157,7 @@
+ 
+     initialize_tab_buttons(tab);
+     if (m_derpbird_chrome)
+-        m_derpbird_chrome->observe_tab(*tab);
++        m_derpbird_chrome->observe_tab(*tab, is_existing_session_tab);
+ }
+ 
+ void BrowserWindow::initialize_tab_view(Tab* tab)

@@ -116,7 +116,8 @@ function fileIcon(name: string) {
   return svg;
 }
 
-export function createDownloadMenu(files: readonly DownloadEntry[], act: (action: DownloadAction, id?: string) => void) {
+export function createDownloadMenu(files: readonly DownloadEntry[], act: (action: DownloadAction, id?: string) => void,
+                                   indicator: 'always' | 'when-used' = 'always') {
   const panel = document.createElement('section');
   panel.id = 'downloads-popover';
   panel.hidden = true;
@@ -126,7 +127,13 @@ export function createDownloadMenu(files: readonly DownloadEntry[], act: (action
   trigger.setAttribute('aria-haspopup', 'dialog');
   trigger.setAttribute('aria-controls', panel.id);
   trigger.setAttribute('aria-expanded', 'false');
-  document.querySelector('.proxy-switcher-button')!.before(trigger);
+  function updateIndicator() {
+    if (indicator === 'always' || files.length || !panel.hidden) {
+      if (!trigger.isConnected) document.querySelector('.proxy-switcher-button')!.before(trigger);
+    } else {
+      trigger.remove();
+    }
+  }
   document.body.append(panel);
   let clock: number | undefined;
   let submenu: HTMLElement | undefined;
@@ -199,6 +206,7 @@ export function createDownloadMenu(files: readonly DownloadEntry[], act: (action
     handle.replaceChildren(image);
   }
   function render() {
+    updateIndicator();
     const focus = document.activeElement as HTMLElement;
     const index = [...panel.querySelectorAll('button')].indexOf(focus as HTMLButtonElement);
     trigger.toggleAttribute('data-active', files.some(f => f.status === 'Downloading'));
@@ -310,7 +318,12 @@ export function createDownloadMenu(files: readonly DownloadEntry[], act: (action
     clock = undefined;
     panel.removeAttribute('role');
     trigger.setAttribute('aria-expanded', 'false');
-    if (panel.contains(document.activeElement)) trigger.focus();
+    const restoreFocus = panel.contains(document.activeElement);
+    updateIndicator();
+    if (restoreFocus) {
+      const button = trigger.isConnected ? trigger : document.querySelector<HTMLButtonElement>('button[aria-label="Menu"]');
+      button?.focus();
+    }
   }
   function outside(e: Event) {
     if (submenu && !submenu.contains(e.target as Node) && !invoker?.contains(e.target as Node)) dismissSubmenu(false);

@@ -24,7 +24,18 @@ export function isNewTabPage(tab?: Tab) {
   return tab?.url === 'about:newtab' || (tab?.url === 'about:blank' && tab.blankNewTab === true);
 }
 
-export interface ShellPreferences { readonly theme?: 'dark' | 'light'; readonly alwaysClose?: boolean; readonly chromeLayout?: ChromeLayout; readonly sidebarWidth?: number; readonly wrapTabs?: boolean; readonly layout: 'vertical' | 'horizontal' }
+export type VideoSuperResolutionMode = 'off' | 'adaptive' | 'low' | 'medium' | 'high' | 'ultra';
+export interface VideoSuperResolutionStatus {
+  readonly available: boolean;
+  readonly active: boolean;
+  readonly effectiveQuality: number;
+  readonly inputWidth: number;
+  readonly inputHeight: number;
+  readonly outputWidth: number;
+  readonly outputHeight: number;
+  readonly costMs: number;
+}
+export interface ShellPreferences { readonly theme?: 'dark' | 'light'; readonly alwaysClose?: boolean; readonly chromeLayout?: ChromeLayout; readonly sidebarWidth?: number; readonly wrapTabs?: boolean; readonly videoSuperResolution?: VideoSuperResolutionMode; readonly layout: 'vertical' | 'horizontal' }
 export interface ScriptCommand { readonly id: string; readonly script: string; readonly label: string; readonly title: string; readonly accessKey: string; readonly autoClose: boolean }
 export interface ScriptCommandEvent { readonly keyboard: boolean; readonly key: string; readonly ctrlKey: boolean; readonly altKey: boolean; readonly shiftKey: boolean; readonly metaKey: boolean }
 export interface BlockingLog { readonly tabId: string; readonly entries: readonly { readonly id: number; readonly url: string; readonly kind: string; readonly rule?: string }[] }
@@ -45,6 +56,7 @@ export interface BrowserDownload {
   status: 'Downloading' | 'Paused' | 'Finished' | 'Canceled' | 'Failed';
 }
 export interface ShellDialog {
+  accounts?: readonly Credential[];
   id: string; kind: string; title: string; message: string; value: string; action: string; offerBlock?: boolean;
   folders?: readonly { name: string; id: string }[]; folder?: string; url?: string; removable?: boolean; once?: boolean;
   processes?: readonly {id:number; pid:number; name:string; cpu:number; bytes:number; canEnd:boolean; pages:readonly string[]}[];
@@ -71,6 +83,8 @@ export interface WindowInfo {
   readonly name?: string;
   readonly isPrimary: boolean;
   readonly hasLayoutOverrides: boolean;
+  readonly clientFrame?: boolean;
+  readonly sharingDisplay?: boolean;
   readonly canName: boolean;
   readonly open: readonly OpenWindowEntry[];
   readonly closedNamed: readonly ClosedWindowEntry[];
@@ -87,6 +101,7 @@ export interface BrowserSnapshot {
   readonly credentialAutofill?: CredentialAutofill | null;
   readonly addressSuggestions?: { readonly query: number; readonly items: readonly { readonly text: string; readonly title: string; readonly source?: 'search' | 'history' | 'bookmark' | 'page' | 'settings'; readonly subtitle?: string; readonly favicon?: string; readonly autoSelect?: boolean; readonly inlineComplete?: boolean; readonly verbatim?: boolean }[] };
   readonly dynamicRules?: string;
+  readonly videoSuperResolution?: VideoSuperResolutionStatus;
   readonly filterProposal?: { readonly tabId: string; readonly url: string; readonly rule: string };
   readonly blockingLog?: BlockingLog;
   readonly findInPage?: FindInPageState | null;
@@ -101,6 +116,7 @@ export interface BrowserSnapshot {
 export type BrowserPage = 'history' | 'downloads' | 'bookmarks' | 'settings';
 export interface SurfaceRect { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
 export type Command =
+  | { readonly type: 'dialog.auth-fill'; readonly id: string; readonly account: string }
   | { readonly type: 'dialog.edit'; readonly id: string; readonly value: string }
   | { readonly type: 'dialog.answer'; readonly id: string; readonly accepted: boolean; readonly value: string; readonly block: boolean }
   | { readonly type: 'download.action'; readonly action: 'clear' | 'cancel' | 'pause' | 'resume' | 'open' | 'reveal' | 'thumbnail' | 'drag'; readonly id?: string }
@@ -122,6 +138,7 @@ export type Command =
   | { readonly type: 'shell.set-layout'; readonly layout: ShellPreferences['layout'] }
   | { readonly type: 'shell.set-sidebar-width'; readonly width: number; readonly scope?: 'window' | 'global' }
   | { readonly type: 'shell.set-wrap-tabs'; readonly value: boolean }
+  | { readonly type: 'shell.set-video-super-resolution'; readonly mode: VideoSuperResolutionMode }
   | { readonly type: 'browser.open-page'; readonly page: BrowserPage }
   | { readonly type: 'shell.viewport'; readonly imageDeltas?: boolean; readonly captureInput?: boolean; readonly rect: SurfaceRect; readonly overlays: readonly SurfaceRect[] }
   | { readonly type: 'tab.create-input'; readonly url: string; readonly private: boolean; readonly query?: string; readonly explicit?: boolean; readonly destinationKind?: 'url' | 'search' }
@@ -142,9 +159,9 @@ export type Command =
   | { readonly type: 'tab.drag-out'; readonly tabId: string }
   | { readonly type: 'tab.reopen' }
   | { readonly type: 'window.rename'; readonly name: string | null }
-  | { readonly type: 'window.set-primary'; readonly value: boolean }
+  | { readonly type: 'window.set-primary' | 'window.client-frame'; readonly value: boolean }
   | { readonly type: 'window.focus' | 'window.reopen' | 'window.forget'; readonly windowId: string }
-  | { readonly type: 'window.minimize' | 'window.maximize' | 'window.close' | 'app.quit' };
+  | { readonly type: 'window.move' | 'window.minimize' | 'window.maximize' | 'window.close' | 'window.stop-sharing' | 'app.quit' };
 export interface NativePort {
   readonly version: typeof protocolVersion;
   request(command: Command): Promise<void>;
@@ -178,7 +195,8 @@ export function decodeSnapshot(value: unknown): BrowserSnapshot {
   if (prefs.wrapTabs !== undefined && typeof prefs.wrapTabs !== 'boolean') throw new Error('Invalid tab wrapping preference');
   if (prefs.theme !== undefined && !['dark','light'].includes(prefs.theme as string)) throw new Error('Invalid theme');
   if (prefs.alwaysClose !== undefined && typeof prefs.alwaysClose !== 'boolean') throw new Error('Invalid close button preference');
-  const preferences: ShellPreferences = Object.freeze({ ...(prefs.theme === undefined ? {} : {theme:prefs.theme as 'dark'|'light'}), ...(prefs.alwaysClose === undefined ? {} : {alwaysClose:prefs.alwaysClose as boolean}), ...(prefs.chromeLayout === undefined ? {} : { chromeLayout: decodeChromeLayout(prefs.chromeLayout) }), ...(prefs.sidebarWidth === undefined ? {} : { sidebarWidth: prefs.sidebarWidth as number }), ...(prefs.wrapTabs === undefined ? {} : { wrapTabs: prefs.wrapTabs as boolean }), layout: prefs.layout as ShellPreferences['layout'] });
+  if (prefs.videoSuperResolution !== undefined && !['off', 'adaptive', 'low', 'medium', 'high', 'ultra'].includes(prefs.videoSuperResolution as string)) throw new Error('Invalid video super resolution preference');
+  const preferences: ShellPreferences = Object.freeze({ ...(prefs.theme === undefined ? {} : {theme:prefs.theme as 'dark'|'light'}), ...(prefs.alwaysClose === undefined ? {} : {alwaysClose:prefs.alwaysClose as boolean}), ...(prefs.chromeLayout === undefined ? {} : { chromeLayout: decodeChromeLayout(prefs.chromeLayout) }), ...(prefs.sidebarWidth === undefined ? {} : { sidebarWidth: prefs.sidebarWidth as number }), ...(prefs.wrapTabs === undefined ? {} : { wrapTabs: prefs.wrapTabs as boolean }), ...(prefs.videoSuperResolution === undefined ? {} : { videoSuperResolution: prefs.videoSuperResolution as VideoSuperResolutionMode }), layout: prefs.layout as ShellPreferences['layout'] });
   const ids = new Set<string>();
   const tabs: Tab[] = s.tabs.map((item: unknown) => {
     if (!item || typeof item !== 'object') throw new Error('Invalid tab');
@@ -267,6 +285,8 @@ export function decodeSnapshot(value: unknown): BrowserSnapshot {
     const d = s.dialog as ShellDialog;
     if (![d.id, d.kind, d.title, d.message, d.value, d.action].every(v => typeof v === 'string'))
       throw new Error('Invalid shell dialog');
+    if (d.accounts !== undefined && (d.kind !== 'http-auth' || !Array.isArray(d.accounts) || d.accounts.some(item => decodeCredential(item).origin !== d.title)))
+      throw new Error('Invalid sign-in accounts');
     dialog = { ...d, id: d.id, kind: d.kind, title: d.title, message: d.message, value: d.value, action: d.action, offerBlock: d.offerBlock === true };
   }
   let filterProposal: BrowserSnapshot['filterProposal'];
@@ -321,6 +341,8 @@ export function decodeSnapshot(value: unknown): BrowserSnapshot {
       ...(w.name === undefined ? {} : { name: w.name }),
       isPrimary: w.isPrimary,
       hasLayoutOverrides: w.hasLayoutOverrides,
+      ...(w.sharingDisplay === true ? { sharingDisplay: true } : {}),
+      ...(w.clientFrame === true ? { clientFrame: true } : {}),
       canName: w.canName,
       open: Object.freeze(open),
       closedNamed: decodeClosed(w.closedNamed),
@@ -353,7 +375,30 @@ export function decodeSnapshot(value: unknown): BrowserSnapshot {
       ...(f.totalMatchCount === undefined ? {} : { totalMatchCount: f.totalMatchCount as number }),
     });
   }
-  return Object.freeze({ dialog, downloads: Object.freeze(downloads), ...(automation ? { automation } : {}), ...(windowInfo ? { windowInfo } : {}), workspaces: decodeWorkspaces(s.workspaces), splits: Object.freeze(splits), ...(s.proxyProfile === undefined ? {} : { proxyProfile: s.proxyProfile as string }), credentialAutofill, addressSuggestions, dynamicRules: s.dynamicRules as string | undefined, filterProposal, blockingLog, ...(findInPage ? { findInPage } : {}), scriptCommands: Object.freeze(scriptCommands), credentialProposal, version: protocolVersion, revision: s.revision as number, preferences, tabs: Object.freeze(tabs), activeTabId: s.activeTabId as string | null });
+  let videoSuperResolution: VideoSuperResolutionStatus | undefined;
+  if (s.videoSuperResolution !== undefined) {
+    const v = s.videoSuperResolution as Record<string, unknown>;
+    if (!v || typeof v !== 'object'
+      || typeof v.available !== 'boolean' || typeof v.active !== 'boolean'
+      || !Number.isSafeInteger(v.effectiveQuality) || (v.effectiveQuality as number) < 0 || (v.effectiveQuality as number) > 4
+      || !Number.isSafeInteger(v.inputWidth) || (v.inputWidth as number) < 0
+      || !Number.isSafeInteger(v.inputHeight) || (v.inputHeight as number) < 0
+      || !Number.isSafeInteger(v.outputWidth) || (v.outputWidth as number) < 0
+      || !Number.isSafeInteger(v.outputHeight) || (v.outputHeight as number) < 0
+      || typeof v.costMs !== 'number' || !Number.isFinite(v.costMs) || v.costMs < 0)
+      throw new Error('Invalid video super resolution status');
+    videoSuperResolution = Object.freeze({
+      available: v.available,
+      active: v.active,
+      effectiveQuality: v.effectiveQuality as number,
+      inputWidth: v.inputWidth as number,
+      inputHeight: v.inputHeight as number,
+      outputWidth: v.outputWidth as number,
+      outputHeight: v.outputHeight as number,
+      costMs: v.costMs,
+    });
+  }
+  return Object.freeze({ dialog, downloads: Object.freeze(downloads), ...(automation ? { automation } : {}), ...(windowInfo ? { windowInfo } : {}), workspaces: decodeWorkspaces(s.workspaces), splits: Object.freeze(splits), ...(s.proxyProfile === undefined ? {} : { proxyProfile: s.proxyProfile as string }), ...(videoSuperResolution ? { videoSuperResolution } : {}), credentialAutofill, addressSuggestions, dynamicRules: s.dynamicRules as string | undefined, filterProposal, blockingLog, ...(findInPage ? { findInPage } : {}), scriptCommands: Object.freeze(scriptCommands), credentialProposal, version: protocolVersion, revision: s.revision as number, preferences, tabs: Object.freeze(tabs), activeTabId: s.activeTabId as string | null });
 }
 
 export function navigationTarget(input: string): string {

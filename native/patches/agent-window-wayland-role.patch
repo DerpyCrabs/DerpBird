@@ -1,0 +1,17 @@
+diff --git i/UI/Qt/Application.cpp w/UI/Qt/Application.cpp
+index 112fbaf0d10..9810b6093c2 100644
+--- i/UI/Qt/Application.cpp
++++ w/UI/Qt/Application.cpp
+@@ -1476,7 +1476,11 @@ BrowserWindow& Application::new_window(Vector<URL::URL> const& initial_urls, Win
+     auto* window = new BrowserWindow(initial_urls, is_popup_window, is_private, hub_view_id, {}, agent_id, configuration.app_id);
+ 
+     if (!agent_id.isEmpty()) {
+-        window->setWindowRole("derpbird-agent");
++        // Qt 6.12+ maps windowRole() to the Wayland xdg_session_v1 toplevel restore ID.
++        // Ephemeral agent windows must not share a session restore ID, or a second agent
++        // window triggers XDG_SESSION_V1_ERROR_NAME_IN_USE and terminates the browser.
++        if (!QGuiApplication::platformName().startsWith("wayland"))
++            window->setWindowRole("derpbird-agent");
+         window->setAttribute(Qt::WA_ShowWithoutActivating);
+         window->setWindowTitle("DerpBird");
+ #ifdef LADYBIRD_HAS_WAYLAND_CLIENT

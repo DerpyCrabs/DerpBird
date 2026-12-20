@@ -39,11 +39,14 @@ class DerpBirdChrome final : public QWidget
     , public WebView::SettingsObserver
     , private RemoteDownloadsObserver {
 public:
+    bool wants_client_frame() const;
+    void apply_client_frame();
     explicit DerpBirdChrome(BrowserWindow&);
     ~DerpBirdChrome() override;
-    void observe_tab(Tab&);
+    void observe_tab(Tab&, bool restore_workspace = true);
     void unobserve_tab(Tab&);
     void queue_snapshot();
+    void offer_credentials(Tab&, String origin, String username, String password);
     DerpBirdDialog& window_dialog() { return m_window_dialog; }
     void focus_address();
     void show_downloads();
@@ -125,6 +128,7 @@ private:
     QVector<ClosedPlacement> m_closed_placements;
     QHash<qlonglong, QPointer<Tab>> m_tree_tabs;
     void tab_settings_changed() override;
+    void config_variable_changed(WebView::ConfigVariableID) override;
     void resizeEvent(QResizeEvent*) override;
     void keyPressEvent(QKeyEvent*) override;
     bool eventFilter(QObject*, QEvent*) override;

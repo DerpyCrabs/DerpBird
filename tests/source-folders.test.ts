@@ -79,3 +79,31 @@ test('local style dependencies recompile on library changes and retain prior ins
   expect(writes).toBe(2);
   expect(snapshot.items[0].sections[0].css).toContain('green');
 });
+
+test('missing script roots retain installed scripts while available roots update and delete files', async () => {
+  const absent = 'a'.repeat(64), present = 'b'.repeat(64);
+  const old = { id, source, name: 'Folder script', enabled: false, fileAccessGranted: true, metadata: parseUserScript(source) };
+  const live = { ...old, id: 'folder_' + 'b'.repeat(64), sourceRoot: present };
+  const deleted = { ...live, id: 'folder_' + 'c'.repeat(64) };
+  const legacy = { ...old, id: 'folder_' + 'd'.repeat(64) };
+  let snapshot: ScriptSnapshot = { revision: 1, items: [{ ...old, sourceRoot: absent }, live, deleted, legacy] };
+  let missingRoots = [absent];
+  let writes = 0;
+  const port = {
+    folders: async () => decodeSourceFolders({ directories: ['/a', '/b'], missingRoots,
+      files: [{ ...live, source: source + 'void 1;' }, ...(missingRoots.length ? [] : [{ ...old, sourceRoot: absent, source: source + 'void 2;' }])] }),
+    list: async () => snapshot,
+    replace: async (next: ScriptSnapshot) => { writes++; snapshot = { ...next, revision: next.revision + 1 }; return snapshot; },
+  };
+  await syncScriptFolders(port);
+  expect(snapshot.items.map(item => item.id)).toEqual([id, legacy.id, live.id]);
+  expect(snapshot.items[0].fileAccessGranted).toBe(true);
+  expect(snapshot.items[2].source).toEndWith('void 1;');
+  await syncScriptFolders(port);
+  expect(writes).toBe(1);
+  missingRoots = [];
+  await syncScriptFolders(port);
+  expect(snapshot.items.map(item => item.id)).toEqual([live.id, id]);
+  expect(snapshot.items[1].source).toEndWith('void 2;');
+  expect(snapshot.items[1].enabled).toBe(false);
+});

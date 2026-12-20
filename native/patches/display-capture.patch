@@ -1,0 +1,529 @@
+diff --git i/Libraries/LibWeb/MediaCapture/MediaDevices.cpp w/Libraries/LibWeb/MediaCapture/MediaDevices.cpp
+index 8166524e8ae..abbbe5b2bd4 100644
+--- i/Libraries/LibWeb/MediaCapture/MediaDevices.cpp
++++ w/Libraries/LibWeb/MediaCapture/MediaDevices.cpp
+@@ -5,6 +5,9 @@
+  */
+ 
+ #include <AK/AnyOf.h>
++#include <LibCore/Notifier.h>
++#include <LibWeb/HTML/LocalNavigable.h>
++#include <unistd.h>
+ #include <AK/Hex.h>
+ #include <AK/Random.h>
+ #include <LibAudio/AudioDevices.h>
+@@ -64,6 +67,151 @@ static void resolve_media_stream_promise(WebIDL::Promise& promise, GC::Ref<Media
+     WebIDL::resolve_promise(promise, stream);
+ }
+ 
++static int (*request_display)(Web::PageClient&);
++
++void MediaDevices::set_display_request(int (*request)(Web::PageClient&))
++{
++    request_display = request;
++}
++
++// Only the portal helper has the PipeWire remote. WebContent receives packed I420
++// planes, with a three-word header (width, height, portal source type) per frame.
++class DisplaySource final : public VideoPictureSource {
++public:
++    explicit DisplaySource(int fd)
++        : m_fd(fd)
++        , m_read(Core::Notifier::construct(fd, Core::Notifier::Type::Read))
++    {
++        m_read->on_activation = [this] {
++            NonnullRefPtr protector = *this;
++            if (read_frame())
++                return;
++            close_channel();
++            if (auto callback = move(on_ready))
++                callback(false, 0, 0, false);
++            else
++                end_tracks_for_lost_source();
++        };
++    }
++
++    ~DisplaySource() override { close_channel(); }
++    Function<void(bool, u32, u32, bool)> on_ready;
++
++private:
++    void did_lose_last_track() override { close_channel(); }
++    void close_channel()
++    {
++        if (m_fd < 0)
++            return;
++        m_read->set_enabled(false);
++        close(exchange(m_fd, -1));
++    }
++
++    bool read_frame()
++    {
++        for (;;) {
++            Bytes bytes = { reinterpret_cast<u8*>(m_header), sizeof(m_header) };
++            if (m_picture)
++                bytes = m_plane == 0 ? m_picture->y() : m_plane == 1 ? m_picture->u() : m_picture->v();
++            auto count = read(m_fd, bytes.data() + m_offset, bytes.size() - m_offset);
++            if (count < 0)
++                return errno == EAGAIN || errno == EINTR;
++            if (count == 0)
++                return false;
++            m_offset += count;
++            if (m_offset != bytes.size())
++                continue;
++            m_offset = 0;
++            if (!m_picture) {
++                if (!m_header[0] || !m_header[1] || m_header[0] > 8192 || m_header[1] > 8192)
++                    return false;
++                auto result = Media::I420Picture::create(m_header[0], m_header[1]);
++                if (result.is_error())
++                    return false;
++                m_picture = result.release_value();
++                continue;
++            }
++            if (++m_plane < 3)
++                continue;
++            m_plane = 0;
++            if (auto callback = move(on_ready))
++                callback(true, m_header[0], m_header[1], m_header[2] == 2);
++            if (has_tracks())
++                deliver(m_picture.release_nonnull(), MonotonicTime::now());
++            return true;
++        }
++    }
++
++    int m_fd;
++    NonnullRefPtr<Core::Notifier> m_read;
++    u32 m_header[3] {};
++    size_t m_offset { 0 };
++    unsigned m_plane { 0 };
++    RefPtr<Media::I420Picture> m_picture;
++};
++
++void MediaDevices::get_display_media(Bindings::DisplayMediaOptions const& options, GC::Ref<WebIDL::Promise> promise)
++{
++    if (options.video.has<bool>() && !options.video.get<bool>()) {
++        WebIDL::reject_promise(promise, WebIDL::SimpleException { WebIDL::SimpleExceptionType::TypeError, "Display capture requires video"_utf16 });
++        return;
++    }
++    if (options.video.has<MediaTrackConstraints>()) {
++        auto const& video = options.video.get<MediaTrackConstraints>();
++        auto invalid = []<typename T, typename Range>(Optional<Variant<T, Range>> const& constraint) {
++            if (!constraint.has_value() || !constraint->template has<Range>())
++                return false;
++            auto const& range = constraint->template get<Range>();
++            return range.min.has_value() || range.exact.has_value();
++        };
++        if (video.advanced.has_value() || invalid(video.width) || invalid(video.height) || invalid(video.aspect_ratio) || invalid(video.frame_rate)) {
++            WebIDL::reject_promise(promise, WebIDL::SimpleException { WebIDL::SimpleExceptionType::TypeError, "Display capture does not accept advanced, min or exact constraints"_utf16 });
++            return;
++        }
++    }
++    auto& document = m_window->associated_document();
++    if (!get_user_media_can_proceed() || !m_window->has_transient_activation() || m_pending_display) {
++        WebIDL::reject_promise(promise, WebIDL::InvalidStateError::create("Display capture requires a focused page and user activation"_utf16));
++        return;
++    }
++    if (!request_display || !document.navigable() || document.navigable()->parent()
++        || !document.is_allowed_to_use_feature(DOM::PolicyControlledFeature::DisplayCapture)) {
++        WebIDL::reject_promise(promise, WebIDL::NotAllowedError::create("Display capture is not allowed in this document"_utf16));
++        return;
++    }
++    m_window->consume_user_activation();
++    auto fd = request_display(m_window->page().client());
++    if (fd < 0) {
++        WebIDL::reject_promise(promise, WebIDL::NotReadableError::create("Display capture is unavailable"_utf16));
++        return;
++    }
++    auto source = adopt_ref(*new DisplaySource(fd));
++    m_pending_display = source;
++    source->on_ready = [self = GC::Root(*this), promise = GC::Root(promise)](bool ready, u32 width, u32 height, bool window) {
++        auto opened = move(self->m_pending_display);
++        if (!self->m_window->associated_document().is_fully_active())
++            return;
++        HTML::TemporaryExecutionContext context { WebIDL::promise_relevant_settings_object(*promise), HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
++        if (!ready) {
++            WebIDL::reject_promise(*promise, WebIDL::NotAllowedError::create("Display capture cancelled or unavailable"_utf16));
++            return;
++        }
++        auto stream = MediaStream::create();
++        auto track = MediaStreamTrack::create(MediaStreamTrackKind::Video, window ? "Window"_utf16 : "Screen"_utf16);
++        MediaTrackSettings settings;
++        settings.display_surface = window ? "window"_utf16 : "monitor"_utf16;
++        settings.width = width;
++        settings.height = height;
++        settings.aspect_ratio = static_cast<double>(width) / height;
++        track->set_settings(move(settings));
++        track->set_media_devices({}, *self, {});
++        track->set_video_picture_source(opened.release_nonnull());
++        stream->add_track(track);
++        self->m_media_stream_track_sources.append(track);
++        resolve_media_stream_promise(*promise, stream);
++    };
++}
++
+ static void resolve_media_device_info_list_promise(WebIDL::Promise& promise, GC::RootVector<GC::Ref<MediaDeviceInfo>> const& result_list)
+ {
+     WebIDL::resolve_promise<MediaDeviceInfo>(promise, result_list.span());
+@@ -227,7 +375,8 @@ bool MediaDevices::has_live_device_of_kind(Utf16FlyString const& kind) const
+ {
+     for (auto const& weak_track : m_media_stream_track_sources) {
+         auto track = weak_track.ptr();
+-        if (track && track->track_ready_state() == MediaStreamTrackState::Live && track->is_video() == (kind == VIDEO_INPUT_KIND))
++        if (track && !track->get_settings().display_surface.has_value()
++            && track->track_ready_state() == MediaStreamTrackState::Live && track->is_video() == (kind == VIDEO_INPUT_KIND))
+             return true;
+     }
+     return false;
+@@ -1213,6 +1362,8 @@ void MediaDevices::end_tracks_of_removed_devices()
+         auto track = weak_track.ptr();
+         if (!track || track->track_ready_state() == MediaStreamTrackState::Ended)
+             return true;
++        if (track->get_settings().display_surface.has_value())
++            return false;
+         auto device_id = track->device_id();
+         auto const& present_device_ids = track->is_video() ? present_camera_ids : present_microphone_ids;
+         if (!device_id.has_value() || present_device_ids.contains_slow(device_id.value()))
+@@ -1248,6 +1399,8 @@ void MediaDevices::end_tracks_without_permission()
+ 
+ bool MediaDevices::may_capture_for(MediaStreamTrack const& track) const
+ {
++    if (track.get_settings().display_surface.has_value())
++        return true;
+     auto& settings = HTML::relevant_settings_object(*m_window);
+     auto name = track.is_video() ? Web::Permissions::PermissionName::Camera : Web::Permissions::PermissionName::Microphone;
+     return PermissionsAPI::permission_state(name, settings) == PermissionsAPI::PermissionState::Granted;
+@@ -1295,6 +1448,7 @@ void MediaDevices::end_tracks(GC::RootVector<GC::Ref<MediaStreamTrack>> tracks_t
+ // https://w3c.github.io/mediacapture-main/#dfn-stop-all-sources
+ void MediaDevices::stop_all_sources()
+ {
++    m_pending_display = nullptr;
+     // 1. For each MediaStreamTrack object track whose relevant global object is globalObject, set track's
+     //    [[ReadyState]] to "ended".
+     // 2. If globalObject is a Window, then for each source in globalObject's associated
+diff --git i/Libraries/LibWeb/MediaCapture/MediaDevices.h w/Libraries/LibWeb/MediaCapture/MediaDevices.h
+index aa8aca2eb20..08c57708b51 100644
+--- i/Libraries/LibWeb/MediaCapture/MediaDevices.h
++++ w/Libraries/LibWeb/MediaCapture/MediaDevices.h
+@@ -6,6 +6,7 @@
+ 
+ #pragma once
+ 
++#include <AK/Time.h>
+ #include <AK/HashMap.h>
+ #include <AK/HashTable.h>
+ #include <AK/Optional.h>
+@@ -16,6 +17,8 @@
+ #include <LibGC/Forward.h>
+ #include <LibGC/Root.h>
+ #include <LibGC/Weak.h>
++#include <LibWeb/Export.h>
++#include <LibWeb/MediaCapture/VideoPictureSource.h>
+ #include <LibWeb/Bindings/MediaStreamConstraints.h>
+ #include <LibWeb/DOM/EventTarget.h>
+ #include <LibWeb/DOM/IDLEventListener.h>
+@@ -68,6 +71,8 @@ public:
+ 
+     MediaTrackSupportedConstraints get_supported_constraints();
+     void enumerate_devices(GC::Ref<WebIDL::Promise>);
++    WEB_API static void set_display_request(int (*)(Web::PageClient&));
++    void get_display_media(Bindings::DisplayMediaOptions const&, GC::Ref<WebIDL::Promise>);
+     void get_user_media(Optional<MediaStreamConstraints> const& constraints, GC::Ref<WebIDL::Promise>);
+ 
+ private:
+@@ -158,6 +163,7 @@ private:
+     bool m_can_expose_microphone_info { false };
+     // [[mediaStreamTrackSources]]
+     // FIXME: Replace the tracks with concrete source objects when MediaCapture source modeling lands.
++    RefPtr<VideoPictureSource> m_pending_display;
+     Vector<GC::Weak<MediaStreamTrack>> m_media_stream_track_sources;
+     Vector<PendingEnumerateDevicesRequest> m_pending_enumerate_devices_requests;
+     Vector<PendingGetUserMediaRequest> m_pending_get_user_media_requests;
+diff --git i/Libraries/LibWeb/MediaCapture/MediaDevices.idl w/Libraries/LibWeb/MediaCapture/MediaDevices.idl
+index 7d9b7da33b5..0c2106945a9 100644
+--- i/Libraries/LibWeb/MediaCapture/MediaDevices.idl
++++ w/Libraries/LibWeb/MediaCapture/MediaDevices.idl
+@@ -6,5 +6,6 @@ interface MediaDevices : EventTarget {
+     // https://w3c.github.io/mediacapture-main/#dom-mediadevices-getsupportedconstraints
+     // Returns a dictionary whose members are the constrainable properties known to the User Agent.
+     MediaTrackSupportedConstraints getSupportedConstraints();
++    [CreatesPromise] Promise<MediaStream> getDisplayMedia(optional DisplayMediaOptions options = {});
+     [CreatesPromise] Promise<MediaStream> getUserMedia(optional MediaStreamConstraints constraints = {});
+ };
+diff --git i/Libraries/LibWeb/MediaCapture/MediaStreamConstraints.idl w/Libraries/LibWeb/MediaCapture/MediaStreamConstraints.idl
+index 9022f2a3434..cb37e95c16a 100644
+--- i/Libraries/LibWeb/MediaCapture/MediaStreamConstraints.idl
++++ w/Libraries/LibWeb/MediaCapture/MediaStreamConstraints.idl
+@@ -71,6 +71,11 @@ dictionary MediaTrackConstraints : MediaTrackConstraintSet {
+ };
+ 
+ // https://w3c.github.io/mediacapture-main/#mediastreamconstraints
++dictionary DisplayMediaOptions {
++    (boolean or MediaTrackConstraints) video = true;
++    (boolean or MediaTrackConstraints) audio = false;
++};
++
+ dictionary MediaStreamConstraints {
+     (boolean or MediaTrackConstraints) video = false;
+     (boolean or MediaTrackConstraints) audio = false;
+@@ -118,6 +123,7 @@ dictionary MediaTrackCapabilities {
+ 
+ // https://w3c.github.io/mediacapture-main/#dom-mediatracksettings
+ dictionary MediaTrackSettings {
++    DOMString displaySurface;
+     unsigned long width;
+     unsigned long height;
+     double aspectRatio;
+diff --git i/Libraries/LibWeb/MediaCapture/MediaStreamTrack.cpp w/Libraries/LibWeb/MediaCapture/MediaStreamTrack.cpp
+index a79c2dad0e1..328530077ba 100644
+--- i/Libraries/LibWeb/MediaCapture/MediaStreamTrack.cpp
++++ w/Libraries/LibWeb/MediaCapture/MediaStreamTrack.cpp
+@@ -485,6 +485,11 @@ void MediaStreamTrack::deliver_video_picture(NonnullRefPtr<Media::I420Picture> p
+     if (m_state != MediaStreamTrackState::Live)
+         return;
+     auto size_changed = !m_last_video_picture || m_last_video_picture->width() != picture->width() || m_last_video_picture->height() != picture->height();
++    if (size_changed && m_settings.display_surface.has_value()) {
++        m_settings.width = picture->width();
++        m_settings.height = picture->height();
++        m_settings.aspect_ratio = static_cast<double>(picture->width()) / picture->height();
++    }
+     m_last_video_picture = move(picture);
+     // The sinks of a disabled track are given no pictures, so they hear of their size this way.
+     if (!m_enabled && size_changed)
+diff --git i/Libraries/LibWebCommon/PermissionsPolicy/PermissionsPolicy.cpp w/Libraries/LibWebCommon/PermissionsPolicy/PermissionsPolicy.cpp
+index d3358568b6e..50b905d3bcc 100644
+--- i/Libraries/LibWebCommon/PermissionsPolicy/PermissionsPolicy.cpp
++++ w/Libraries/LibWebCommon/PermissionsPolicy/PermissionsPolicy.cpp
+@@ -22,6 +22,8 @@ StringView policy_controlled_feature_token(PolicyControlledFeature feature)
+         return "camera"sv;
+     case PolicyControlledFeature::CrossOriginIsolated:
+         return "cross-origin-isolated"sv;
++    case PolicyControlledFeature::DisplayCapture:
++        return "display-capture"sv;
+     case PolicyControlledFeature::EncryptedMedia:
+         return "encrypted-media"sv;
+     case PolicyControlledFeature::FocusWithoutUserActivation:
+@@ -65,6 +67,7 @@ DefaultAllowlist default_allowlist(PolicyControlledFeature feature)
+     case PolicyControlledFeature::Camera:
+     // https://html.spec.whatwg.org/multipage/infrastructure.html#cross-origin-isolated-feature
+     case PolicyControlledFeature::CrossOriginIsolated:
++    case PolicyControlledFeature::DisplayCapture:
+     // https://w3c.github.io/encrypted-media/#permissions-policy-integration
+     case PolicyControlledFeature::EncryptedMedia:
+     // https://fullscreen.spec.whatwg.org/#permissions-policy-integration
+diff --git i/Libraries/LibWebCommon/PermissionsPolicy/PermissionsPolicy.h w/Libraries/LibWebCommon/PermissionsPolicy/PermissionsPolicy.h
+index a935d68d2c2..ae6c50fcc0b 100644
+--- i/Libraries/LibWebCommon/PermissionsPolicy/PermissionsPolicy.h
++++ w/Libraries/LibWebCommon/PermissionsPolicy/PermissionsPolicy.h
+@@ -35,9 +35,10 @@ enum class PolicyControlledFeature : u8 {
+     PublickeyCredentialsCreate,
+     PublickeyCredentialsGet,
+     WindowManagement,
++    DisplayCapture,
+ };
+ 
+-static constexpr size_t supported_feature_count = to_underlying(PolicyControlledFeature::WindowManagement) + 1;
++static constexpr size_t supported_feature_count = to_underlying(PolicyControlledFeature::DisplayCapture) + 1;
+ 
+ WEBCOMMON_API StringView policy_controlled_feature_token(PolicyControlledFeature);
+ WEBCOMMON_API Optional<PolicyControlledFeature> policy_controlled_feature_from_token(StringView);
+diff --git i/Libraries/LibWebView/ViewImplementation.h w/Libraries/LibWebView/ViewImplementation.h
+index bb9ec520435..56f3c894163 100644
+--- i/Libraries/LibWebView/ViewImplementation.h
++++ w/Libraries/LibWebView/ViewImplementation.h
+@@ -863,6 +863,7 @@ public:
+     // keeps. The answer is nothing when the user gives none.
+     Function<void(PinPromptReason, String const& rp_id, Function<void(Optional<String>)> on_pin)> on_request_pin;
+     Function<void(PasskeyMessage, String const& rp_id)> on_show_passkey_message;
++    Function<void(IPC::File)> on_display_capture;
+     Function<void(TabIndicator, bool visible)> on_tab_indicator_change;
+     Function<void(Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles)> on_request_file_picker;
+     Function<void(Gfx::IntPoint position, Utf16String const& message)> on_show_validation_message;
+diff --git i/Libraries/LibWebView/WebContentClient.cpp w/Libraries/LibWebView/WebContentClient.cpp
+index 5cc42e2fff2..65e7244e289 100644
+--- i/Libraries/LibWebView/WebContentClient.cpp
++++ w/Libraries/LibWebView/WebContentClient.cpp
+@@ -55,8 +55,28 @@
+ #include <LibWebView/WebUI.h>
+ #include <LibWebView/WorkerAgentManager.h>
+ 
++#include <sys/socket.h>
++#include <fcntl.h>
++
+ namespace WebView {
+ 
++Messages::WebContentClient::DidRequestDisplayCaptureResponse WebContentClient::did_request_display_capture(Web::PageId id)
++{
++    auto* owner = page(id);
++    if (!owner || !owner->is_open() || !owner->view().on_display_capture
++        || !owner->hosts_a_document_allowed_to_use(Web::PermissionsPolicy::PolicyControlledFeature::DisplayCapture))
++        return Optional<IPC::File> {};
++    int pair[2];
++    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) < 0)
++        return Optional<IPC::File> {};
++    auto reader = IPC::File::adopt_fd(pair[0]);
++    auto writer = IPC::File::adopt_fd(pair[1]);
++    if (fcntl(reader.fd(), F_SETFL, O_NONBLOCK) < 0)
++        return Optional<IPC::File> {};
++    owner->view().on_display_capture(move(writer));
++    return Optional<IPC::File> { move(reader) };
++}
++
+ Messages::WebContentClient::DidRequestFileSystemOperationResponse WebContentClient::did_request_file_system_operation(Web::PageId page_id, Web::HTML::EnvironmentId environment_id, Web::FileSystem::Request request)
+ {
+     if (auto* page = this->page(page_id))
+diff --git i/Libraries/LibWebView/WebContentClient.h w/Libraries/LibWebView/WebContentClient.h
+index 956be0799c9..c1989159410 100644
+--- i/Libraries/LibWebView/WebContentClient.h
++++ w/Libraries/LibWebView/WebContentClient.h
+@@ -96,6 +96,7 @@ public:
+     static size_t client_count() { return clients().size(); }
+     static Optional<WebContentClient&> client_for_compositor_context_id(Web::CompositorContextId);
+ 
++    virtual Messages::WebContentClient::DidRequestDisplayCaptureResponse did_request_display_capture(Web::PageId) override;
+     virtual Messages::WebContentClient::DidRequestFileSystemOperationResponse did_request_file_system_operation(Web::PageId page_id, Web::HTML::EnvironmentId environment_id, Web::FileSystem::Request request) override;
+     virtual Messages::WebContentClient::DidAddBlobUrlEntryResponse did_add_blob_url_entry(Web::PageId page_id, Web::HTML::EnvironmentId environment_id, Utf16String url, Web::FileAPI::SerializedBlobURLEntry entry) override;
+     virtual void did_remove_blob_url_entries(Web::PageId page_id, Web::HTML::EnvironmentId environment_id, Vector<Utf16String> urls) override;
+diff --git i/Services/Hub/HubClient.ipc w/Services/Hub/HubClient.ipc
+index e7f4654763f..527e481e094 100644
+--- i/Services/Hub/HubClient.ipc
++++ w/Services/Hub/HubClient.ipc
+@@ -429,6 +429,7 @@ endpoint HubClient
+     view_cancel_permission_prompt(u64 view_id, WebView::PermissionPromptRequest request) =|
+     view_request_paste_confirmation(u64 view_id, u64 answer_id) =|
+     view_cancel_paste_confirmation(u64 view_id) =|
++    view_display_capture(u64 view_id, IPC::File channel) =|
+     view_tab_indicator_change(u64 view_id, WebView::TabIndicator indicator, bool visible) =|
+     view_request_file_picker(u64 view_id, Web::HTML::FileFilter accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple_files) =|
+     view_show_validation_message(u64 view_id, Gfx::IntPoint position, Utf16String message) =|
+diff --git i/Services/Hub/View.cpp w/Services/Hub/View.cpp
+index d48e7de94ae..ba0337455e4 100644
+--- i/Services/Hub/View.cpp
++++ w/Services/Hub/View.cpp
+@@ -673,6 +673,11 @@ void View::forward_callbacks_to_ui(bool is_tab)
+             ui->async_view_cancel_paste_confirmation(view_id());
+     };
+ 
++    on_display_capture = [this](IPC::File channel) {
++        if (auto* ui = ConnectionFromUI::the())
++            ui->async_view_display_capture(view_id(), move(channel));
++    };
++
+     on_tab_indicator_change = [this](auto const&... arguments) {
+         if (auto* ui = ConnectionFromUI::the()) {
+             flush_state_to_ui();
+diff --git i/Services/WebContent/PageClient.cpp w/Services/WebContent/PageClient.cpp
+index f6fe8bc5c4c..f4e138f5dc0 100644
+--- i/Services/WebContent/PageClient.cpp
++++ w/Services/WebContent/PageClient.cpp
+@@ -1,3 +1,4 @@
++#include <LibWeb/MediaCapture/MediaDevices.h>
+ #include <LibWeb/Page/DerpBirdCredentialFields.h>
+ #include <LibWeb/WebDriver/ElementReference.h>
+ /*
+@@ -196,6 +197,13 @@ PageClient::PageClient(PageHost& owner, Web::PageId id, Optional<Web::HTML::Cros
+     , m_pending_root_navigable_id(pending_root_navigable_id)
+     , m_network_activity_observers(Web::HTML::surrounding_agent().network_activity_observers)
+ {
++    Web::MediaCapture::MediaDevices::set_display_request([](Web::PageClient& base) {
++        auto& page = static_cast<PageClient&>(base);
++        auto reply = page.client().send_sync_but_allow_failure<Messages::WebContentClient::DidRequestDisplayCapture>(page.m_id);
++        if (!reply || !reply->channel().has_value())
++            return -1;
++        return reply->channel()->take_fd();
++    });
+     setup_palette();
+ 
+     // A hover of the render clock asks for its cursor on the Render thread, as the main thread does on its own: both
+diff --git i/Services/WebContent/WebContentClient.ipc w/Services/WebContent/WebContentClient.ipc
+index e1cbadcd51d..c91829bc99b 100644
+--- i/Services/WebContent/WebContentClient.ipc
++++ w/Services/WebContent/WebContentClient.ipc
+@@ -92,6 +92,7 @@ endpoint WebContentClient routed by Web::PageId page_id
+ 
+     [NotRouted] did_add_blob_url_entry(Web::PageId page_id, Web::HTML::EnvironmentId environment_id, Utf16String url, Web::FileAPI::SerializedBlobURLEntry entry) => (URL::BlobURLEntry::Token token)
+     [NotRouted] did_remove_blob_url_entries(Web::PageId page_id, Web::HTML::EnvironmentId environment_id, Vector<Utf16String> urls) => ()
++    [NotRouted] did_request_display_capture(Web::PageId page_id) => (Optional<IPC::File> channel)
+     [NotRouted] did_request_file_system_operation(Web::PageId page_id, Web::HTML::EnvironmentId environment_id, Web::FileSystem::Request request) => (Web::FileSystem::Response response)
+     did_request_blob_url_entry(Utf16String url, Optional<URL::BlobURLEntry::Token> token) => (Optional<Web::FileAPI::SerializedBlobURLEntry> entry)
+     did_retain_blob_url_token(Web::HTML::CrossProcessId navigable_id, URL::BlobURLEntry::Token token) =|
+diff --git i/UI/Qt/HubConnection.cpp w/UI/Qt/HubConnection.cpp
+index d2ea42c80c4..a3067dafd4f 100644
+--- i/UI/Qt/HubConnection.cpp
++++ w/UI/Qt/HubConnection.cpp
+@@ -6,6 +6,11 @@
+ 
+ #include <AK/JsonValue.h>
+ #include <LibCore/Promise.h>
++#include <QProcess>
++#include <UI/Qt/BrowserWindow.h>
++#include <UI/Qt/DerpBirdChrome.h>
++#include <fcntl.h>
++#include <unistd.h>
+ #include <QTimer>
+ #include <QApplication>
+ #include <QClipboard>
+@@ -1335,6 +1340,40 @@ void HubConnection::view_cancel_paste_confirmation(u64 view_id)
+         view->on_cancel_paste_confirmation();
+ }
+ 
++void HubConnection::view_display_capture(u64 view_id, IPC::File channel)
++{
++    auto* view = RemoteView::find(view_id);
++    if (!view || !view->widget().isVisible() || !view->widget().isActiveWindow())
++        return;
++    auto* window = qobject_cast<BrowserWindow*>(view->widget().window());
++    if (!window || !window->derpbird_chrome())
++        return;
++    auto* chrome = window->derpbird_chrome();
++    auto* process = new QProcess(chrome);
++    QObject::connect(&view->widget(), &QObject::destroyed, process, &QProcess::closeWriteChannel);
++    process->setProcessChannelMode(QProcess::ForwardedErrorChannel);
++    process->setChildProcessModifier([fd = channel.fd()] {
++        if (dup2(fd, 3) < 0 || fcntl(3, F_SETFD, 0) < 0)
++            _exit(1);
++    });
++    QObject::connect(process, &QProcess::readyReadStandardOutput, chrome, [chrome, process] {
++        if (process->readAllStandardOutput().contains("ready")) {
++            process->setObjectName("displayCapture");
++            chrome->queue_snapshot();
++        }
++    });
++    QObject::connect(process, &QProcess::finished, chrome, [chrome, process] {
++        process->setObjectName({});
++        chrome->queue_snapshot();
++    });
++    QObject::connect(process, &QProcess::finished, process, &QObject::deleteLater);
++    QObject::connect(process, &QProcess::errorOccurred, process, [process](auto error) {
++        if (error == QProcess::FailedToStart)
++            process->deleteLater();
++    });
++    process->start(QCoreApplication::applicationDirPath() + "/../libexec/DisplayCapture", QStringList {});
++}
++
+ void HubConnection::view_tab_indicator_change(u64 view_id, WebView::TabIndicator indicator, bool visible)
+ {
+     if (auto* view = RemoteView::find(view_id); view && view->on_tab_indicator_change)
+diff --git i/UI/Qt/HubConnection.h w/UI/Qt/HubConnection.h
+index 41fd9f99c16..d66c002060d 100644
+--- i/UI/Qt/HubConnection.h
++++ w/UI/Qt/HubConnection.h
+@@ -258,6 +258,7 @@ private:
+     virtual void view_cancel_permission_prompt(u64 view_id, WebView::PermissionPromptRequest request) override;
+     virtual void view_request_paste_confirmation(u64 view_id, u64 answer_id) override;
+     virtual void view_cancel_paste_confirmation(u64 view_id) override;
++    virtual void view_display_capture(u64 view_id, IPC::File channel) override;
+     virtual void view_tab_indicator_change(u64 view_id, WebView::TabIndicator indicator, bool visible) override;
+     virtual void view_request_file_picker(u64 view_id, Web::HTML::FileFilter accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple_files) override;
+     virtual void view_show_validation_message(u64 view_id, Gfx::IntPoint position, Utf16String message) override;
+diff --git i/UI/Qt/RemoteView.h w/UI/Qt/RemoteView.h
+index 041a8f6dfb2..fbee822a9ef 100644
+--- i/UI/Qt/RemoteView.h
++++ w/UI/Qt/RemoteView.h
+@@ -84,6 +84,7 @@ public:
+ 
+     // Shows the view that the Hub has made, if any, or else makes a new one.
+     RemoteView(QWidget&, Optional<u64> view_id, Hub::View::InitialState);
++    QWidget& widget() { return m_widget; }
+     virtual ~RemoteView();
+ 
+     static RemoteView* find(u64 view_id);

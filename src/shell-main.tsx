@@ -178,7 +178,7 @@ const stopSplitInteractions = observeSplitInteractions(document, controller, tab
 const stopSidebarResize = observeSidebarResize(document, controller.previewSidebarWidth, controller.setSidebarWidth);
 document.body.classList.add('native-shell');
 const stopChrome=mountBrowserChrome(controller);
-const downloads = createDownloadMenu([], (action, id) => controller.send({type:'download.action', action, id}));
+const downloads = createDownloadMenu([], (action, id) => controller.send({type:'download.action', action, id}), 'when-used');
 let previousDownloads: ReturnType<typeof controller.state>['browser']['downloads'];
 function updateDownloads() {
   const files = controller.state().browser.downloads;

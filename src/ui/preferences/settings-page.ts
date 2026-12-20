@@ -3,7 +3,7 @@ import uiStyles from '@derpycrabs/ui/styles.css?inline';
 import layout from '../design/settings.css?inline';
 import study from './study.css?inline';
 import controls from './shared-controls.css?inline';
-import type { Command, ShellPreferences } from '../../browser/protocol';
+import type { Command, ShellPreferences, VideoSuperResolutionMode } from '../../browser/protocol';
 import type { Workspaces } from '../../browser/workspaces';
 
 const get = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector<T>(s)!;
@@ -23,6 +23,7 @@ export function bindShellSettings(shell: SettingsShell) {
     return spaces.items.find((space) => space.id === spaces.active)!;
   };
   const widthSelect = get<HTMLSelectElement>('#sidebar-width');
+  const vsrSelect = document.querySelector<HTMLSelectElement>('#video-super-resolution');
   const customWidth = document.createElement('option');
   let workspaceKey = '';
   function syncShell() {
@@ -30,6 +31,10 @@ export function bindShellSettings(shell: SettingsShell) {
       spaces = current.browser.workspaces!;
     get<HTMLInputElement>('#always-close').checked = current.browser.preferences.alwaysClose !== false;
     get<HTMLInputElement>('#wrap-tabs').checked = current.wrapTabs;
+    if (vsrSelect) {
+      const mode = current.browser.preferences.videoSuperResolution ?? 'adaptive';
+      if (vsrSelect.value !== mode) vsrSelect.value = mode;
+    }
     const width = String(current.sidebarWidth);
     if (customWidth.value !== width) customWidth.remove();
     if (widthSelect.value !== width) {
@@ -77,6 +82,13 @@ export function bindShellSettings(shell: SettingsShell) {
     shell.setWrapTabs((event.currentTarget as HTMLInputElement).checked);
   widthSelect.onchange = (event) =>
     shell.setSidebarWidth(Number((event.currentTarget as HTMLSelectElement).value));
+  if (vsrSelect) {
+    vsrSelect.onchange = (event) =>
+      shell.send({
+        type: 'shell.set-video-super-resolution',
+        mode: (event.currentTarget as HTMLSelectElement).value as VideoSuperResolutionMode,
+      });
+  }
   const workspaceDialog = get<HTMLDialogElement>('#workspace-dialog');
   document.body.append(workspaceDialog);
   const workspaceName = get<HTMLInputElement>('#workspace-name');

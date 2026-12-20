@@ -1,0 +1,803 @@
+diff --git a/Libraries/LibFetch/Fetch/Fetching/EngineFetching.h b/Libraries/LibFetch/Fetch/Fetching/EngineFetching.h
+index f9116b4..476b16c 100644
+--- a/Libraries/LibFetch/Fetch/Fetching/EngineFetching.h
++++ b/Libraries/LibFetch/Fetch/Fetching/EngineFetching.h
+@@ -13,6 +13,7 @@
+ #include <LibCore/ImmutableBytes.h>
+ #include <LibFetch/ContentSecurityPolicy/FetchIntegration.h>
+ #include <LibFetch/Export.h>
++#include <LibWebCommon/HTML/CrossProcessId.h>
+ #include <LibFetch/Fetch/Engine/FetchEngineRecord.h>
+ #include <LibFetch/Fetch/Infrastructure/NetworkPartitionKey.h>
+ #include <LibHTTP/Cookie/IncludeCredentials.h>
+@@ -32,6 +33,10 @@ namespace Web::Fetch::Fetching {
+ 
+ class PendingResponse;
+ 
++using BasicPrompt = void (*)(HTML::CrossProcessId, URL::URL const&, bool, Function<void(Optional<String>)>);
++using BasicSuccess = void (*)(HTML::CrossProcessId, URL::URL const&, String, String);
++FETCH_API void set_basic_authentication_callbacks(BasicPrompt, BasicSuccess);
++
+ // https://fetch.spec.whatwg.org/#http-network-or-cache-fetch
+ // If the sum of contentLength and inflightKeepaliveBytes is greater than 64 kibibytes, then return a network error.
+ constexpr auto keepalive_maximum_size = 64 * KiB;
+@@ -66,7 +71,7 @@ NonnullRefPtr<PendingResponse> http_fetch(Infrastructure::FetchParams const&, Ma
+ using RedirectHopPreparation = Variant<NonnullRefPtr<Infrastructure::Response>, Recursive>;
+ [[nodiscard]] FETCH_API RedirectHopPreparation prepare_redirect_hop(Infrastructure::FetchParams const&, Infrastructure::Response&);
+ FETCH_API NonnullRefPtr<PendingResponse> http_redirect_fetch(Infrastructure::FetchParams const&, Infrastructure::Response&);
+-NonnullRefPtr<PendingResponse> http_network_or_cache_fetch(Infrastructure::FetchParams const&, IsAuthenticationFetch is_authentication_fetch = IsAuthenticationFetch::No, IsNewConnectionFetch is_new_connection_fetch = IsNewConnectionFetch::No);
++NonnullRefPtr<PendingResponse> http_network_or_cache_fetch(Infrastructure::FetchParams const&, IsAuthenticationFetch is_authentication_fetch = IsAuthenticationFetch::No, IsNewConnectionFetch is_new_connection_fetch = IsNewConnectionFetch::No, Optional<String> authorization = {}, String challenge = {});
+ NonnullRefPtr<PendingResponse> nonstandard_resource_loader_file_or_http_network_fetch(Infrastructure::FetchParams const&, HTTP::Cookie::IncludeCredentials include_credentials = HTTP::Cookie::IncludeCredentials::No, IsNewConnectionFetch is_new_connection_fetch = IsNewConnectionFetch::No, Optional<Utf16String> http_cache = {});
+ NonnullRefPtr<PendingResponse> cors_preflight_fetch(Infrastructure::FetchParams const&);
+ // Stopping the transport ends the load, and cancels the channel if it is open or still holds unread bytes.
+diff --git a/Libraries/LibFetch/Fetch/Fetching/Fetching.cpp b/Libraries/LibFetch/Fetch/Fetching/Fetching.cpp
+index e4c0467..cec5237 100644
+--- a/Libraries/LibFetch/Fetch/Fetching/Fetching.cpp
++++ b/Libraries/LibFetch/Fetch/Fetching/Fetching.cpp
+@@ -1684,6 +1684,15 @@ NonnullRefPtr<PendingResponse> http_redirect_fetch(Infrastructure::FetchParams c
+     return recursive_main_fetch(fetch_params, engine_violation_reporter(engine_record, request), engine_record.known_hsts_host_provider());
+ }
+ 
++static BasicPrompt s_basic_prompt;
++static BasicSuccess s_basic_success;
++
++void set_basic_authentication_callbacks(BasicPrompt prompt, BasicSuccess success)
++{
++    s_basic_prompt = prompt;
++    s_basic_success = success;
++}
++
+ enum class AuthenticationHandled {
+     No,
+     Yes,
+@@ -1708,21 +1717,39 @@ static void process_http_network_or_cache_response(Infrastructure::FetchParams c
+     //         scheme we can handle with a username/password prompt (Basic or Digest).
+     //         Other schemes like PrivateToken (RFC 9577) are not user-prompt-based and should
+     //         not trigger credential prompting or request retries.
++    bool can_prompt = s_basic_prompt && request->mode() == Infrastructure::Request::Mode::Navigate
++        && !request->derpbird_subframe_navigation && request->traversable_for_user_prompts().has<HTML::CrossProcessId>()
++        && !request->header_list()->contains("Authorization"sv) && !request->current_url().includes_credentials();
++    bool basic_challenge = false;
+     auto www_authenticate_has_credential_based_scheme = [&] {
+-        auto www_authenticate = response->header_list()->get("WWW-Authenticate"sv);
+-        if (!www_authenticate.has_value())
++        auto field = response->header_list()->get("WWW-Authenticate"sv);
++        if (!field.has_value())
+             return false;
+-        // The value is a comma-separated list of challenges. Each challenge starts with a scheme name.
+-        // We check if any of the schemes are ones we can handle with a username/password prompt.
+-        auto value = *www_authenticate;
+-        for (auto challenge : value.view().split_view(',')) {
+-            auto trimmed = challenge.trim_whitespace();
+-            auto space_index = trimmed.find(' ');
+-            auto scheme = space_index.has_value() ? trimmed.substring_view(0, *space_index) : trimmed;
+-            if (scheme.equals_ignoring_ascii_case("Basic"sv) || scheme.equals_ignoring_ascii_case("Digest"sv))
+-                return true;
++        // A comma inside a quoted realm does not begin a new challenge.
++        auto value = field->view();
++        bool digest = false;
++        bool quoted = false;
++        size_t start = 0;
++        for (size_t i = 0; i <= value.length(); ++i) {
++            if (i < value.length()) {
++                if (quoted && value[i] == '\\') {
++                    ++i;
++                    continue;
++                }
++                if (value[i] == '"')
++                    quoted = !quoted;
++                if (quoted || value[i] != ',')
++                    continue;
++            }
++            auto challenge = value.substring_view(start, i - start).trim_whitespace();
++            start = i + 1;
++            auto scheme = challenge.substring_view(0, challenge.find_any_of(" \t"sv).value_or(challenge.length()));
++            if (scheme.equals_ignoring_ascii_case("Basic"sv))
++                basic_challenge = true;
++            if (scheme.equals_ignoring_ascii_case("Digest"sv))
++                digest = true;
+         }
+-        return false;
++        return basic_challenge || digest;
+     };
+ 
+     if (response->status() == 401
+@@ -1748,7 +1775,7 @@ static void process_http_network_or_cache_response(Infrastructure::FetchParams c
+         }
+ 
+         // 3. If request’s use-URL-credentials flag is unset or isAuthenticationFetch is true, then:
+-        if (!request->use_url_credentials() || is_authentication_fetch == IsAuthenticationFetch::Yes) {
++        if (!request->use_url_credentials() || !request->current_url().includes_credentials() || is_authentication_fetch == IsAuthenticationFetch::Yes) {
+             // 1. If fetchParams is canceled, then return the appropriate network error for fetchParams.
+             if (fetch_params.is_canceled()) {
+                 fetch_params.discard_response_body(*response);
+@@ -1776,13 +1803,27 @@ static void process_http_network_or_cache_response(Infrastructure::FetchParams c
+                 report_network_phase(fetch_params, Engine::NetworkPhase::AuthRequired, response.ptr());
+             }
+ 
+-            // FIXME: 2. Let username and password be the result of prompting the end user for a username and password,
+-            //           respectively, in request’s window.
+-            // FIXME: 3. Set the username given request’s current URL and username.
+-            // FIXME: 4. Set the password given request’s current URL and password.
+-            fetch_params.discard_response_body(*response);
+-            dbgln("Fetch: Username/password prompt is not implemented. Aborting the request.");
+-            returned_pending_response->resolve(Infrastructure::Response::aborted_network_error());
++            if (!can_prompt || !basic_challenge) {
++                returned_pending_response->resolve(response);
++                return;
++            }
++
++            auto challenge = String::from_utf8(response->header_list()->get("WWW-Authenticate"sv)->view()).value_or(String {});
++            s_basic_prompt(request->traversable_for_user_prompts().get<HTML::CrossProcessId>(), request->current_url(), is_authentication_fetch == IsAuthenticationFetch::Yes,
++                [fetch_params = NonnullRefPtr { fetch_params }, returned_pending_response, response, challenge](Optional<String> authorization) {
++                    if (fetch_params->is_canceled()) {
++                        fetch_params->discard_response_body(*response);
++                        returned_pending_response->resolve(Infrastructure::Response::appropriate_network_error(*fetch_params));
++                    } else if (!authorization.has_value()) {
++                        returned_pending_response->resolve(response);
++                    } else {
++                        fetch_params->discard_response_body(*response);
++                        auto retry = http_network_or_cache_fetch(*fetch_params, IsAuthenticationFetch::Yes, IsNewConnectionFetch::No, move(authorization), challenge);
++                        retry->when_loaded([returned_pending_response](NonnullRefPtr<Infrastructure::Response> result) {
++                            returned_pending_response->resolve(move(result));
++                        });
++                    }
++                });
+             return;
+         }
+ 
+@@ -1841,22 +1882,16 @@ static void process_http_network_or_cache_response(Infrastructure::FetchParams c
+             inner_pending_response = http_network_or_cache_fetch(*fetch_params, is_authentication_fetch, IsNewConnectionFetch::Yes);
+         }
+ 
+-        inner_pending_response->when_loaded([returned_pending_response, is_authentication_fetch](NonnullRefPtr<Infrastructure::Response> response) {
+-            // 18. If isAuthenticationFetch is true, then create an authentication entry for request and the given
+-            //     realm.
+-            if (is_authentication_fetch == IsAuthenticationFetch::Yes) {
+-                // FIXME: "create an authentication entry for request and the given realm"
+-            }
+-
++        inner_pending_response->when_loaded([returned_pending_response](NonnullRefPtr<Infrastructure::Response> response) {
+             returned_pending_response->resolve(response);
+         });
+     });
+ }
+ 
+-static NonnullRefPtr<PendingResponse> continue_http_network_or_cache_fetch(Infrastructure::FetchParams const&, NonnullRefPtr<Infrastructure::FetchParams const> http_fetch_params, RefPtr<Infrastructure::Response> response, RefPtr<Infrastructure::Response> stored_response, Optional<Utf16String> http_cache, IsAuthenticationFetch, IsNewConnectionFetch, HTTP::Cookie::IncludeCredentials);
++static NonnullRefPtr<PendingResponse> continue_http_network_or_cache_fetch(Infrastructure::FetchParams const&, NonnullRefPtr<Infrastructure::FetchParams const> http_fetch_params, RefPtr<Infrastructure::Response> response, RefPtr<Infrastructure::Response> stored_response, Optional<Utf16String> http_cache, IsAuthenticationFetch, IsNewConnectionFetch, HTTP::Cookie::IncludeCredentials, String);
+ 
+ // https://fetch.spec.whatwg.org/#concept-http-network-or-cache-fetch
+-NonnullRefPtr<PendingResponse> http_network_or_cache_fetch(Infrastructure::FetchParams const& fetch_params, IsAuthenticationFetch is_authentication_fetch, IsNewConnectionFetch is_new_connection_fetch)
++NonnullRefPtr<PendingResponse> http_network_or_cache_fetch(Infrastructure::FetchParams const& fetch_params, IsAuthenticationFetch is_authentication_fetch, IsNewConnectionFetch is_new_connection_fetch, Optional<String> authorization, String challenge)
+ {
+     dbgln_if(WEB_FETCH_DEBUG, "Fetch: Running 'HTTP-network-or-cache fetch' with: fetch_params @ {}, is_authentication_fetch = {}, is_new_connection_fetch = {}",
+         &fetch_params, is_authentication_fetch == IsAuthenticationFetch::Yes ? "Yes"sv : "No"sv, is_new_connection_fetch == IsNewConnectionFetch::Yes ? "Yes"sv : "No"sv);
+@@ -2091,19 +2126,13 @@ NonnullRefPtr<PendingResponse> http_network_or_cache_fetch(Infrastructure::Fetch
+ 
+             // 2. If httpRequest’s header list does not contain `Authorization`, then:
+             if (!http_request->header_list()->contains("Authorization"sv)) {
+-                // 1. Let authorizationValue be null.
+-                auto authorization_value = Optional<String> {};
+-
+-                // 2. If there’s an authentication entry for httpRequest and either httpRequest’s use-URL-credentials
+-                //    flag is unset or httpRequest’s current URL does not include credentials, then set
+-                //    authorizationValue to authentication entry.
+-                if (false // FIXME: "If there’s an authentication entry for httpRequest"
+-                    && (!http_request->use_url_credentials() || !http_request->current_url().includes_credentials())) {
+-                    // FIXME: "set authorizationValue to authentication entry."
+-                }
++                // Attach a prompted credential only to this network hop, never the redirect source.
++                auto authorization_value = move(authorization);
++                if (authorization_value.has_value())
++                    http_request->set_cache_mode(HTTP::CacheMode::NoStore);
+                 // 3. Otherwise, if httpRequest’s current URL does include credentials and isAuthenticationFetch is
+                 //    true, set authorizationValue to httpRequest’s current URL, converted to an `Authorization` value.
+-                else if (http_request->current_url().includes_credentials() && is_authentication_fetch == IsAuthenticationFetch::Yes) {
++                if (!authorization_value.has_value() && http_request->current_url().includes_credentials() && is_authentication_fetch == IsAuthenticationFetch::Yes) {
+                     auto const& url = http_request->current_url();
+                     auto payload = ByteString::formatted("{}:{}", URL::percent_decode(url.username()), URL::percent_decode(url.password()));
+                     // NB: The spec leaves this conversion undefined. Use the `Basic` scheme, as per RFC 7617.
+@@ -2129,13 +2158,13 @@ NonnullRefPtr<PendingResponse> http_network_or_cache_fetch(Infrastructure::Fetch
+         update_request_headers_for_webdriver_bidi(*http_fetch_params);
+         if (can_wait_at_network_phase(*http_fetch_params, Engine::NetworkPhase::BeforeRequestSent)) {
+             auto returned_pending_response = PendingResponse::create(fetch_params);
+-            wait_at_network_phase(*http_fetch_params, Engine::NetworkPhase::BeforeRequestSent, nullptr, request, [fetch_params = NonnullRefPtr { fetch_params }, http_fetch_params, stored_response, http_cache, is_authentication_fetch, is_new_connection_fetch, include_credentials, returned_pending_response](Engine::NetworkDecision const&, RefPtr<Infrastructure::Response> continued_response) {
++            wait_at_network_phase(*http_fetch_params, Engine::NetworkPhase::BeforeRequestSent, nullptr, request, [fetch_params = NonnullRefPtr { fetch_params }, http_fetch_params, stored_response, http_cache, is_authentication_fetch, is_new_connection_fetch, include_credentials, challenge, returned_pending_response](Engine::NetworkDecision const&, RefPtr<Infrastructure::Response> continued_response) {
+                 // NB: Step 8 aborts once fetchParams is canceled, as it can be while the request is blocked.
+                 if (fetch_params->is_canceled()) {
+                     returned_pending_response->resolve(Infrastructure::Response::appropriate_network_error(*fetch_params));
+                     return;
+                 }
+-                auto pending_response = continue_http_network_or_cache_fetch(*fetch_params, *http_fetch_params, continued_response, stored_response, http_cache, is_authentication_fetch, is_new_connection_fetch, include_credentials);
++                auto pending_response = continue_http_network_or_cache_fetch(*fetch_params, *http_fetch_params, continued_response, stored_response, http_cache, is_authentication_fetch, is_new_connection_fetch, include_credentials, challenge);
+                 pending_response->when_loaded([returned_pending_response](NonnullRefPtr<Infrastructure::Response> response) { returned_pending_response->resolve(response); });
+             });
+             return returned_pending_response;
+@@ -2143,12 +2172,12 @@ NonnullRefPtr<PendingResponse> http_network_or_cache_fetch(Infrastructure::Fetch
+         report_network_phase(*http_fetch_params, Engine::NetworkPhase::BeforeRequestSent, nullptr);
+     }
+ 
+-    return continue_http_network_or_cache_fetch(fetch_params, *http_fetch_params, response, stored_response, http_cache, is_authentication_fetch, is_new_connection_fetch, include_credentials);
++    return continue_http_network_or_cache_fetch(fetch_params, *http_fetch_params, response, stored_response, http_cache, is_authentication_fetch, is_new_connection_fetch, include_credentials, challenge);
+ }
+ 
+ // https://fetch.spec.whatwg.org/#concept-http-network-or-cache-fetch
+ // An intercepted request resumes at step 8.24.
+-static NonnullRefPtr<PendingResponse> continue_http_network_or_cache_fetch(Infrastructure::FetchParams const& fetch_params, NonnullRefPtr<Infrastructure::FetchParams const> http_fetch_params, RefPtr<Infrastructure::Response> response, RefPtr<Infrastructure::Response> stored_response, Optional<Utf16String> http_cache, IsAuthenticationFetch is_authentication_fetch, IsNewConnectionFetch is_new_connection_fetch, HTTP::Cookie::IncludeCredentials include_credentials)
++static NonnullRefPtr<PendingResponse> continue_http_network_or_cache_fetch(Infrastructure::FetchParams const& fetch_params, NonnullRefPtr<Infrastructure::FetchParams const> http_fetch_params, RefPtr<Infrastructure::Response> response, RefPtr<Infrastructure::Response> stored_response, Optional<Utf16String> http_cache, IsAuthenticationFetch is_authentication_fetch, IsNewConnectionFetch is_new_connection_fetch, HTTP::Cookie::IncludeCredentials include_credentials, String challenge)
+ {
+     auto request = fetch_params.request();
+     auto http_request = http_fetch_params->request();
+@@ -2269,7 +2298,7 @@ static NonnullRefPtr<PendingResponse> continue_http_network_or_cache_fetch(Infra
+ 
+     auto returned_pending_response = PendingResponse::create(fetch_params);
+ 
+-    pending_forward_response->when_loaded([fetch_params = NonnullRefPtr { fetch_params }, response, stored_response, http_request, http_fetch_params, returned_pending_response, is_authentication_fetch, is_new_connection_fetch, include_credentials, response_was_null = !response, http_cache](NonnullRefPtr<Infrastructure::Response> resolved_forward_response) mutable {
++    pending_forward_response->when_loaded([fetch_params = NonnullRefPtr { fetch_params }, response, stored_response, http_request, http_fetch_params, returned_pending_response, is_authentication_fetch, is_new_connection_fetch, include_credentials, challenge, response_was_null = !response, http_cache](NonnullRefPtr<Infrastructure::Response> resolved_forward_response) mutable {
+         dbgln_if(WEB_FETCH_DEBUG, "Fetch: Running 'HTTP-network-or-cache fetch' pending_forward_response load callback");
+         if (response_was_null) {
+             auto forward_response = resolved_forward_response;
+@@ -2307,6 +2336,14 @@ static NonnullRefPtr<PendingResponse> continue_http_network_or_cache_fetch(Infra
+             }
+         }
+ 
++        // Commit only this hop's successful attempt. A later retry can succeed after this one failed.
++        if (!challenge.is_empty() && s_basic_success && !fetch_params->is_canceled()
++            && response->status() >= 200 && response->status() < 400) {
++            auto header = http_request->header_list()->get("Authorization"sv);
++            if (header.has_value() && header->starts_with("Basic "sv) && header->view().is_ascii())
++                s_basic_success(http_request->traversable_for_user_prompts().get<HTML::CrossProcessId>(), http_request->current_url(), MUST(String::from_utf8(header->view())), challenge);
++        }
++
+         // 12. Set response’s URL list to a clone of httpRequest’s URL list.
+         response->set_url_list(http_request->url_list());
+ 
+diff --git a/Libraries/LibRequests/RequestControlClient.cpp b/Libraries/LibRequests/RequestControlClient.cpp
+index 65759d8..a459ca6 100644
+--- a/Libraries/LibRequests/RequestControlClient.cpp
++++ b/Libraries/LibRequests/RequestControlClient.cpp
+@@ -77,7 +77,10 @@ void RequestControlClient::retrieve_http_cookie(int client_id, u64 request_id, R
+     if (on_retrieve_http_cookie)
+         cookie = on_retrieve_http_cookie(client_id, url, partition_context, same_site_context);
+ 
+-    async_retrieved_http_cookie(client_id, request_id, request_type, cookie_request_id, cookie);
++    HTTPAuthorization authorization;
++    if (on_retrieve_http_authorization && request_type == RequestServer::RequestType::Fetch)
++        authorization = on_retrieve_http_authorization(client_id, url, partition_context);
++    async_retrieved_http_cookie(client_id, request_id, request_type, cookie_request_id, cookie, authorization.authorization, authorization.required_challenge);
+ }
+ 
+ void RequestControlClient::look_up_known_hsts_host(int client_id, u64 lookup_id, String host)
+diff --git a/Libraries/LibRequests/RequestControlClient.h b/Libraries/LibRequests/RequestControlClient.h
+index b513a4f..a975c31 100644
+--- a/Libraries/LibRequests/RequestControlClient.h
++++ b/Libraries/LibRequests/RequestControlClient.h
+@@ -46,6 +46,11 @@ public:
+     Function<void(Vector<NetworkUsage>, u64 interval_microseconds)> on_network_usage;
+     Function<void(ByteString const& host, u16 port, ByteString const& fingerprint, CertificateError, ByteString const& details)> on_rejected_certificate;
+     Function<void(int client_id)> on_client_disconnected;
++    struct HTTPAuthorization {
++        String authorization;
++        String required_challenge;
++    };
++    Function<HTTPAuthorization(int, URL::URL const&, Optional<HTTP::Cookie::PartitionContext> const&)> on_retrieve_http_authorization;
+     Function<String(int client_id, URL::URL const&, Optional<HTTP::Cookie::PartitionContext> const&, HTTP::Cookie::SameSiteContext)> on_retrieve_http_cookie;
+     Function<bool(int client_id, String const& host)> on_look_up_known_hsts_host;
+     Function<void(int client_id, URL::URL const&, Optional<HTTP::Cookie::PartitionContext> const&, HTTP::Cookie::SameSiteContext, Vector<HTTP::Cookie::ParsedCookie> const&, Optional<HTTP::HSTS::ParsedHSTSPolicy> const&)> on_store_response_cookies_and_hsts_policy;
+diff --git a/Libraries/LibWebView/Application.cpp b/Libraries/LibWebView/Application.cpp
+index 6f2b21c..f357104 100644
+--- a/Libraries/LibWebView/Application.cpp
++++ b/Libraries/LibWebView/Application.cpp
+@@ -3033,6 +3033,16 @@ void Application::configure_request_server_control_client(Requests::RequestContr
+             session->hsts_store->store_policy(url.host()->get<String>(), *hsts_policy);
+     };
+ 
++    control_client.on_retrieve_http_authorization = [](int client_id, URL::URL const& url, Optional<HTTP::Cookie::PartitionContext> const& partition) -> Requests::RequestControlClient::HTTPAuthorization {
++        auto session = the().session_for_request_server_client(client_id);
++        if (!session || session->http_basic_credentials.is_empty() || !the().request_server_client_may_use_cookies_in(client_id, partition))
++            return {};
++        if (!partition.has_value() || partition->has_cross_site_ancestor || URL::Site::serialize_for_partitioning(url.origin()) != partition->top_level_site)
++            return {};
++        auto credentials = session->http_basic_authorization(url, true);
++        return { credentials.authorization, credentials.challenge };
++    };
++
+     control_client.on_retrieve_http_cookie = [](int client_id, URL::URL const& url, Optional<HTTP::Cookie::PartitionContext> const& partition_context, HTTP::Cookie::SameSiteContext same_site_context) -> String {
+         auto session = the().session_for_request_server_client(client_id);
+         if (!session)
+diff --git a/Libraries/LibWebView/BrowsingSession.cpp b/Libraries/LibWebView/BrowsingSession.cpp
+index c98f171..fe865df 100644
+--- a/Libraries/LibWebView/BrowsingSession.cpp
++++ b/Libraries/LibWebView/BrowsingSession.cpp
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <LibFetch/Fetch/Engine/FetchExecutor.h>
++#include <LibURL/URL.h>
+ #include <LibWebView/BlobURLStore.h>
+ #include <LibWebView/BrowsingSession.h>
+ #include <LibWebView/CookieJar.h>
+@@ -23,6 +24,47 @@ namespace WebView {
+ 
+ static u64 s_next_id { 1 };
+ 
++// RFC 7617 section 2.2. Match the longest directory prefix within the exact origin.
++static String protection_space(URL::URL const& url)
++{
++    auto path = url.serialize_path();
++    return MUST(String::formatted("{}{}", url.origin().serialize(), path.substring_view(0, path.find_last('/').value_or(0) + 1)));
++}
++
++BrowsingSession::BasicCredentials BrowsingSession::http_basic_authorization(URL::URL const& url, bool allow_challenge) const
++{
++    if (http_basic_credentials.is_empty() || !url.scheme().is_one_of("http"sv, "https"sv))
++        return {};
++    auto resource = protection_space(url);
++    auto origin = MUST(String::formatted("{}/", url.origin().serialize()));
++    size_t longest = 0;
++    BasicCredentials result;
++    bool ambiguous = false;
++    for (auto const& entry : http_basic_credentials) {
++        if (entry.key.bytes().size() > longest && resource.bytes_as_string_view().starts_with(entry.key.bytes_as_string_view())) {
++            longest = entry.key.bytes().size();
++            result = { entry.value.authorization, {} };
++        } else if (allow_challenge && !longest && entry.key.bytes_as_string_view().starts_with(origin.bytes_as_string_view())) {
++            // Sibling directories (e.g. /topics and /assets) must first issue the same challenge.
++            if (!result.authorization.is_empty() && (result.authorization != entry.value.authorization || result.challenge != entry.value.challenge))
++                ambiguous = true;
++            result = entry.value;
++        }
++    }
++    if (!longest && ambiguous)
++        return {};
++    return result;
++}
++
++void BrowsingSession::set_http_basic_authorization(URL::URL const& url, String value, String challenge)
++{
++    auto key = protection_space(url);
++    if (value.is_empty())
++        http_basic_credentials.remove(key);
++    else
++        http_basic_credentials.set(move(key), BasicCredentials { move(value), move(challenge) });
++}
++
+ BrowsingSession::BrowsingSession(IsPrivate is_private)
+     : service_worker_registry(make<ServiceWorkerRegistry>(*this))
+     , m_id(s_next_id++)
+diff --git a/Libraries/LibWebView/BrowsingSession.h b/Libraries/LibWebView/BrowsingSession.h
+index 506b5ed..53eafa0 100644
+--- a/Libraries/LibWebView/BrowsingSession.h
++++ b/Libraries/LibWebView/BrowsingSession.h
+@@ -18,6 +18,7 @@
+ #include <AK/Vector.h>
+ #include <AK/Weakable.h>
+ #include <LibRequests/CertificateError.h>
++#include <LibURL/Forward.h>
+ #include <LibWebView/Export.h>
+ #include <LibWebView/Forward.h>
+ 
+@@ -54,6 +55,13 @@ public:
+ 
+     // NB: Null for the ordinary session until Application fills these in during startup.
+     OwnPtr<CookieJar> cookie_jar;
++    struct BasicCredentials {
++        String authorization;
++        String challenge;
++    };
++    HashMap<String, BasicCredentials> http_basic_credentials;
++    BasicCredentials http_basic_authorization(URL::URL const&, bool allow_challenge = false) const;
++    void set_http_basic_authorization(URL::URL const&, String, String challenge = {});
+     OwnPtr<StorageJar> storage_jar;
+     OwnPtr<IndexedDBStore> indexed_db_store;
+     OwnPtr<BlobURLStore> blob_url_store;
+diff --git a/Services/Hub/ConnectionFromUI.cpp b/Services/Hub/ConnectionFromUI.cpp
+index 5c9d9dc..0c0d4a4 100644
+--- a/Services/Hub/ConnectionFromUI.cpp
++++ b/Services/Hub/ConnectionFromUI.cpp
+@@ -31,6 +31,10 @@
+ #include <LibWebView/WebContentPage.h>
+ #include <LibWebView/WebUI/ApplicationWebUI.h>
+ 
++#include <LibFetch/Fetch/Fetching/EngineFetching.h>
++#include <LibWebView/BrowsingSession.h>
++#include <LibWebView/CanonicalTraversable.h>
++
+ namespace Hub {
+ 
+ static ConnectionFromUI* s_the;
+@@ -39,6 +43,32 @@ ConnectionFromUI::ConnectionFromUI(NonnullOwnPtr<IPC::Transport> transport)
+     : IPC::ConnectionFromClient<HubClientEndpoint, HubServerEndpoint>(*this, move(transport), 1)
+ {
+     s_the = this;
++    Web::Fetch::Fetching::set_basic_authentication_callbacks(
++        [](Web::HTML::CrossProcessId id, URL::URL const& url, bool retry, Function<void(Optional<String>)> done) {
++            auto* target = WebView::CanonicalTraversable::traversable_containing(id);
++            if (!target || !target->view().has_value() || !s_the || s_the->m_http_challenges.size() >= 32) {
++                done({});
++                return;
++            }
++            auto& view = *target->view();
++            auto& session = view.session();
++            if (!session.http_basic_authorization(url).authorization.is_empty()) {
++                retry = true;
++                session.set_http_basic_authorization(url, {});
++            }
++            auto challenge = ++s_the->m_next_http_challenge;
++            s_the->m_http_challenges.set(challenge, move(done));
++            s_the->async_view_http_authentication(view.view_id(), challenge, url.origin().serialize(), retry);
++        },
++        [](Web::HTML::CrossProcessId id, URL::URL const& url, String header, String challenge) {
++            auto* target = WebView::CanonicalTraversable::traversable_containing(id);
++            if (target && target->view().has_value() && s_the) {
++                auto& view = *target->view();
++                if (view.session().is_private() == WebView::IsPrivate::No)
++                    s_the->async_view_http_authentication_succeeded(view.view_id(), url.origin().serialize(), header);
++                view.session().set_http_basic_authorization(url, move(header), move(challenge));
++            }
++        });
+     m_derpbird = make<DerpBird>(*this);
+ 
+     // NB: The UI reads the gamepads.
+@@ -67,6 +97,7 @@ ConnectionFromUI::~ConnectionFromUI()
+     browser_process.on_new_tab = nullptr;
+     browser_process.on_new_window = nullptr;
+     browser_process.on_named_window = nullptr;
++    Web::Fetch::Fetching::set_basic_authentication_callbacks(nullptr, nullptr);
+     s_the = nullptr;
+ }
+ 
+@@ -1542,6 +1573,12 @@ void ConnectionFromUI::view_confirm_closed(u64 view_id, bool accepted)
+     }
+ }
+ 
++void ConnectionFromUI::view_http_authentication_closed(u64 challenge_id, Optional<String> authorization)
++{
++    if (auto callback = m_http_challenges.take(challenge_id); callback.has_value())
++        (*callback)(move(authorization));
++}
++
+ void ConnectionFromUI::view_prompt_closed(u64 view_id, Optional<Utf16String> response)
+ {
+     if (auto* view = find_view(view_id)) {
+diff --git a/Services/Hub/ConnectionFromUI.h b/Services/Hub/ConnectionFromUI.h
+index f04d6f4..b1977fb 100644
+--- a/Services/Hub/ConnectionFromUI.h
++++ b/Services/Hub/ConnectionFromUI.h
+@@ -253,6 +253,9 @@ private:
+     virtual void view_node_picker_cancel(u64 view_id) override;
+     virtual void view_alert_closed(u64 view_id) override;
+     virtual void view_confirm_closed(u64 view_id, bool accepted) override;
++    virtual void view_http_authentication_closed(u64, Optional<String>) override;
++    u64 m_next_http_challenge { 0 };
++    HashMap<u64, Function<void(Optional<String>)>> m_http_challenges;
+     virtual void view_prompt_closed(u64 view_id, Optional<Utf16String> response) override;
+     virtual void view_color_picker_update(u64 view_id, Optional<Color> picked_color, Web::HTML::ColorPickerUpdateState state) override;
+     virtual void view_date_picker_closed(u64 view_id, Optional<Utf16String> picked_value) override;
+diff --git a/Services/Hub/HubClient.ipc b/Services/Hub/HubClient.ipc
+index 527e481..4458c70 100644
+--- a/Services/Hub/HubClient.ipc
++++ b/Services/Hub/HubClient.ipc
+@@ -406,6 +406,8 @@ endpoint HubClient
+     view_content_blocking_change(u64 view_id, WebView::ContentBlockingSnapshot snapshot) =|
+     view_request_alert(u64 view_id, Utf16String message) =|
+     view_request_confirm(u64 view_id, Utf16String message) =|
++    view_http_authentication_succeeded(u64 view_id, String origin, String authorization) =|
++    view_http_authentication(u64 view_id, u64 challenge_id, String origin, bool retry) =|
+     view_request_prompt(u64 view_id, Utf16String message, Utf16String default_value) =|
+     view_request_set_prompt_text(u64 view_id, Utf16String message) =|
+     view_before_browser_initiated_navigation(u64 view_id) =|
+diff --git a/Services/Hub/HubServer.ipc b/Services/Hub/HubServer.ipc
+index 923c832..00dc4c9 100644
+--- a/Services/Hub/HubServer.ipc
++++ b/Services/Hub/HubServer.ipc
+@@ -319,6 +319,7 @@ endpoint HubServer
+     view_node_picker_cancel(u64 view_id) =|
+     view_alert_closed(u64 view_id) =|
+     view_confirm_closed(u64 view_id, bool accepted) =|
++    view_http_authentication_closed(u64 challenge_id, Optional<String> authorization) =|
+     view_prompt_closed(u64 view_id, Optional<Utf16String> response) =|
+     view_color_picker_update(u64 view_id, Optional<Color> picked_color, Web::HTML::ColorPickerUpdateState state) =|
+     view_date_picker_closed(u64 view_id, Optional<Utf16String> picked_value) =|
+diff --git a/Services/RequestServer/RequestServerControl.ipc b/Services/RequestServer/RequestServerControl.ipc
+index 09338e5..7722f43 100644
+--- a/Services/RequestServer/RequestServerControl.ipc
++++ b/Services/RequestServer/RequestServerControl.ipc
+@@ -47,7 +47,7 @@ endpoint RequestServerControl
+     retrieve_cache_access_profile(u64 access_profile_request_id, AK::Duration granularity) =|
+     remove_cache_entries_accessed_before(UnixDateTime before) =|
+ 
+-    retrieved_http_cookie(int client_id, u64 request_id, ::RequestServer::RequestType request_type, u64 cookie_request_id, String cookie) =|
++    retrieved_http_cookie(int client_id, u64 request_id, ::RequestServer::RequestType request_type, u64 cookie_request_id, String cookie, String authorization, String required_challenge) =|
+     looked_up_known_hsts_host(int client_id, u64 lookup_id, bool is_known) =|
+     stored_response_cookies_and_hsts_policy(int client_id, u64 request_id, u64 store_request_id) =|
+     // The addresses that the system resolver found for a name, or nothing if the lookup failed.
+diff --git a/Services/RequestServer/Rust/src/request.rs b/Services/RequestServer/Rust/src/request.rs
+index 769deb4..9e98cac 100644
+--- a/Services/RequestServer/Rust/src/request.rs
++++ b/Services/RequestServer/Rust/src/request.rs
+@@ -388,6 +388,10 @@ pub struct Request {
+ 
+     cookie_request_id: Option<u64>,
+     appended_cookie_header: bool,
++    basic_authorization: Vec<u8>,
++    required_challenge: Vec<u8>,
++    retry_basic: bool,
++    retried_basic: bool,
+ 
+     response_storage_state: ResponseStorageState,
+     response_storage_request_id: Option<u64>,
+@@ -787,6 +791,17 @@ unsafe extern "C" fn on_header_received(
+         if let Some(status_code) = request.current_header_status_code
+             && !(100..200).contains(&status_code)
+         {
++            if status_code == 401
++                && !request.retried_basic
++                && !request.required_challenge.is_empty()
++                // A 401 rejects the request before processing. Fetch bodies are buffered, so the
++                // authenticated attempt can replay a POST (including Connect RPC) byte for byte.
++                && (is_safe_method(&request.method) || request.method == b"POST")
++                && request.response_headers.get(b"WWW-Authenticate").as_deref() == Some(request.required_challenge.as_slice())
++            {
++                request.retry_basic = true;
++                return CURL_WRITEFUNC_ERROR;
++            }
+             request.response_headers_complete = true;
+             request.expected_content_length = request.parse_expected_content_length(status_code);
+         }
+@@ -933,6 +948,10 @@ impl Request {
+                 state: State::Init,
+                 cookie_request_id: None,
+                 appended_cookie_header: false,
++                basic_authorization: Vec::new(),
++                required_challenge: Vec::new(),
++                retry_basic: false,
++                retried_basic: false,
+                 response_storage_state: ResponseStorageState::NotStarted,
+                 response_storage_request_id: None,
+                 response_storage_continuation: None,
+@@ -1946,8 +1965,15 @@ impl Request {
+         self.inform_client_request_started()
+     }
+ 
++    fn sends_basic_authorization(&self) -> bool {
++        !self.basic_authorization.is_empty() && (self.required_challenge.is_empty() || self.retried_basic)
++    }
++
+     /// Asks the disk cache for an entry to store the response in. Gives nothing if the response is not to be stored.
+     fn create_disk_cache_entry(&self) -> Result<Option<CacheEntryWriter>, CacheHasOpenEntry> {
++        if self.sends_basic_authorization() {
++            return Ok(None);
++        }
+         let (Some(disk_cache), Some(partition)) = (&self.disk_cache, &self.disk_cache_partition) else {
+             return Ok(None);
+         };
+@@ -2046,7 +2072,13 @@ impl Request {
+ 
+     /// Takes the cookie string that the UI process retrieved for the request. Returns false if the request was not
+     /// waiting for one.
+-    pub fn notify_retrieved_http_cookie(&mut self, cookie_request_id: u64, cookie: &[u8]) -> bool {
++    pub fn notify_retrieved_http_cookie(
++        &mut self,
++        cookie_request_id: u64,
++        cookie: &[u8],
++        authorization: &[u8],
++        challenge: &[u8],
++    ) -> bool {
+         if self.cookie_request_id != Some(cookie_request_id) {
+             return true;
+         }
+@@ -2055,6 +2087,16 @@ impl Request {
+         }
+ 
+         self.mark_lifecycle_event(LifecycleEvent::CookieCompleted);
++        // The session may have changed while retrying. Never use a different realm's credentials.
++        if self.request_headers.contains(b"Authorization")
++            || (self.retried_basic && self.required_challenge != challenge)
++        {
++            self.basic_authorization.clear();
++            self.required_challenge.clear();
++        } else {
++            self.basic_authorization = authorization.to_vec();
++            self.required_challenge = challenge.to_vec();
++        }
+ 
+         // The cookie string goes out as UTF-8. Isomorphic encoding would narrow non-Latin-1 characters to unrelated
+         // bytes, CR and LF among them.
+@@ -2294,6 +2336,13 @@ impl Request {
+     }
+ 
+     fn handle_fetch_complete(&mut self, result_code: c_int) {
++        if std::mem::take(&mut self.retry_basic) {
++            self.free_curl_structs();
++            self.retried_basic = true;
++            self.reset_for_retry();
++            self.transition_to_state(State::RetrieveCookie);
++            return;
++        }
+         let continuation = ResponseStorageContinuation::FetchComplete(result_code);
+         if result_code == CURLE_OK && self.defer_until_response_cookies_and_hsts_policy_are_stored(continuation) {
+             return;
+@@ -3886,6 +3935,10 @@ impl Request {
+             curl_headers.append(header);
+         }
+ 
++        // Browser credentials never enter the renderer's request header policy or the disk cache.
++        if self.sends_basic_authorization() {
++            curl_headers.append([b"Authorization: ".as_slice(), &self.basic_authorization].concat());
++        }
+         self.set_string_list_option(CURLOPT_HTTPHEADER, curl_headers);
+     }
+ 
+diff --git a/Services/RequestServer/Rust/src/server.rs b/Services/RequestServer/Rust/src/server.rs
+index 10bbafb..f465240 100644
+--- a/Services/RequestServer/Rust/src/server.rs
++++ b/Services/RequestServer/Rust/src/server.rs
+@@ -584,7 +584,12 @@ impl Server {
+                 if let Some(request) = request
+                     && !request
+                         .borrow_mut()
+-                        .notify_retrieved_http_cookie(retrieved.cookie_request_id, retrieved.cookie.as_bytes())
++                        .notify_retrieved_http_cookie(
++                            retrieved.cookie_request_id,
++                            retrieved.cookie.as_bytes(),
++                            retrieved.authorization.as_bytes(),
++                            retrieved.required_challenge.as_bytes(),
++                        )
+                 {
+                     self.control_did_misbehave("Duplicate or unexpected HTTP cookie response");
+                 }
+diff --git a/Services/RequestServer/Rust/src/tests/cookie_responses.rs b/Services/RequestServer/Rust/src/tests/cookie_responses.rs
+index 7a1f1cc..8000d02 100644
+--- a/Services/RequestServer/Rust/src/tests/cookie_responses.rs
++++ b/Services/RequestServer/Rust/src/tests/cookie_responses.rs
+@@ -143,6 +143,8 @@ fn retrieved_http_cookie(
+         request_type,
+         cookie_request_id,
+         cookie: "".into(),
++        authorization: "".into(),
++        required_challenge: "".into(),
+     });
+ }
+ 
+diff --git a/Services/RequestServer/Rust/src/tests/network_usage.rs b/Services/RequestServer/Rust/src/tests/network_usage.rs
+index 19c9f58..18e0762 100644
+--- a/Services/RequestServer/Rust/src/tests/network_usage.rs
++++ b/Services/RequestServer/Rust/src/tests/network_usage.rs
+@@ -29,6 +29,8 @@ async fn handle_control_message(service: &mut TestService, network_usage: &mut V
+                 request_type: retrieve.request_type,
+                 cookie_request_id: retrieve.cookie_request_id,
+                 cookie: "".into(),
++                authorization: "".into(),
++                required_challenge: "".into(),
+             });
+         }
+         request_server_control_client::Message::NetworkUsage(message) => network_usage.extend(message.usage),
+diff --git a/Services/RequestServer/Rust/src/tests/site_binding.rs b/Services/RequestServer/Rust/src/tests/site_binding.rs
+index 83d7908..fa24456 100644
+--- a/Services/RequestServer/Rust/src/tests/site_binding.rs
++++ b/Services/RequestServer/Rust/src/tests/site_binding.rs
+@@ -118,6 +118,8 @@ fn bound_client_claims_only_what_its_bindings_grant() {
+                 request_type: retrieve.request_type,
+                 cookie_request_id: retrieve.cookie_request_id,
+                 cookie: "".into(),
++                authorization: "".into(),
++                required_challenge: "".into(),
+             });
+             client.wait_for_request_finished(request_id).await;
+             claim
+diff --git a/UI/Qt/HubConnection.cpp b/UI/Qt/HubConnection.cpp
+index a3067da..d23559c 100644
+--- a/UI/Qt/HubConnection.cpp
++++ b/UI/Qt/HubConnection.cpp
+@@ -31,6 +31,9 @@
+ #include <UI/Qt/RemoteView.h>
+ #include <UI/Qt/Tab.h>
+ #include <UI/Qt/WebUIPage.h>
++#include <AK/ScopeGuard.h>
++#include <UI/Qt/DerpBirdDialog.h>
++#include <memory>
+ 
+ namespace Ladybird {
+ 
+@@ -1195,6 +1198,75 @@ void HubConnection::view_request_confirm(u64 view_id, Utf16String message)
+         view->on_request_confirm(move(message));
+ }
+ 
++static Tab* authentication_tab(u64 view_id)
++{
++    for (auto* widget : QApplication::topLevelWidgets()) {
++        auto* window = as_if<BrowserWindow>(widget);
++        if (!window || !window->derpbird_chrome())
++            continue;
++        for (int i = 0; i < window->tab_count(); ++i) {
++            auto* tab = window->tab_at(i);
++            if (!tab->is_loaded() || tab->view().view_id() != view_id)
++                continue;
++            return tab;
++        }
++    }
++    return nullptr;
++}
++
++void HubConnection::view_http_authentication_succeeded(u64 view_id, String origin, String authorization)
++{
++    auto* tab = authentication_tab(view_id);
++    if (!tab || !authorization.bytes_as_string_view().starts_with("Basic "sv)) return;
++    auto decoded = QByteArray::fromBase64(qstring_from_ak_string(authorization).mid(6).toLatin1());
++    auto split = decoded.indexOf(':');
++    if (split < 0) return;
++    auto* window = as_if<BrowserWindow>(tab->window());
++    if (window && window->derpbird_chrome())
++        window->derpbird_chrome()->offer_credentials(*tab, move(origin), ak_string_from_qstring(QString::fromUtf8(decoded.left(split))), ak_string_from_qstring(QString::fromUtf8(decoded.mid(split + 1))));
++}
++
++void HubConnection::view_http_authentication(u64 view_id, u64 challenge_id, String origin, bool retry)
++{
++    // Resetting or destroying a tab without an answer must also release the pending fetch.
++    auto cancel = std::make_unique<ArmedScopeGuard<Function<void()>>>([challenge_id] {
++        if (auto* connection = HubConnection::the_if_connected())
++            connection->async_view_http_authentication_closed(challenge_id, {});
++    });
++    auto* tab = authentication_tab(view_id);
++    if (!tab) return;
++    auto* dialog = tab->page_dialog();
++    if (!dialog || dialog->legacy || dialog->is_open())
++        return;
++    dialog->show("http-auth", qstring_from_ak_string(origin), retry ? "Sign-in failed. Check your username and password." : "", {}, "Sign in",
++        [challenge_id, cancel = move(cancel)](bool accepted, QString const& value) mutable {
++            auto* connection = HubConnection::the_if_connected();
++            if (!accepted || !connection || !value.contains(':'))
++                return;
++            cancel->disarm();
++            auto header = QStringLiteral("Basic ") + QString::fromLatin1(value.toUtf8().toBase64());
++            connection->async_view_http_authentication_closed(challenge_id, ak_string_from_qstring(header));
++        });
++    auto* window = as_if<BrowserWindow>(tab->window());
++    if (!window || window->is_private() == WebView::IsPrivate::Yes) return;
++    auto token = dialog->state().get_string("id"sv).value();
++    JsonObject request;
++    request.set("type"sv, "credentials.for-origin"sv);
++    request.set("origin"sv, origin);
++    request.set("id"sv, ""sv);
++    request.set("revision"sv, "0"sv);
++    Application::the().derpbird_credentials_request(request, false,
++        [target = QPointer(tab), token](ErrorOr<JsonValue> result) {
++            if (!target || !target->is_loaded() || result.is_error() || !result.value().is_object()) return;
++            auto* current = target->page_dialog();
++            if (!current || !current->matches(token)) return;
++            auto items = result.value().as_object().get_array("items"sv);
++            if (!items.has_value() || items->is_empty()) return;
++            current->configure("accounts"sv, *items);
++            if (current->changed) current->changed();
++        });
++}
++
+ void HubConnection::view_request_prompt(u64 view_id, Utf16String message, Utf16String default_value)
+ {
+     if (auto* view = RemoteView::find(view_id); view && view->on_request_prompt)
+diff --git a/UI/Qt/HubConnection.h b/UI/Qt/HubConnection.h
+index d66c002..fca6874 100644
+--- a/UI/Qt/HubConnection.h
++++ b/UI/Qt/HubConnection.h
+@@ -235,6 +235,8 @@ private:
+     virtual void view_content_blocking_change(u64 view_id, WebView::ContentBlockingSnapshot snapshot) override;
+     virtual void view_request_alert(u64 view_id, Utf16String message) override;
+     virtual void view_request_confirm(u64 view_id, Utf16String message) override;
++    virtual void view_http_authentication_succeeded(u64, String, String) override;
++    virtual void view_http_authentication(u64, u64, String, bool) override;
+     virtual void view_request_prompt(u64 view_id, Utf16String message, Utf16String default_value) override;
+     virtual void view_request_set_prompt_text(u64 view_id, Utf16String message) override;
+     virtual void view_before_browser_initiated_navigation(u64 view_id) override;
+diff --git a/UI/Qt/Tab.h b/UI/Qt/Tab.h
+index 2e023e2..a2f37ae 100644
+--- a/UI/Qt/Tab.h
++++ b/UI/Qt/Tab.h
+@@ -95,6 +95,7 @@ public:
+     Tab(BrowserWindow* window, DeferredTab);
+     virtual ~Tab() override;
+     DerpBirdDialog* shell_dialog() const;
++    DerpBirdDialog* page_dialog() const { return m_javascript_dialog.ptr(); }
+     bool has_file_picker() const { return !m_file_picker_dialog.isNull(); }
+     ErrorOr<void> complete_file_picker(QStringList const& paths);
+ 

@@ -45,6 +45,7 @@ function pagePreferences(controller: ShellController) {
     tabs: state.browser.tabs,
     workspaces: state.browser.workspaces,
     layout: state.chromeLayout!,
+    windowInfo: state.browser.windowInfo,
     theme: state.browser.preferences.theme ?? 'dark',
     alwaysClose: state.browser.preferences.alwaysClose !== false,
     wrap: state.wrapTabs,
@@ -273,7 +274,9 @@ export function mountBrowserPages(
                       title="Browser layout"
                       description="Keep your tabs above the page or beside it."
                     >
-                      <LayoutSettings value={m.layout} onChange={setLayout} />
+                      <LayoutSettings value={m.layout} onChange={setLayout}
+                        windowName={m.windowInfo?.name} clientFrame={m.windowInfo?.clientFrame}
+                        onFrameChange={value => controller.send({ type: 'window.client-frame', value })} />
                     </PreferenceSection>
                   </>
                 ) : m.page === 'tabs' ? (

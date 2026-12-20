@@ -5,6 +5,7 @@ import type { UserScriptMetadata } from './user-scripts';
 export type ScriptExecutionMetadata = Pick<UserScriptMetadata, 'runAt' | 'grantNone' | 'noFrames' | 'matches' | 'includes' | 'excludes' | 'excludeMatches' | 'grants' | 'requires' | 'connects' | 'resources'>;
 export interface UserScript extends SourceUpdateState {
   readonly sourceURL?: string;
+  readonly sourceRoot?: string;
   readonly dependencyRevision?: string;
   readonly id: string;
   readonly name: string;
@@ -71,9 +72,10 @@ export function decodeScriptSnapshot(input: unknown): ScriptSnapshot {
       resourceNames.add(name);
       return Object.freeze({ name, url });
     }));
+    if (item.sourceRoot !== undefined && (typeof item.sourceRoot !== 'string' || !/^[a-f0-9]{64}$/.test(item.sourceRoot))) return fail();
     if (item.dependencyRevision !== undefined && (typeof item.dependencyRevision !== 'string' || !/^[a-f0-9]{64}$/.test(item.dependencyRevision))) return fail();
     const metadata: ScriptExecutionMetadata = Object.freeze({ ...meta, runAt: meta.runAt as ScriptExecutionMetadata['runAt'], grantNone: meta.grantNone, noFrames: meta.noFrames, matches, includes, excludes, excludeMatches, grants, requires, connects, resources });
-    return Object.freeze({ ...decodeSourceUpdate(item), ...(typeof item.dependencyRevision === 'string' ? { dependencyRevision: item.dependencyRevision } : {}), ...(typeof item.sourceURL === 'string' ? { sourceURL: sourceURL(item.sourceURL) } : {}), id: item.id, name: item.name, source: item.source, enabled: item.enabled, fileAccessGranted: item.fileAccessGranted, metadata, resourcesReady: resources.length === 0 || (Array.isArray(item.cachedResources) && item.cachedResources.length === resources.length), dependenciesReady: requires.length === 0 || (Array.isArray(item.requiredSources) && item.requiredSources.length === requires.length) });
+    return Object.freeze({ ...decodeSourceUpdate(item), ...(typeof item.sourceRoot === 'string' ? { sourceRoot: item.sourceRoot } : {}), ...(typeof item.dependencyRevision === 'string' ? { dependencyRevision: item.dependencyRevision } : {}), ...(typeof item.sourceURL === 'string' ? { sourceURL: sourceURL(item.sourceURL) } : {}), id: item.id, name: item.name, source: item.source, enabled: item.enabled, fileAccessGranted: item.fileAccessGranted, metadata, resourcesReady: resources.length === 0 || (Array.isArray(item.cachedResources) && item.cachedResources.length === resources.length), dependenciesReady: requires.length === 0 || (Array.isArray(item.requiredSources) && item.requiredSources.length === requires.length) });
   });
   return Object.freeze({ revision: root.revision as number, items: Object.freeze(items) });
 }

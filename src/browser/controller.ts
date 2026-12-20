@@ -5,7 +5,7 @@ import type { PageSources } from './page-sources';
 import { Effect } from 'effect';
 import { modelOwner } from 'effectweb';
 import { decodeSnapshot, navigationTarget, type ScriptCommand, type BrowserPage, type BrowserSnapshot, type Command, type NativePort } from './protocol';
-export type Panel = 'menu' | 'blocking' | null;
+export type Panel = 'menu' | 'blocking' | 'vsr' | null;
 export type { ChromeLayout } from './chrome-layout';
 import { type ChromeLayout, verticalLayout } from './chrome-layout';
 export interface EngagementMeta {

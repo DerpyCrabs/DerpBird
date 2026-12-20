@@ -26,7 +26,13 @@ try:
     # Keep the seat's keyboard capability alive between short wtype commands.
     keyboard=subprocess.Popen(['wtype','-s','240000'],env=dict(os.environ,**json.loads(env_file.read_text())))
     print(out,flush=True)
-    modes = ['--download-files', '--close-only', '--workspaces']
+    if '--detach' in sys.argv:
+        for target in ['desktop', 'page']:
+            subprocess.run(['python3', str(root/'scripts/test-split-view.py'), '--environment', str(env_file),
+                            '--output', str(out/target), '--detach', target, '--browser', str(engine_build()/'bin/ladybird')],
+                           cwd=root, check=True, timeout=60)
+        sys.exit(0)
+    modes = ['--http-auth', '--download-files', '--close-only', '--workspaces']
     mode = [flag for flag in modes if flag in sys.argv]
     if not mode and '--splits' not in sys.argv:
         mode = ['--layouts']

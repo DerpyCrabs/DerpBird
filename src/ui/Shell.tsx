@@ -1,4 +1,4 @@
-import {isNewTabPage} from '../browser/protocol';
+import {isNewTabPage, type VideoSuperResolutionMode} from '../browser/protocol';
 import { workspaceControls, workspaceEditor } from './Workspaces';
 import { AddressPalette } from './BrowserLayout';
 import { ShellMenu, ShellPopover, ShellDialog, ShellSubmenu } from './Overlay';
@@ -13,6 +13,8 @@ import ArrowRight from '@effectweb/lucide/icons/arrow-right';
 import ChevronUp from '@effectweb/lucide/icons/chevron-up';
 import ChevronDown from '@effectweb/lucide/icons/chevron-down';
 import RotateCw from '@effectweb/lucide/icons/rotate-cw';
+import Minus from '@effectweb/lucide/icons/minus';
+import Square from '@effectweb/lucide/icons/square';
 import Plus from '@effectweb/lucide/icons/plus';
 import X from '@effectweb/lucide/icons/x';
 import Check from '@effectweb/lucide/icons/check';
@@ -22,6 +24,7 @@ import VolumeX from '@effectweb/lucide/icons/volume-x';
 import SlidersHorizontal from '@effectweb/lucide/icons/sliders-horizontal';
 import Search from '@effectweb/lucide/icons/search';
 import Globe from '@effectweb/lucide/icons/globe';
+import Sparkles from '@effectweb/lucide/icons/sparkles';
 import History from '@effectweb/lucide/icons/history';
 import Bookmark from '@effectweb/lucide/icons/bookmark';
 import { inlineHintFor, suggestionDetails } from '../browser/address-suggestions';
@@ -52,8 +55,10 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
     const autoHide = arrangement.autoHide === true;
     const bottomAddress = arrangement.preset === 'bottom' || (arrangement.preset === 'sidebar' && arrangement.address === 'bottom');
     const windowInfo = model.browser.windowInfo;
+    const dragFromNavigation = windowInfo?.clientFrame && arrangement.preset === 'sidebar' && !bottomAddress;
     const otherOpenWindows = windowInfo?.open.filter(win => !win.current) ?? [];
     const login = model.browser.credentialAutofill;
+    const auth = model.browser.dialog?.kind === 'http-auth' ? model.browser.dialog : null;
     const active = model.browser.tabs.find(tab => tab.id === model.browser.activeTabId);
     const addressSuggestions = model.addressSuggestionsOpen && model.browser.addressSuggestions ? model.browser.addressSuggestions.items : [];
     const addressValue = model.addressInput ?? ((active?.url === 'about:blank' || active?.url === 'about:newtab') ? '' : active?.url ?? '');
@@ -180,7 +185,7 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
     const sidebarWidth = Math.max(minimumSidebarWidth, model.sidebarResizeWidth ?? model.sidebarWidth);
     const columns = Math.max(1, Math.min(6, pins, model.layout === 'horizontal' ? 6 : Math.floor((sidebarWidth - 8) / 36)));
     const showNewTabChrome = !activeSplit && isNewTabPage(active);
-    const chromeLock = model.addressSuggestionsOpen || model.addressPaletteOpen || model.addressInput !== null || !!model.panel || !!model.tabMenu || !!model.chromeMenu || !!model.workspaceEditor || !!model.windowNameDialog || showNewTabChrome;
+    const chromeLock = model.addressSuggestionsOpen || model.addressPaletteOpen || model.addressInput !== null || !!model.panel || !!model.tabMenu || !!model.chromeMenu || !!model.workspaceEditor || !!model.windowNameDialog || !!auth || showNewTabChrome;
     const chromeShown = !autoHide || model.chromeRevealed || chromeLock;
     return <main class={`shell ${pins > columns ? 'has-pin-rows' : ''} ${model.layout} ${model.wrapTabs ? 'wrap-tabs' : ''} ${model.chromeLayout ? `chrome-layout tabs-${arrangement.side} ${bottomAddress ? 'address-bottom' : ''} ${compact ? 'compact-chrome' : ''}` : ''} ${autoHide ? 'auto-hide-chrome' : ''} ${autoHide && chromeShown ? 'chrome-revealed' : ''}`} style={{ '--pin-columns': columns, '--sidebar-width': `${sidebarWidth}px`, '--sidebar-min-width': `${minimumSidebarWidth}px` }}>
       <div id="style-manager-host"/>
@@ -189,7 +194,7 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
         {!vertical || (arrangement.preset === 'sidebar' && !bottomAddress) ? <div class="chrome-edge-trigger edge-top" data-edge-trigger="top" aria-hidden="true"/> : null}
         {bottomAddress ? <div class="chrome-edge-trigger edge-bottom" data-edge-trigger="bottom" aria-hidden="true"/> : null}
       </> : null}
-      <header class="navigation" onContextMenu={openChromeMenu}>
+      <header class="navigation" data-window-drag={dragFromNavigation ? 'true' : undefined} onContextMenu={openChromeMenu}>
         <Button variant="ghost" size="icon" aria-label="Back" title="Back (Alt+Left)" disabled={!active?.canGoBack} onClick={() => tabCommand('tab.back')}><ArrowLeft size={17}/></Button>
         <Button variant="ghost" size="icon" aria-label="Forward" title="Forward (Alt+Right)" disabled={!active?.canGoForward} onClick={() => tabCommand('tab.forward')}><ArrowRight size={17}/></Button>
         <Button variant="ghost" size="icon" aria-label={active?.loading ? 'Stop' : 'Reload'} title={active?.loading ? 'Stop loading (Esc)' : 'Reload (Ctrl+R)'} disabled={!active} onClick={() => tabCommand(active?.loading ? 'tab.stop' : 'tab.reload')}>{active?.loading ? <X size={17}/> : <RotateCw size={17}/>}</Button>
@@ -212,12 +217,30 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
           </div>
           {!compact && addressSuggestions.length ? <ShellPopover side={bottomAddress ? 'top' : 'bottom'} class="address-suggestions" aria-label="Address suggestions" initialFocus={false} trigger={() => document.getElementById('location')} onDismiss={reason => reason === 'escape-key' ? controller.dismissAddress() : controller.blurAddress()}><div id="address-suggestions" role="listbox">{list(addressSuggestions, item => item.text, (item, index) => <button type="button" role="option" id={`address-option-${index}`} aria-selected={model.addressSelection === index} onPointerDown={event => event.preventDefault()} onClick={() => controller.chooseAddressItem(index, item.text, true)}><span class="suggestion-icon" aria-hidden="true">{item.favicon ? <img class="suggestion-favicon" src={item.favicon} alt=""/> : item.source === 'history' ? <History size={16}/> : item.source === 'bookmark' ? <Bookmark size={16}/> : item.source === 'settings' ? <SlidersHorizontal size={16}/> : item.source === 'search' ? <Search size={16}/> : <Globe size={16}/>}</span><span class="suggestion-copy"><strong>{item.title}</strong><small>{suggestionDetails(item)}</small></span><span class="suggestion-enter" aria-hidden="true">↵</span></button>)}</div></ShellPopover> : null}
         </form>
+        {windowInfo?.sharingDisplay ? <Button variant="ghost" class="stop-sharing" aria-label="Stop sharing" title="Stop sharing this window’s display streams" onClick={() => controller.send({ type: 'window.stop-sharing' })}><Square size={10} fill="currentColor"/>{compact ? null : <span>Stop sharing</span>}</Button> : null}
         {model.browser.credentialProposal && openCredentials ? <Button variant="ghost" class="credential-suggestion" title={`Password for ${model.browser.credentialProposal.origin}`} onClick={() => openCredentials(model.browser.credentialProposal!)}>Save password?</Button> : null}
         <Button variant="ghost" size="icon" class="proxy-switcher-button" aria-label="Proxy switcher" aria-haspopup="dialog" title={`Proxy · ${model.browser.proxyProfile === 'direct' ? 'Direct connection' : model.browser.proxyProfile === 'system' || !model.browser.proxyProfile ? 'System proxy' : model.browser.proxyProfile}`} disabled={!model.connected || !openProxy || !!active?.private} onClick={() => { controller.setPanel(null); openProxy?.(); }}><Globe size={17}/>{model.browser.proxyProfile && !['direct', 'system'].includes(model.browser.proxyProfile) ? <span class="proxy-active-dot"/> : null}</Button>
-        <Button variant="ghost" size="icon" aria-label="Menu" aria-controls="browser-menu-popup" aria-expanded={model.panel === 'menu'} onClick={() => controller.setPanel(model.panel ? null : 'menu')}><Menu size={17}/></Button>
+        {(() => {
+          const vsrMode = model.browser.preferences.videoSuperResolution ?? 'adaptive';
+          const vsr = model.browser.videoSuperResolution;
+          const vsrActive = !!vsr?.active && vsrMode !== 'off';
+          const vsrTitle = vsrActive
+            ? `RTX Video Super Resolution · Active (${vsr!.inputWidth}×${vsr!.inputHeight} → ${vsr!.outputWidth}×${vsr!.outputHeight}, Q${vsr!.effectiveQuality}, ${vsr!.costMs.toFixed(1)} ms)`
+            : vsrMode === 'off'
+              ? 'RTX Video Super Resolution · Off'
+              : `RTX Video Super Resolution · ${vsrMode[0].toUpperCase() + vsrMode.slice(1)}`;
+          return <Button variant="ghost" size="icon" class={`vsr-switcher-button${vsrActive ? ' is-active' : ''}${vsrMode === 'off' ? ' is-off' : ''}`} aria-label="Video Super Resolution" aria-controls="vsr-menu-popup" aria-haspopup="dialog" aria-expanded={model.panel === 'vsr'} title={vsrTitle} disabled={!model.connected} onClick={() => controller.setPanel(model.panel === 'vsr' ? null : 'vsr')}><Sparkles size={17}/>{vsrActive ? <span class="vsr-active-dot"/> : null}</Button>;
+        })()}
+        <Button variant="ghost" size="icon" aria-label="Menu" aria-controls="browser-menu-popup" aria-expanded={model.panel === 'menu'} onClick={() => controller.setPanel(model.panel === 'menu' ? null : 'menu')}><Menu size={17}/></Button>
         {compact ? <button type="button" class="compact-address" id="compact-location" aria-label="Open address palette" title={active?.url || 'Search or enter address'} onClick={() => controller.openAddressPalette()}><Globe size={15}/><span>{active?.url && active.url !== 'about:blank' ? active.url.replace(/^https?:\/\//, '').split('/')[0] : 'Search or enter address'}</span><Kbd>Ctrl L</Kbd></button> : null}
       </header>
       <aside class="tabs" aria-label="Tabs" onContextMenu={openChromeMenu}>
+        {windowInfo?.clientFrame && !compact && !dragFromNavigation ? <div class="client-frame">
+          <div class="frame-grip" title="Move window" onMouseDown={event => { if (event.button === 0) controller.send({ type: 'window.move' }); }}/>
+          <Button variant="ghost" aria-label="Minimize window" onClick={() => controller.send({ type: 'window.minimize' })}><Minus size={12} strokeWidth={3}/></Button>
+          <Button variant="ghost" aria-label="Maximize or restore window" onClick={() => controller.send({ type: 'window.maximize' })}><Square size={9} strokeWidth={3}/></Button>
+          <Button variant="ghost" aria-label="Close window" onClick={() => controller.send({ type: 'window.close' })}><X size={12} strokeWidth={3}/></Button>
+        </div> : null}
         <div class="tab-list" role="tablist" aria-orientation={model.layout}>
           {pinned.length > 0 ? <div class="pinned-tabs">{list(pinned, unit => unit.id, renderTabUnit)}</div> : null}
           {list(regular, unit => unit.id, renderTabUnit)}
@@ -285,6 +308,7 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
         <hr/>
         <Button variant="ghost" role="menuitem" class="window-menu-row" aria-checked={autoHide} onClick={() => { controller.closeChromeMenu(); setWindowLayout({ autoHide: !autoHide }); }}><em class="window-row-label">Auto-hide tabs &amp; address bar</em>{autoHide ? <Check size={14} class="menu-check-icon"/> : null}</Button>
         <ShellSubmenu label="Window layout">
+          {windowInfo?.name ? <Button variant="ghost" role="menuitem" class="window-menu-row" aria-checked={!!windowInfo.clientFrame} onClick={() => { controller.closeChromeMenu(); controller.send({ type: 'window.client-frame', value: !windowInfo.clientFrame }); }}><em class="window-row-label">Client-side decorations (CSD)</em>{windowInfo.clientFrame ? <Check size={14} class="menu-check-icon"/> : null}</Button> : null}
           <Button variant="ghost" role="menuitem" class="window-menu-row" aria-checked={arrangement.preset === 'classic'} onClick={() => { controller.closeChromeMenu(); setWindowLayout({ preset: 'classic' }); }}><em class="window-row-label">Classic</em>{arrangement.preset === 'classic' ? <Check size={14} class="menu-check-icon"/> : null}</Button>
           <Button variant="ghost" role="menuitem" class="window-menu-row" aria-checked={arrangement.preset === 'sidebar'} onClick={() => { controller.closeChromeMenu(); setWindowLayout({ preset: 'sidebar' }); }}><em class="window-row-label">Side tabs</em>{arrangement.preset === 'sidebar' ? <Check size={14} class="menu-check-icon"/> : null}</Button>
           <Button variant="ghost" role="menuitem" class="window-menu-row" aria-checked={arrangement.preset === 'bottom'} onClick={() => { controller.closeChromeMenu(); setWindowLayout({ preset: 'bottom', address: 'bottom' }); }}><em class="window-row-label">Bottom address</em>{arrangement.preset === 'bottom' ? <Check size={14} class="menu-check-icon"/> : null}</Button>
@@ -310,6 +334,54 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
           </ShellSubmenu>
         </> : null}
       </ShellMenu> : null}
+      {model.panel === 'vsr' ? (() => {
+        const vsrMode: VideoSuperResolutionMode = model.browser.preferences.videoSuperResolution ?? 'adaptive';
+        const options: readonly { readonly mode: VideoSuperResolutionMode; readonly label: string }[] = [
+          { mode: 'off', label: 'Off' },
+          { mode: 'adaptive', label: 'Auto' },
+          { mode: 'low', label: 'Low' },
+          { mode: 'medium', label: 'Medium' },
+          { mode: 'high', label: 'High' },
+          { mode: 'ultra', label: 'Ultra' },
+        ];
+        const selectMode = (mode: VideoSuperResolutionMode) => {
+          if (mode !== vsrMode) controller.send({ type: 'shell.set-video-super-resolution', mode });
+        };
+        const selectAtPointer = (event: PointerEvent) => {
+          const group = event.currentTarget as HTMLElement;
+          const rect = group.getBoundingClientRect();
+          if (rect.width <= 0) return;
+          const hit = document.elementFromPoint(event.clientX, rect.top + rect.height / 2)?.closest<HTMLElement>('[data-vsr-mode]');
+          const mode = hit?.dataset.vsrMode as VideoSuperResolutionMode | undefined;
+          if (mode) selectMode(mode);
+        };
+        return <ShellPopover id="vsr-menu" side={bottomAddress ? 'top' : 'bottom'} class="style-manager proxy-popup vsr-popup" aria-label="Video Super Resolution" trigger={() => document.querySelector('button[aria-label="Video Super Resolution"]')} onDismiss={() => controller.setPanel(null)}>
+          <div class="vsr-segmented" role="radiogroup" aria-label="Video Super Resolution mode" onPointerDown={event => {
+            if (event.button !== 0) return;
+            event.currentTarget.setPointerCapture?.(event.pointerId);
+            selectAtPointer(event);
+          }} onPointerMove={event => {
+            if ((event.buttons & 1) !== 1) return;
+            selectAtPointer(event);
+          }} onKeyDown={event => {
+            const idx = options.findIndex(item => item.mode === vsrMode);
+            if (idx < 0) return;
+            let nextIdx = -1;
+            if (event.key === 'ArrowRight' || event.key === 'ArrowUp') nextIdx = Math.min(options.length - 1, idx + 1);
+            else if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') nextIdx = Math.max(0, idx - 1);
+            else if (event.key === 'Home') nextIdx = 0;
+            else if (event.key === 'End') nextIdx = options.length - 1;
+            if (nextIdx >= 0) {
+              event.preventDefault();
+              selectMode(options[nextIdx]!.mode);
+              const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>('[data-vsr-mode]');
+              buttons[nextIdx]?.focus();
+            }
+          }}>
+            {list(options, item => item.mode, item => <button type="button" role="radio" data-vsr-mode={item.mode} class={`vsr-segment${vsrMode === item.mode ? ' is-selected' : ''}`} aria-checked={vsrMode === item.mode} tabindex={vsrMode === item.mode ? 0 : -1} onClick={() => selectMode(item.mode)}>{item.label}</button>)}
+          </div>
+        </ShellPopover>;
+      })() : null}
       {model.panel === 'menu' ? <ShellMenu id="browser-menu" class="browser-menu" aria-label="Browser menu" trigger={() => document.querySelector('button[aria-label="Menu"]')} onDismiss={() => controller.setPanel(null)} onKeyDown={event => {
         if(event.ctrlKey || event.altKey || event.metaKey || event.key.length !== 1) return;
         const command=model.browser.scriptCommands?.find(command=>command.accessKey && command.accessKey.toLocaleLowerCase()===event.key.toLocaleLowerCase());
@@ -357,6 +429,7 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
         <Button role="menuitem" variant="ghost" aria-label="Passwords" disabled={!model.connected || !openCredentials || !!active?.private} onClick={() => { controller.setPanel(null); openCredentials?.(); }}>Passwords</Button>
         <Button role="menuitem" variant="ghost" aria-label="Settings" disabled={!model.connected} onClick={() => controller.openPage('settings')}>Settings</Button>
         <hr/>
+        {windowInfo?.clientFrame ? <Button role="menuitem" variant="ghost" aria-label="Close window" disabled={!model.connected} onClick={() => { controller.setPanel(null); controller.send({ type: 'window.close' }); }}>Close window</Button> : null}
         <Button role="menuitem" variant="ghost" aria-label="Quit" disabled={!model.connected} onClick={() => { controller.setPanel(null); controller.send({ type: 'app.quit' }); }}>Quit <Kbd>Ctrl Q</Kbd></Button>
       </ShellMenu> : null}
       {model.panel === 'blocking' ? <ShellDialog class="blocking-log" aria-label="Request log" onDismiss={() => controller.setPanel(null)} trigger={() => document.querySelector('button[aria-label="Menu"]')}>
@@ -379,6 +452,34 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
           <Button type="submit">Save rule</Button><Button type="button" variant="ghost" onClick={() => controller.send({ type: 'blocking.picker-cancel', tabId: model.browser.filterProposal!.tabId })}>Cancel</Button>
         </form>
       </ShellDialog> : null}
+      {list(auth ? [auth] : [], challenge => challenge.id, challenge => {
+        const answer = (accepted: boolean, value = '') => controller.send({ type: 'dialog.answer', id: challenge.id, accepted, value, block: false });
+        return <ShellDialog class="http-auth-dialog" aria-label="Sign in to website" onDismiss={() => answer(false)} initialFocus={() => document.getElementById('http-auth-user')}>
+          <h2>Sign in to website</h2>
+          <p class="http-auth-origin" dir="ltr">{challenge.title}</p>
+          {challenge.title.startsWith('http://') ? <p class="http-auth-warning">This connection is not encrypted.</p> : null}
+          {challenge.message ? <p class="http-auth-warning" role="alert">{challenge.message}</p> : null}
+          {challenge.accounts?.length ? <div class="http-auth-accounts" role="group" aria-label="Saved logins">
+            {list(challenge.accounts, item => item.id, item => <Button type="button" variant="ghost" onClick={() => controller.send({ type: 'dialog.auth-fill', id: challenge.id, account: item.id })}>Sign in as {item.username || 'unnamed login'}</Button>)}
+          </div> : null}
+          <form autocomplete="off" onSubmit={event => {
+            event.preventDefault();
+            const fields = event.currentTarget.elements;
+            const user = fields.namedItem('username') as HTMLInputElement;
+            const password = fields.namedItem('password') as HTMLInputElement;
+            if (user.value.includes(':')) { user.focus(); return; }
+            answer(true, user.value + ':' + password.value);
+            password.value = '';
+          }}>
+            <label>Username<input id="http-auth-user" name="username" autocomplete="off" spellcheck={false} pattern="[^:]*" title="Username cannot contain a colon"/></label>
+            <label>Password<input name="password" type="password" autocomplete="off"/></label>
+            <div class="http-auth-actions">
+              <Button type="button" variant="ghost" onClick={() => answer(false)}>Cancel</Button>
+              <Button type="submit">Sign in</Button>
+            </div>
+          </form>
+        </ShellDialog>;
+      })}
       {model.windowNameDialog ? <ShellDialog class="window-name-dialog" aria-label={windowInfo?.name ? 'Rename window' : 'Name window'} onDismiss={() => controller.closeWindowNameDialog()} initialFocus={() => document.getElementById('window-name-input')}>
         <h2>{windowInfo?.name ? 'Rename window' : 'Name this window'}</h2>
         <p class="window-name-hint">Used for WM rules (<code>org.derpbird.window.&lt;name&gt;</code>) and <code>--window &lt;name&gt;</code>.</p>

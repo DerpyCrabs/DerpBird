@@ -65,6 +65,11 @@ function createFixture(layout: ChromeLayout = { preset: 'sidebar', side: 'left',
     port,
     commands,
     snapshot,
+    setFrame(enabled: boolean, next: ChromeLayout) {
+      windowInfo = { ...windowInfo, clientFrame: enabled };
+      chromeLayout = next;
+      listener?.(snapshot());
+    },
     setLayout(next: ChromeLayout) {
       chromeLayout = next;
       listener?.(snapshot());
@@ -163,6 +168,45 @@ describe('chrome context menu and auto-hide DOM behavior', () => {
     const stopViewport = observeViewport(doc, cmd => controller.send(cmd), () => controller.state().connected);
 
     try {
+      expect(doc.querySelector('.client-frame')).toBeNull();
+      f.setFrame(true, { preset: 'compact', side: 'left', address: 'top' });
+      await tick();
+      expect(doc.querySelector('.client-frame')).toBeNull();
+      doc.querySelector<HTMLButtonElement>('button[aria-label="Menu"]')!.click();
+      await tick();
+      doc.querySelector<HTMLButtonElement>('[role="menuitem"][aria-label="Close window"]')!.click();
+      await tick();
+      expect(f.commands.filter(c => c.type.startsWith('window.')).at(-1)?.type).toBe('window.close');
+      for (const side of ['left', 'right'] as const) {
+        f.setFrame(true, { preset: 'sidebar', side, address: 'top' });
+        await tick();
+        expect(doc.querySelector('.client-frame')).toBeNull();
+        const menu = doc.querySelector<HTMLButtonElement>('.navigation [aria-label="Menu"]')!;
+        const before = f.commands.filter(c => c.type === 'window.move').length;
+        for (const target of [doc.querySelector('#location')!, menu]) {
+          target.dispatchEvent(new dom.window.PointerEvent('pointerdown', { bubbles: true, button: 0, buttons: 1 }) as unknown as Event);
+          for (const clientX of [2, 8, 15])
+            target.dispatchEvent(new dom.window.PointerEvent('pointermove', { bubbles: true, buttons: 1, clientX }) as unknown as Event);
+          target.dispatchEvent(new dom.window.PointerEvent('pointerup', { bubbles: true }) as unknown as Event);
+        }
+        menu.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, detail: 1 }) as unknown as Event);
+        await tick();
+        expect(f.commands.filter(c => c.type === 'window.move')).toHaveLength(before + 1);
+        expect(controller.state().panel).toBeNull();
+      }
+      for (const preset of ['sidebar', 'classic', 'bottom'] as const) {
+        f.setFrame(true, { preset, side: 'left', address: preset === 'classic' ? 'top' : 'bottom' });
+        await tick();
+        const buttons = Array.from(doc.querySelectorAll<HTMLButtonElement>('.client-frame button'));
+        expect(buttons.length).toBe(3);
+        for (const button of buttons) button.click();
+        await tick();
+        expect(f.commands.filter(c => c.type.startsWith('window.')).slice(-3).map(c => c.type))
+          .toEqual(['window.minimize', 'window.maximize', 'window.close']);
+      }
+      f.setFrame(false, { preset: 'sidebar', side: 'left', address: 'top' });
+      await tick();
+      expect(doc.querySelector('.client-frame')).toBeNull();
       // Right-click empty area of tabbar -> chrome menu opens.
       const tabs = doc.querySelector<HTMLElement>('aside.tabs')!;
       tabs.dispatchEvent(new dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 200 }) as unknown as Event);

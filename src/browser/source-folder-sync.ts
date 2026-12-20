@@ -24,11 +24,22 @@ export async function reconcileScriptFolders(port: UserScriptPort, folder: Sourc
   if (!canContinue()) return;
   const previous = new Map(snapshot.items.map(item => [item.id, item]));
   let changed = false;
-  const items: UserScript[] = snapshot.items.filter(item => !item.id.startsWith('folder_'));
+  const missing = new Set(folder.missingRoots);
+  const scanned = new Set(folder.files.map(file => file.id));
+  // Older installations have no root ID. Only a complete scan can confirm
+  // deletion of an unmatched legacy script.
+  const items: UserScript[] = snapshot.items.filter(item => !item.id.startsWith('folder_')
+    || (missing.size > 0 && !scanned.has(item.id) && (!item.sourceRoot || missing.has(item.sourceRoot))));
   for (const file of folder.files) {
     if (!canContinue()) return;
     const old = previous.get(file.id);
-    if (old && sameFolderSnapshot(old, file)) { items.push(old); continue; }
+    if (old && sameFolderSnapshot(old, file)) {
+      if (file.sourceRoot && old.sourceRoot !== file.sourceRoot) {
+        changed = true;
+        items.push({ ...old, sourceRoot: file.sourceRoot });
+      } else items.push(old);
+      continue;
+    }
     changed = true;
     const metadata = parseUserScript(file.source);
     items.push({ ...file, name: metadata.name || file.name, enabled: old?.enabled ?? true, fileAccessGranted: false, metadata });

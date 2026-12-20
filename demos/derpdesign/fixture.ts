@@ -1,13 +1,13 @@
 import { projectTabMove } from '../../src/browser/tab-tree';
 import { favicon } from './favicons';
 import { layoutFromSettings, layoutToSettings, type ChromeLayout } from '../../src/browser/chrome-layout';
-import type {NativePort,Command,Tab,BrowserSnapshot,SplitView} from '../../src/browser/protocol';
+import type {NativePort,Command,Tab,BrowserSnapshot,SplitView,VideoSuperResolutionMode} from '../../src/browser/protocol';
 type MutableTab={-readonly [K in keyof Tab]:Tab[K]};
 type CanDrop=(tabs:readonly Tab[],source:string,target:string,placement:'before'|'inside'|'after')=>boolean;
 /** Stateful native boundary. UI/controllers still come from the target checkout. */
 export function createBirdFixture(layout:'horizontal'|'vertical',canDrop:CanDrop){
  let serial=0,revision=1,activeTabId:string|null='research';
- let preferences={layout,sidebarWidth:240,wrapTabs:false,theme:'dark' as 'dark'|'light',alwaysClose:true,chromeLayout:layoutFromSettings({verticalTabsEnabled:layout==='vertical'})};
+ let preferences={layout,sidebarWidth:240,wrapTabs:false,theme:'dark' as 'dark'|'light',alwaysClose:true,videoSuperResolution:'adaptive' as VideoSuperResolutionMode,chromeLayout:layoutFromSettings({verticalTabsEnabled:layout==='vertical'})};
  const makeTab=(id:string,title:string,url='about:blank',privateTab=false):MutableTab=>({id,title,url,private:privateTab,loading:false,canGoBack:false,canGoForward:false,pinned:false,audible:false,muted:false});
  let tabs:MutableTab[]=['Research notes','Accessibility checklist','Release planning'].map((title,i)=>makeTab(['research','accessibility','release'][i],title,`https://example.test/${i}`));
  let dialog: BrowserSnapshot['dialog'];
@@ -99,6 +99,7 @@ export function createBirdFixture(layout:'horizontal'|'vertical',canDrop:CanDrop
    case 'shell.set-always-close':preferences.alwaysClose=c.alwaysClose;break;
    case 'shell.set-appearance':preferences.theme=c.theme;preferences.alwaysClose=c.alwaysClose;break;
    case 'shell.set-wrap-tabs':preferences.wrapTabs=c.value;break;
+   case 'shell.set-video-super-resolution':preferences.videoSuperResolution=c.mode;break;
    case 'tab.activate':get(c.tabId);activeTabId=c.tabId;break;
    case 'tab.create':{const t=makeTab(`new-${++serial}`,'New tab',c.url ?? 'about:newtab',c.private);tabs.push(t);activeTabId=t.id;break;}
    case 'tab.close':get(c.tabId);remove(new Set([c.tabId]));break;

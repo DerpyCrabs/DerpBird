@@ -55,7 +55,8 @@ export function mountShellDialogs(controller: ShellController) {
     }
     const theme = browser.preferences.theme ?? 'dark';
     if (dialog.dataset.theme !== theme) dialog.dataset.theme = theme;
-    const d = browser.dialog;
+    // HTTP sign-in uses the keyed EffectWeb form in Shell, not the page prompt input.
+    const d = browser.dialog?.kind === 'http-auth' ? undefined : browser.dialog;
     if (d === previousDialog) return;
     previousDialog = d;
     updateProcesses(d);
