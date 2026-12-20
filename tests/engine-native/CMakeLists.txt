@@ -10,7 +10,6 @@ load_cache("${DERPBIRD_ENGINE_BUILD}" READ_WITH_PREFIX ENGINE_ CMAKE_HOME_DIRECT
 set(ENGINE_SOURCE "${ENGINE_CMAKE_HOME_DIRECTORY}")
 add_library(derpbird-test-runtime STATIC
     "${ENGINE_SOURCE}/Tests/LibWebView/HeadlessTest.cpp"
-    "${ENGINE_SOURCE}/Libraries/LibWeb/DOM/IDLEventListener.cpp"
     "${ENGINE_SOURCE}/Libraries/LibWeb/WebIDL/CallbackType.cpp"
     "${ENGINE_SOURCE}/Libraries/LibTest/TestMain.cpp")
 target_compile_definitions(derpbird-test-runtime PUBLIC LADYBIRD_BINARY_PATH="${DERPBIRD_ENGINE_BUILD}/bin")
@@ -25,7 +24,7 @@ target_include_directories(derpbird-test-runtime PUBLIC
 # test translation units included in TestLibWeb and TestLibWebView.
 foreach(library IN ITEMS test webview web fetch webcommon compositing gfx gc core ak url
         filesystem ipc threading requests http imagedecoderclient imagedecoders gamepad
-        crypto regex unicode textcodec database dns)
+        crypto regex unicode textcodec database)
     target_link_libraries(derpbird-test-runtime PUBLIC "${DERPBIRD_ENGINE_BUILD}/lib/liblagom-${library}.so")
 endforeach()
 target_compile_options(derpbird-test-runtime PUBLIC -Og -g1 -Wno-invalid-offsetof)

@@ -93,7 +93,7 @@ int main(int argc, char** argv)
         }
     };
     view->start_sending_console_output(true, true);
-    view->load(URL::Parser::basic_parse("about:derpbird"sv).release_value());
+    view->load_from_browser_ui(URL::Parser::basic_parse("about:derpbird"sv).release_value());
     auto wait = [&](auto condition) {
         QElapsedTimer timer;
         timer.start();

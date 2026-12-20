@@ -35,6 +35,6 @@ test('download history bounds rendered rows, pages and coalesces updates', async
   send('loadDownloads', [entry(1)]);
   expect(rows()).toHaveLength(1);
   expect(window.document.querySelector<HTMLElement>('#download-pages')!.hidden).toBe(true);
-  expect(rows()[0].querySelector('progress')!.hidden).toBe(true);
+  expect(rows()[0].querySelector<HTMLElement>('.download-progress')!.hidden).toBe(true);
   await window.happyDOM.close();
 });

@@ -33,7 +33,7 @@ if not icon_target.exists() or icon_target.read_bytes() != icon_source.read_byte
     shutil.copyfile(icon_source, icon_target)
 # The content-blocker fork is source-controlled, not a mutable Cargo cache.
 blocker_source = root / 'third_party/adblock'
-blocker_target = source / 'Libraries/LibFetch/ContentBlocker/Rust/adblock'
+blocker_target = source / 'Libraries/LibFetch/Rust/adblock'
 for directory, subdirectories, filenames in os.walk(blocker_source):
     subdirectories[:] = [name for name in subdirectories if name not in ('target', '.git')]
     for filename in filenames:

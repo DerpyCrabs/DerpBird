@@ -110,7 +110,7 @@ int main(int argc, char** argv)
         bool loaded = false;
         view.on_web_content_crashed = [&](auto) { crashed = true; };
         view.on_load_finish = [&](auto const&) { loaded = true; };
-        view.load(url);
+        view.load_from_browser_ui(url);
         Core::EventLoop::current().spin_until([&] { return loaded || crashed; });
         VERIFY(!crashed);
         view.on_load_finish = nullptr;

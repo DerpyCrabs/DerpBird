@@ -25,6 +25,9 @@ add_test(NAME tab-lifecycle-policy COMMAND test-tab-policy)
 set(DERPBIRD_ENGINE_BUILD "" CACHE PATH "Configured Ladybird build with compiled LibURL and AK")
 if(DERPBIRD_ENGINE_BUILD)
     set(ENGINE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../vendor/ladybird")
+    if(EXISTS "${DERPBIRD_ENGINE_BUILD}/CMakeCache.txt")
+        load_cache("${DERPBIRD_ENGINE_BUILD}" READ_WITH_PREFIX ENGINE_ LADYBIRD_ENABLE_UPDATE_CHECK)
+    endif()
     # Explicit corpus input, never an empty/default ctest pass.
     add_executable(blocker-corpus EXCLUDE_FROM_ALL blocker-corpus.cpp)
     target_compile_options(blocker-corpus PRIVATE -O2)
@@ -85,6 +88,9 @@ if(DERPBIRD_ENGINE_BUILD)
         "${ENGINE_SOURCE}/Services" "${DERPBIRD_ENGINE_BUILD}/Services"
         "${DERPBIRD_ENGINE_BUILD}" "${DERPBIRD_ENGINE_BUILD}/Libraries")
     target_compile_definitions(test-script-install PRIVATE LADYBIRD_BINARY_PATH="${DERPBIRD_ENGINE_BUILD}/bin")
+    if(ENGINE_LADYBIRD_ENABLE_UPDATE_CHECK)
+        target_compile_definitions(test-script-install PRIVATE LADYBIRD_HAS_UPDATE_CHECK)
+    endif()
     target_link_libraries(test-script-install PRIVATE Qt6::Core Qt6::Gui
         "${DERPBIRD_ENGINE_BUILD}/lib/liblagom-imagedecoderclient.so"
         "${DERPBIRD_ENGINE_BUILD}/lib/liblagom-database.so"
@@ -110,6 +116,9 @@ if(DERPBIRD_ENGINE_BUILD)
         "${ENGINE_SOURCE}/Services" "${DERPBIRD_ENGINE_BUILD}/Services"
         "${DERPBIRD_ENGINE_BUILD}" "${DERPBIRD_ENGINE_BUILD}/Libraries")
     target_compile_definitions(test-file-picker PRIVATE LADYBIRD_BINARY_PATH="${DERPBIRD_ENGINE_BUILD}/bin")
+    if(ENGINE_LADYBIRD_ENABLE_UPDATE_CHECK)
+        target_compile_definitions(test-file-picker PRIVATE LADYBIRD_HAS_UPDATE_CHECK)
+    endif()
     target_link_libraries(test-file-picker PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets
         "${DERPBIRD_ENGINE_BUILD}/lib/liblagom-imagedecoderclient.so"
         "${DERPBIRD_ENGINE_BUILD}/lib/liblagom-database.so"
@@ -187,6 +196,9 @@ if(DERPBIRD_ENGINE_BUILD)
     add_test(NAME userscript-value-dispatcher COMMAND test-script-value-dispatcher)
     add_executable(test-script-value-host script-value-host.cpp "${ENGINE_SOURCE}/Tests/LibWebView/HeadlessTest.cpp")
     target_compile_definitions(test-script-value-host PRIVATE LADYBIRD_BINARY_PATH="${DERPBIRD_ENGINE_BUILD}/bin")
+    if(ENGINE_LADYBIRD_ENABLE_UPDATE_CHECK)
+        target_compile_definitions(test-script-value-host PRIVATE LADYBIRD_HAS_UPDATE_CHECK)
+    endif()
     target_include_directories(test-script-value-host PRIVATE ../../native/Qt
         "${ENGINE_SOURCE}" "${ENGINE_SOURCE}/Libraries" "${ENGINE_SOURCE}/Services"
         "${ENGINE_SOURCE}/Tests/LibWebView" "${DERPBIRD_ENGINE_BUILD}"

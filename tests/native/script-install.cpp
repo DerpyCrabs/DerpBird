@@ -617,7 +617,7 @@ int main(int argc, char** argv)
     };
     bool loaded = false;
     view->on_load_finish = [&](auto const& url) { if (url.scheme() == "http"sv) loaded = true; };
-    view->load(*URL::Parser::basic_parse(base));
+    view->load_from_browser_ui(*URL::Parser::basic_parse(base));
     while (!loaded) {
         qt.processEvents();
         qt.sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -724,7 +724,7 @@ int main(int argc, char** argv)
             else setTimeout(poll,5);
         };poll()})())JS"_string);
     };
-    view->load(*URL::Parser::basic_parse(base));
+    view->load_from_browser_ui(*URL::Parser::basic_parse(base));
     while (!runtime_result.has_value()) {
         qt.processEvents();
         Core::EventLoop::current().pump(Core::EventLoop::WaitMode::PollForEvents);

@@ -24,7 +24,7 @@ class EngineSourceTest(unittest.TestCase):
 
     def test_deployed_content_blocker_dependency_matches_source(self):
         source = ROOT / 'third_party/adblock'
-        deployed = ENGINE / 'Libraries/LibFetch/ContentBlocker/Rust/adblock'
+        deployed = ENGINE / 'Libraries/LibFetch/Rust/adblock'
         for file in source.rglob('*'):
             if 'target' not in file.relative_to(source).parts and '.git' not in file.relative_to(source).parts and file.is_file():
                 self.assertEqual(file.read_bytes(), (deployed / file.relative_to(source)).read_bytes(), str(file))

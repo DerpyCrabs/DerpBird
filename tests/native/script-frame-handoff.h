@@ -58,7 +58,7 @@ static void verify_script_frame_handoff(WebView::Application& application, Ladyb
         });
         return child;
     };
-    view->load(*URL::Parser::basic_parse(MUST(String::formatted("{}/frame-top",base))));
+    view->load_from_browser_ui(*URL::Parser::basic_parse(MUST(String::formatted("{}/frame-top",base))));
     wait([&] { auto child=child_document(); return child.has_value() && host.commands.list(view->page(),child).size()==1 && host.commands.list(view->page()).size()==1; });
     auto original = child_document().value();
     bool separate = false;
