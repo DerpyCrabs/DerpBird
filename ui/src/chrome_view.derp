@@ -1447,27 +1447,32 @@ fn render_nav_bar(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeom) -> 
     let nav_bg = if horiz { p.tab_surface } else { p.bg };
 
     if compact {
+        let tight = g.nav.width < 228.0f32;
+        let btn_sz = if tight { 24.0f32 } else { 28.0f32 };
+        let ic_sz = if tight { 15.0f32 } else { 17.0f32 };
+        let row_gap = if tight { 2.0f32 } else { 3.0f32 };
         try f.begin_styled(UiStyle {
             absolute: Some(Point { x: g.nav.x, y: g.nav.y }),
             width: g.nav.width, height: g.nav.height,
+            align: 3u8,
             bg_rgba: p.bg,
             padding: Some(pad(6.0f32, 6.0f32, 4.0f32, 6.0f32)),
             gap: 6.0f32,
             ..default
         });
         // Row 1: back, fwd, reload + spacer + downloads?, proxy, vsr, menu
-        try f.begin_styled(UiStyle { dir: 1u8, height: 28.0f32, align: 1u8, gap: 3.0f32, ..default });
-        try draw_nav_icon_btn(f, s, p, s.t.back, "Back", ICON_ARROW_LEFT, !can_back, false, false);
-        try draw_nav_icon_btn(f, s, p, s.t.forward, "Forward", ICON_ARROW_RIGHT, !can_fwd, false, false);
-        try draw_nav_icon_btn(f, s, p, s.t.reload, if is_loading { "Stop" } else { "Reload" }, if is_loading { ICON_X } else { ICON_ROTATE_CW }, active_opt == None, false, false);
+        try f.begin_styled(UiStyle { dir: 1u8, height: 28.0f32, align: 1u8, gap: row_gap, ..default });
+        try draw_nav_icon_btn_sized(f, s, p, s.t.back, "Back", ICON_ARROW_LEFT, !can_back, false, false, btn_sz, ic_sz);
+        try draw_nav_icon_btn_sized(f, s, p, s.t.forward, "Forward", ICON_ARROW_RIGHT, !can_fwd, false, false, btn_sz, ic_sz);
+        try draw_nav_icon_btn_sized(f, s, p, s.t.reload, if is_loading { "Stop" } else { "Reload" }, if is_loading { ICON_X } else { ICON_ROTATE_CW }, active_opt == None, false, false, btn_sz, ic_sz);
         try f.spacer(1.0f32);
         if s.downloads.len() > 0usize {
-            try draw_nav_icon_btn(f, s, p, s.t.downloads_btn, "Downloads", ICON_DOWNLOAD, false, s.panel == PANEL_DOWNLOADS, false);
+            try draw_nav_icon_btn_sized(f, s, p, s.t.downloads_btn, "Downloads", ICON_DOWNLOAD, false, s.panel == PANEL_DOWNLOADS, false, btn_sz, ic_sz);
         }
         let custom_proxy = !s.proxy_profile.is_empty() && !str_eq(s.proxy_profile.as_slice(), "direct") && !str_eq(s.proxy_profile.as_slice(), "system");
-        try draw_nav_icon_btn(f, s, p, s.t.proxy_btn, "Proxy switcher", ICON_GLOBE, is_priv, s.panel == PANEL_PROXY, custom_proxy);
-        try draw_nav_icon_btn(f, s, p, s.t.vsr_btn, "Video Super Resolution", ICON_SPARKLES, false, s.panel == PANEL_VSR, s.vsr_active && s.vsr_mode != 0u8);
-        try draw_nav_icon_btn(f, s, p, s.t.menu_btn, "Menu", ICON_MENU, false, s.panel == PANEL_MENU, false);
+        try draw_nav_icon_btn_sized(f, s, p, s.t.proxy_btn, "Proxy switcher", ICON_GLOBE, is_priv, s.panel == PANEL_PROXY, custom_proxy, btn_sz, ic_sz);
+        try draw_nav_icon_btn_sized(f, s, p, s.t.vsr_btn, "Video Super Resolution", ICON_SPARKLES, false, s.panel == PANEL_VSR, s.vsr_active && s.vsr_mode != 0u8, btn_sz, ic_sz);
+        try draw_nav_icon_btn_sized(f, s, p, s.t.menu_btn, "Menu", ICON_MENU, false, s.panel == PANEL_MENU, false, btn_sz, ic_sz);
         try f.end();
 
         // Row 2: compact address trigger
@@ -1480,8 +1485,8 @@ fn render_nav_bar(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeom) -> 
         }
         if host_lbl.is_empty() { let _ = host_lbl.push_slice("Search or enter address"); }
         try f.hover_button_begin(s.t.compact_address, "Open address palette", UiStyle {
-            dir: 1u8, height: 32.0f32, align: 1u8, gap: 8.0f32,
-            padding: Some(pad(0.0f32, 8.0f32, 0.0f32, 10.0f32)),
+            dir: 1u8, height: 32.0f32, align: 1u8, gap: 6.0f32,
+            padding: Some(pad(0.0f32, 6.0f32, 0.0f32, 8.0f32)),
             bg_rgba: p.panel, border_rgba: p.line, border_width: 1.0f32, radius: RADIUS_ITEM, ..default
         }, p.raised, p.hover);
         try s.icons.draw(f, ICON_GLOBE, 15.0f32, p.muted);
@@ -1577,22 +1582,27 @@ fn render_nav_bar(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeom) -> 
 }
 
 fn draw_nav_icon_btn(f: Frame, s: ChromeState, p: Palette, tgt: Target, name: Slice[u8], icon_id: usize, disabled: bool, active: bool, dot: bool) -> Result[(), UiError] can(Alloc, Ffi) {
+    return draw_nav_icon_btn_sized(f, s, p, tgt, name, icon_id, disabled, active, dot, 28.0f32, 17.0f32);
+}
+
+fn draw_nav_icon_btn_sized(f: Frame, s: ChromeState, p: Palette, tgt: Target, name: Slice[u8], icon_id: usize, disabled: bool, active: bool, dot: bool, btn_sz: f32, ic_sz: f32) -> Result[(), UiError] can(Alloc, Ffi) {
     if disabled {
         try f.disabled_button_begin(tgt, name, UiStyle {
-            width: 28.0f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8, ..default
+            width: btn_sz, height: btn_sz, radius: 7.0f32, align: 1u8, justify: 1u8, ..default
         });
-        try s.icons.draw(f, icon_id, 17.0f32, (p.muted & 0xffffff00u32) | 0x57u32);
+        try s.icons.draw(f, icon_id, ic_sz, (p.muted & 0xffffff00u32) | 0x57u32);
         try f.end();
         return Ok(());
     }
     try f.hover_button_begin(tgt, name, UiStyle {
-        width: 28.0f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8,
+        width: btn_sz, height: btn_sz, radius: 7.0f32, align: 1u8, justify: 1u8,
         bg_rgba: if active { p.hover } else { 0u32 }, ..default
     }, p.raised, p.hover);
-    try s.icons.draw(f, icon_id, 17.0f32, if active { p.text } else { p.muted });
+    try s.icons.draw(f, icon_id, ic_sz, if active { p.text } else { p.muted });
     if dot {
+        let dot_xy = btn_sz - 8.0f32;
         try f.begin_styled(UiStyle {
-            absolute: Some(Point { x: 20.0f32, y: 20.0f32 }),
+            absolute: Some(Point { x: dot_xy, y: dot_xy }),
             width: 5.0f32, height: 5.0f32, radius: 3.0f32, bg_rgba: p.accent, ..default
         });
         try f.end();
@@ -1610,6 +1620,7 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
     try f.begin_styled(UiStyle {
         absolute: Some(Point { x: tx, y: ty }),
         width: sw, height: th,
+        align: 3u8,
         bg_rgba: p.bg,
         shadow: if s.auto_hide { Some(p.shadow_popover) } else { None },
         clip: true,
@@ -1629,16 +1640,17 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
         if s.tabs.at[i].pinned { pin_count = pin_count + 1usize; }
     }
 
-    // Scrollable tab list region
+    // Scrollable tab list region (invisible scrollbar matching EffectWeb scrollbar-width: none)
     let ws_h = if s.workspaces.len() > 0usize { 45.0f32 } else { 0.0f32 };
     let list_h = if th > ws_h { th - ws_h } else { 0.0f32 };
     try f.scroll_begin(s.t.tab_list_scroll, UiStyle {
         flex_grow: 1.0f32,
         height: list_h,
+        align: 3u8,
         padding: Some(pad(2.0f32, 0.0f32, 4.0f32, 0.0f32)),
         gap: 2.0f32,
         overlay_scrollbar: true,
-        scrollbar_rgba: Some(if p.dark { 0xffffff29u32 } else { 0x0000002eu32 }),
+        scrollbar_rgba: None,
         ..default
     });
     cur_y = cur_y + 2.0f32;
@@ -1655,6 +1667,7 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
         let pin_w = (inner_w - ((cols - 1usize) as f32) * 6.0f32) / (cols as f32);
 
         try f.begin_styled(UiStyle {
+            align: 3u8,
             padding: Some(pad(4.0f32, TAB_RAIL_INSET, 8.0f32, TAB_RAIL_INSET)),
             gap: 6.0f32,
             ..default
@@ -1705,6 +1718,7 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
         try f.end(); // pinned container
         // Pinned bottom divider
         try f.begin_styled(UiStyle {
+            align: 3u8,
             padding: Some(pad(0.0f32, TAB_RAIL_INSET, 8.0f32, TAB_RAIL_INSET)), ..default
         });
         try f.begin_styled(UiStyle { height: 1.0f32, bg_rgba: p.line, ..default }); try f.end();
@@ -1728,10 +1742,11 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
                     rendered_split = true;
                     let card_w = sw - TAB_RAIL_INSET * 2.0f32;
                     try f.begin_styled(UiStyle {
+                        align: 3u8,
                         padding: Some(pad(0.0f32, TAB_RAIL_INSET, 0.0f32, TAB_RAIL_INSET)), ..default
                     });
                     try f.begin_styled(UiStyle {
-                        width: card_w, bg_rgba: p.panel, border_rgba: p.line, border_width: 1.0f32,
+                        width: card_w, align: 3u8, bg_rgba: p.panel, border_rgba: p.line, border_width: 1.0f32,
                         radius: 9.0f32, clip: true, ..default
                     });
                     s.tabs.at[i].rect = Rect { x: tx + TAB_RAIL_INSET, y: cur_y, width: card_w, height: TAB_ROW_HEIGHT };
@@ -1756,28 +1771,35 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
             let row_w = if sw > left_pad + TAB_RAIL_INSET { sw - left_pad - TAB_RAIL_INSET } else { 40.0f32 };
             s.tabs.at[i].rect = Rect { x: tx + left_pad, y: cur_y, width: row_w, height: TAB_ROW_HEIGHT };
 
+            // Outer row has NO padding so absolute branch lines align exactly in sidebar coords (left_pad - 7px)
             try f.begin_styled(UiStyle {
-                padding: Some(pad(0.0f32, TAB_RAIL_INSET, 0.0f32, left_pad)),
+                width: sw,
                 height: TAB_ROW_HEIGHT,
                 ..default
             });
-            // Crisp tree branch L/T connector lines for child tabs
+            // Crisp tree branch L/T connector lines in the gutter to the left of child tabs
             if is_child {
                 let is_end = s.is_group_end(i);
                 let bx = left_pad - 7.0f32;
                 try f.begin_styled(UiStyle {
-                    absolute: Some(Point { x: bx, y: -4.0f32 }),
-                    width: 1.0f32, height: if is_end { 20.0f32 } else { TAB_ROW_HEIGHT + 8.0f32 },
+                    absolute: Some(Point { x: bx, y: -2.0f32 }),
+                    width: 1.0f32, height: if is_end { 18.0f32 } else { TAB_ROW_HEIGHT + 4.0f32 },
                     bg_rgba: p.line_strong, ..default
                 });
                 try f.end();
                 try f.begin_styled(UiStyle {
                     absolute: Some(Point { x: bx, y: 16.0f32 }),
-                    width: 7.0f32, height: 1.0f32, bg_rgba: p.line_strong, ..default
+                    width: 6.0f32, height: 1.0f32, bg_rgba: p.line_strong, ..default
                 });
                 try f.end();
             }
+            try f.begin_styled(UiStyle {
+                padding: Some(pad(0.0f32, TAB_RAIL_INSET, 0.0f32, left_pad)),
+                height: TAB_ROW_HEIGHT,
+                ..default
+            });
             try render_vertical_tab_row(inout s, f, p, i, row_w, false);
+            try f.end();
             try f.end();
             cur_y = cur_y + TAB_ROW_HEIGHT + 2.0f32;
         }
@@ -1785,7 +1807,7 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
     }
 
     // "+ New tab" button
-    try f.begin_styled(UiStyle { padding: Some(pad(4.0f32, TAB_RAIL_INSET, 4.0f32, TAB_RAIL_INSET)), ..default });
+    try f.begin_styled(UiStyle { align: 3u8, padding: Some(pad(4.0f32, TAB_RAIL_INSET, 4.0f32, TAB_RAIL_INSET)), ..default });
     try f.hover_button_begin(s.t.new_tab_btn, "New tab", UiStyle {
         dir: 1u8, height: TAB_ROW_HEIGHT, align: 1u8, gap: 8.0f32, pad_x: 8.0f32, radius: RADIUS_ITEM, ..default
     }, p.tab_hover, p.hover);
@@ -1807,7 +1829,7 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
         }
         let ws_col = workspace_tone(s.workspaces.at[ws_idx].color.as_slice());
         try f.begin_styled(UiStyle { height: 1.0f32, bg_rgba: p.line, ..default }); try f.end();
-        try f.begin_styled(UiStyle { padding: Some(pad(6.0f32, TAB_RAIL_INSET, 6.0f32, TAB_RAIL_INSET)), ..default });
+        try f.begin_styled(UiStyle { align: 3u8, padding: Some(pad(6.0f32, TAB_RAIL_INSET, 6.0f32, TAB_RAIL_INSET)), ..default });
         try f.hover_button_begin(s.t.workspace_btn, s.workspaces.at[ws_idx].name.as_slice(), UiStyle {
             dir: 1u8, height: 32.0f32, align: 1u8, gap: 8.0f32, pad_x: 9.0f32, radius: RADIUS_ITEM,
             bg_rgba: if s.panel == PANEL_WORKSPACES { p.raised } else { 0u32 }, ..default

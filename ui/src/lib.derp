@@ -680,32 +680,86 @@ fn smoke_chrome_and_downloads() can(Alloc, Ffi, Block, Panic) {
 @test
 fn smoke_devtools() can(Alloc, Ffi, Block, Panic) {
     trust(RawPtr) {
-        let ptr = derpbird_ui_create(UI_KIND_DEVTOOLS, 440.0f32, 760.0f32, 1.0f32);
+        let ptr = derpbird_ui_create(UI_KIND_DEVTOOLS, 720.0f32, 760.0f32, 1.6f32);
         assert(!ptr_is_null(ptr));
-        let pkt = "{\"dock\":\"right\",\"picking\":false,\"nodeId\":\"2\",\"dom\":{\"id\":1,\"type\":\"document\",\"name\":\"#document\",\"children\":[{\"id\":2,\"type\":\"element\",\"name\":\"html\",\"attributes\":{\"lang\":\"en\"},\"children\":[{\"id\":3,\"type\":\"element\",\"name\":\"body\",\"children\":[{\"id\":4,\"type\":\"text\",\"text\":\"Hello\"}]}]}]},\"styles\":{\"display\":\"block\",\"color\":\"rgb(241, 241, 244)\"},\"messages\":[{\"level\":\"info\",\"text\":\"hi\"},{\"level\":\"warning\",\"text\":\"warn\"},{\"level\":\"error\",\"text\":\"err\"}],\"sources\":[{\"id\":\"s1\",\"name\":\"http://127.0.0.1/app.js\",\"text\":\"console.log(1);\"}],\"requests\":[{\"id\":\"r1\",\"url\":\"http://127.0.0.1/api\",\"method\":\"GET\",\"type\":\"Fetch/XHR\",\"initiator\":\"script\",\"status\":200,\"bytes\":128,\"start\":10,\"duration\":24,\"headers\":{\"content-type\":\"application/json\"},\"requestHeaders\":{}}]}";
+        let pkt = "{\"dock\":\"right\",\"picking\":false,\"nodeId\":\"2\",\"dom\":{\"id\":1,\"type\":\"document\",\"name\":\"#document\",\"children\":[{\"id\":2,\"type\":\"element\",\"name\":\"html\",\"attributes\":{\"lang\":\"en\"},\"children\":[{\"id\":3,\"type\":\"element\",\"name\":\"body\",\"children\":[{\"id\":4,\"type\":\"text\",\"text\":\"Hello\"}]}]}]},\"styles\":{\"display\":\"block\",\"color\":\"rgb(241, 241, 244)\"},\"messages\":[{\"level\":\"info\",\"text\":\"hi\"},{\"level\":\"warning\",\"text\":\"warn\"},{\"level\":\"error\",\"text\":\"err\"}],\"sources\":[{\"id\":\"s1\",\"name\":\"http://127.0.0.1/app.js\",\"text\":\"console.log(1);\"}],\"requests\":[{\"id\":\"r1\",\"url\":\"http://127.0.0.1/api\",\"method\":\"GET\",\"type\":\"Fetch/XHR\",\"initiator\":\"script\",\"status\":200,\"bytes\":128,\"start\":10,\"duration\":24,\"headers\":{\"content-type\":\"application/json\"},\"requestHeaders\":{}},{\"id\":\"r2\",\"url\":\"http://127.0.0.1/app.js\",\"method\":\"GET\",\"type\":\"JS\",\"initiator\":\"parser\",\"status\":200,\"bytes\":512,\"start\":20,\"duration\":12,\"headers\":{\"content-type\":\"application/javascript\"},\"requestHeaders\":{}}]}";
         assert(derpbird_ui_push_json(ptr, PUSH_DT_PACKET, raw_ptr(pkt[0]), pkt.len()) == 0i32);
         assert(derpbird_ui_update(ptr) == 1u8);
         let h = ptr as *mut UiHost;
         assert((*h).devtools.at[0].st.elements.len() == 4usize);
         assert((*h).devtools.at[0].st.selected_styles.len() == 2usize);
         assert((*h).devtools.at[0].st.messages.len() == 3usize);
-        assert((*h).devtools.at[0].st.requests.len() == 1usize);
-        // Switch through all 4 panels and render each cleanly
+        assert((*h).devtools.at[0].st.requests.len() == 2usize);
+        // Verify fractional 1.6x HiDPI buffer dimensions: ceil(720 * 1.6) = 1152, ceil(760 * 1.6) = 1216
+        var pw: u32 = 0u32;
+        var ph: u32 = 0u32;
+        let px = derpbird_ui_pixels(ptr, raw_mut(inout pw), raw_mut(inout ph));
+        assert(!ptr_is_null(px as *mut u8));
+        assert(pw == 1152u32 && ph == 1216u32);
+
+        // Real pointer click on DOM row #2 (<body>, index 2 -> y = 34 + 34 + 2*28 + 14 = 138)
+        derpbird_ui_pointer_button(ptr, 120.0f32, 138.0f32, 0u32, 1u8, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        derpbird_ui_pointer_button(ptr, 120.0f32, 138.0f32, 0u32, 0u8, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        assert((*h).devtools.at[0].st.selected_elem_idx == 2usize);
+        derpbird_ui_commands_clear(ptr);
+
+        // Switch to Network panel
+        (*h).devtools.at[0].st.panel = 3u8;
+        (*h).dirty_state = true;
+        assert(derpbird_ui_update(ptr) == 1u8);
+        assert(!(*h).devtools.at[0].st.has_selected_req);
+
+        // Real pointer click on first Network request row (y = 34 + 36 + 32 + 28 + 12 = 142)
+        derpbird_ui_pointer_button(ptr, 120.0f32, 142.0f32, 0u32, 1u8, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        derpbird_ui_pointer_button(ptr, 120.0f32, 142.0f32, 0u32, 0u8, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        assert((*h).devtools.at[0].st.has_selected_req);
+        var clen: usize = 0usize;
+        let cptr = derpbird_ui_commands_ptr(ptr, raw_mut(inout clen));
+        assert(!ptr_is_null(cptr as *mut u8) && clen > 0usize);
+
+        // Push JSON response and verify Preview renders
+        let resp = "{\"id\":\"r1\",\"body\":\"{\\\"ok\\\":true,\\\"items\\\":[1,2]}\"}";
+        assert(derpbird_ui_push_json(ptr, PUSH_DT_RESPONSE, raw_ptr(resp[0]), resp.len()) == 0i32);
+        assert(derpbird_ui_update(ptr) == 1u8);
+        assert((*h).devtools.at[0].st.resp_json.len() >= 4usize);
+
+        // Test clicking second Network request row (y = 142 + 26 = 168) switches selection to r2
+        derpbird_ui_pointer_button(ptr, 120.0f32, 168.0f32, 0u32, 1u8, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        derpbird_ui_pointer_button(ptr, 120.0f32, 168.0f32, 0u32, 0u8, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        assert((*h).devtools.at[0].st.selected_req_id.as_slice() == "r2");
+
+        // Stress test: 500 Network requests must render cleanly and fast via virtualization
+        var big = StrBuf.new();
+        defer (move big).dispose();
+        let _ = big.push_slice("{\"requests\":[");
+        for i in 0usize..500usize {
+            if i > 0usize { let _ = big.push_slice(","); }
+            let _ = big.push_slice("{\"id\":\"bulk_");
+            let _ = big.push_u64(i as u64);
+            let _ = big.push_slice("\",\"url\":\"http://127.0.0.1/item/");
+            let _ = big.push_u64(i as u64);
+            let _ = big.push_slice("\",\"method\":\"GET\",\"type\":\"Fetch/XHR\",\"initiator\":\"script\",\"status\":200,\"bytes\":1024,\"start\":10,\"duration\":15,\"headers\":{},\"requestHeaders\":{}}");
+        }
+        let _ = big.push_slice("]}");
+        let bsl = big.as_slice();
+        assert(derpbird_ui_push_json(ptr, PUSH_DT_PACKET, raw_ptr(bsl[0]), bsl.len()) == 0i32);
+        assert(derpbird_ui_update(ptr) == 1u8);
+        assert((*h).devtools.at[0].st.requests.len() == 502usize);
+
+        // Switch through Console and Sources panels too
         (*h).devtools.at[0].st.panel = 1u8;
         (*h).dirty_state = true;
         assert(derpbird_ui_update(ptr) == 1u8);
         (*h).devtools.at[0].st.panel = 2u8;
         (*h).dirty_state = true;
         assert(derpbird_ui_update(ptr) == 1u8);
-        (*h).devtools.at[0].st.panel = 3u8;
-        (*h).dirty_state = true;
-        assert(derpbird_ui_update(ptr) == 1u8);
-        // Select request and push JSON response
-        (*h).devtools.at[0].st.select_request(0usize);
-        let resp = "{\"id\":\"r1\",\"body\":\"{\\\"ok\\\":true,\\\"items\\\":[1,2]}\"}";
-        assert(derpbird_ui_push_json(ptr, PUSH_DT_RESPONSE, raw_ptr(resp[0]), resp.len()) == 0i32);
-        assert(derpbird_ui_update(ptr) == 1u8);
-        assert((*h).devtools.at[0].st.resp_json.len() >= 4usize);
+
         derpbird_ui_destroy(ptr);
     }
 }

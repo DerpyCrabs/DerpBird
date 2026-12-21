@@ -23,6 +23,7 @@
 #include <QTimer>
 #include <QWheelEvent>
 #include <QWidget>
+#include <QWindow>
 #include <cmath>
 #include <cstring>
 
@@ -146,12 +147,19 @@ public:
             flush();
         });
 
+        m_flush_timer.setSingleShot(true);
+        connect(&m_flush_timer, &QTimer::timeout, this, [this] {
+            if (m_flush_queued)
+                flush();
+        });
+
         ensure_host();
     }
 
     ~DerpBirdRuneWidget() override
     {
         m_tick_timer.stop();
+        m_flush_timer.stop();
         if (m_host) {
             derpbird_ui_destroy(m_host);
             m_host = nullptr;
@@ -164,18 +172,18 @@ public:
     Function<void()> on_pixels_updated;
     QPointer<QWidget> overlay_partner;
 
-    void push_json(u32 kind, StringView json)
+    void push_json(u32 kind, StringView json, int coalesce_ms = 0)
     {
         ensure_host();
         if (!m_host)
             return;
         derpbird_ui_push_json(m_host, kind, reinterpret_cast<uint8_t const*>(json.characters_without_null_termination()), json.length());
-        schedule_flush();
+        schedule_flush(coalesce_ms);
     }
 
-    void push_json(u32 kind, String const& json)
+    void push_json(u32 kind, String const& json, int coalesce_ms = 0)
     {
-        push_json(kind, json.bytes_as_string_view());
+        push_json(kind, json.bytes_as_string_view(), coalesce_ms);
     }
 
     void push_json_now(u32 kind, StringView json)
@@ -210,6 +218,23 @@ public:
 
     UiFrameInfo const& frame_info() const { return m_info; }
 
+    void sync_size_for_paint()
+    {
+        ensure_host();
+        if (!m_host || m_in_flush)
+            return;
+        float sc = current_dpr();
+        float w = static_cast<float>(qMax(1, width()));
+        float h = static_cast<float>(qMax(1, height()));
+        if (std::abs(w - m_last_w) > 0.25f || std::abs(h - m_last_h) > 0.25f || std::abs(sc - m_scale) > 0.005f) {
+            m_last_w = w;
+            m_last_h = h;
+            m_scale = sc;
+            derpbird_ui_resize(m_host, w, h, sc);
+            flush(false);
+        }
+    }
+
     QImage current_image() const
     {
         if (!m_host)
@@ -229,8 +254,10 @@ public:
         ensure_host();
         if (!m_host)
             return;
-        derpbird_ui_pointer_move(m_host, static_cast<float>(pos.x()), static_cast<float>(pos.y()), qt_mods_to_rune(mods));
-        flush();
+        m_has_pending_move = true;
+        m_pending_move_pos = pos;
+        m_pending_move_mods = mods;
+        schedule_flush(0);
     }
 
     void forward_mouse_button(QPointF pos, Qt::MouseButton btn, bool down, Qt::KeyboardModifiers mods)
@@ -238,6 +265,7 @@ public:
         ensure_host();
         if (!m_host)
             return;
+        drain_pending_move();
         derpbird_ui_pointer_button(m_host, static_cast<float>(pos.x()), static_cast<float>(pos.y()),
             qt_button_to_rune(btn), down ? 1u : 0u, qt_mods_to_rune(mods));
         flush();
@@ -248,6 +276,7 @@ public:
         ensure_host();
         if (!m_host)
             return;
+        drain_pending_move();
         float dx = 0.0f, dy = 0.0f;
         if (!pixel_delta.isNull()) {
             dx = -static_cast<float>(pixel_delta.x());
@@ -264,6 +293,7 @@ public:
     {
         if (!m_host)
             return;
+        m_has_pending_move = false;
         derpbird_ui_pointer_leave(m_host);
         flush();
     }
@@ -273,6 +303,7 @@ public:
         ensure_host();
         if (!m_host)
             return;
+        drain_pending_move();
         u32 sym = qt_key_to_xkb_keysym(ev);
         u32 mods = qt_mods_to_rune(ev->modifiers());
         QString txt = down ? ev->text() : QString {};
@@ -283,12 +314,14 @@ public:
         flush();
     }
 
-    void flush()
+    void flush(bool schedule_repaint = true)
     {
         if (!m_host || m_in_flush)
             return;
         m_flush_queued = false;
+        m_flush_timer.stop();
         m_in_flush = true;
+        drain_pending_move();
         uint8_t changed = derpbird_ui_update(m_host);
         derpbird_ui_info(m_host, &m_info);
 
@@ -319,7 +352,7 @@ public:
         }
 
         if (m_info.next_timer_ms >= 0) {
-            int delay = m_info.next_timer_ms == 0 ? 16 : m_info.next_timer_ms;
+            int delay = m_info.next_timer_ms == 0 ? 8 : m_info.next_timer_ms;
             if (!m_tick_timer.isActive() || m_tick_timer.remainingTime() > delay)
                 m_tick_timer.start(delay);
         } else {
@@ -343,7 +376,7 @@ public:
                 pending_drag = QString::fromUtf8(reinterpret_cast<char const*>(ptr), static_cast<qsizetype>(len));
         }
 
-        if (changed) {
+        if (changed && schedule_repaint) {
             update();
             if (on_pixels_updated)
                 on_pixels_updated();
@@ -368,32 +401,36 @@ public:
         if (!pending_drag.isEmpty() && on_drag_start)
             on_drag_start(pending_drag);
 
-        if (m_flush_queued)
-            QTimer::singleShot(0, this, [this] { flush(); });
+        if (m_flush_queued && !m_flush_timer.isActive())
+            m_flush_timer.start(0);
     }
 
-    void schedule_flush()
+    void schedule_flush(int delay_ms = 0)
     {
-        if (m_flush_queued)
-            return;
         m_flush_queued = true;
-        QTimer::singleShot(0, this, [this] {
-            if (m_flush_queued)
-                flush();
-        });
+        if (!m_flush_timer.isActive() || (delay_ms == 0 && m_flush_timer.remainingTime() > 0))
+            m_flush_timer.start(delay_ms);
     }
 
 protected:
+    bool event(QEvent* ev) override
+    {
+        if (ev->type() == QEvent::DevicePixelRatioChange || ev->type() == QEvent::ScreenChangeInternal)
+            sync_size();
+        return QWidget::event(ev);
+    }
+
     void paintEvent(QPaintEvent* ev) override
     {
-        ensure_host();
+        sync_size_for_paint();
         QImage img = current_image();
         if (img.isNull())
             return;
         QPainter painter(this);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
         painter.setCompositionMode(QPainter::CompositionMode_Source);
-        for (QRect const& r : ev->region())
-            painter.drawImage(r, img, QRectF(r.x() * m_scale, r.y() * m_scale, r.width() * m_scale, r.height() * m_scale));
+        painter.setClipRegion(ev->region(), Qt::IntersectClip);
+        painter.drawImage(QPointF(0.0, 0.0), img);
     }
 
     void resizeEvent(QResizeEvent* ev) override
@@ -500,11 +537,28 @@ protected:
     }
 
 private:
+    float current_dpr() const
+    {
+        qreal dpr = devicePixelRatioF();
+        if (window() && window()->windowHandle())
+            dpr = qMax(dpr, window()->windowHandle()->devicePixelRatio());
+        return static_cast<float>(qMax(1.0, dpr));
+    }
+
+    void drain_pending_move()
+    {
+        if (!m_has_pending_move || !m_host)
+            return;
+        m_has_pending_move = false;
+        derpbird_ui_pointer_move(m_host, static_cast<float>(m_pending_move_pos.x()),
+            static_cast<float>(m_pending_move_pos.y()), qt_mods_to_rune(m_pending_move_mods));
+    }
+
     void ensure_host()
     {
         if (m_host)
             return;
-        m_scale = static_cast<float>(qMax(1.0, devicePixelRatioF()));
+        m_scale = current_dpr();
         float w = static_cast<float>(qMax(1, width()));
         float h = static_cast<float>(qMax(1, height()));
         m_host = derpbird_ui_create(m_kind, w, h, m_scale);
@@ -517,10 +571,10 @@ private:
         ensure_host();
         if (!m_host)
             return;
-        float sc = static_cast<float>(qMax(1.0, devicePixelRatioF()));
+        float sc = current_dpr();
         float w = static_cast<float>(qMax(1, width()));
         float h = static_cast<float>(qMax(1, height()));
-        if (std::abs(w - m_last_w) > 0.25f || std::abs(h - m_last_h) > 0.25f || std::abs(sc - m_scale) > 0.01f) {
+        if (std::abs(w - m_last_w) > 0.25f || std::abs(h - m_last_h) > 0.25f || std::abs(sc - m_scale) > 0.005f) {
             m_last_w = w;
             m_last_h = h;
             m_scale = sc;
@@ -537,8 +591,12 @@ private:
     float m_last_h { 0.0f };
     u32 m_last_cursor { 0u };
     QTimer m_tick_timer;
+    QTimer m_flush_timer;
     bool m_flush_queued { false };
     bool m_in_flush { false };
+    bool m_has_pending_move { false };
+    QPointF m_pending_move_pos;
+    Qt::KeyboardModifiers m_pending_move_mods;
 };
 
 // Transparent overlay widget painting active Chrome popovers/modals above
@@ -617,14 +675,15 @@ protected:
     {
         if (!m_source)
             return;
+        m_source->sync_size_for_paint();
         QImage img = m_source->current_image();
         if (img.isNull())
             return;
-        qreal dpr = img.devicePixelRatio();
         QPainter painter(this);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
         painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
-        for (QRect const& r : ev->region())
-            painter.drawImage(r, img, QRectF(r.x() * dpr, r.y() * dpr, r.width() * dpr, r.height() * dpr));
+        painter.setClipRegion(ev->region(), Qt::IntersectClip);
+        painter.drawImage(QPointF(0.0, 0.0), img);
     }
 
     void mouseMoveEvent(QMouseEvent* ev) override

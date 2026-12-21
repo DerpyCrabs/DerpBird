@@ -198,8 +198,11 @@ DerpBirdChrome::DerpBirdChrome(BrowserWindow& window)
     m_overlay->installEventFilter(this);
     m_file_picker = new DerpBirdFilePicker(this);
     m_shell->on_pixels_updated = [this] {
-        if (m_overlay && m_overlay->isVisible())
+        if (m_overlay && m_overlay->isVisible()) {
+            static u64 overlay_rev = 0;
+            m_overlay->setProperty("derpbirdOverlayRev", static_cast<qulonglong>(++overlay_rev));
             m_overlay->update();
+        }
     };
     m_shell->on_frame_info = [this](UiFrameInfo const& info) {
         QRect viewport(qRound(info.viewport_x), qRound(info.viewport_y), qRound(info.viewport_w), qRound(info.viewport_h));

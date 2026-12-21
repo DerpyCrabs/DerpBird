@@ -65,7 +65,7 @@ public:
 
         target.on_derpbird_devtools = [self = QPointer(this)](JsonValue const& packet) {
             if (self && self->m_ui)
-                self->m_ui->push_json(0u, packet.serialized());
+                self->m_ui->push_json(0u, packet.serialized(), 16);
         };
 
         m_ui->on_command = [this](JsonObject const& cmd) {

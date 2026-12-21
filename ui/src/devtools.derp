@@ -6,7 +6,7 @@ import std.codec.json_dom.{
     JsonDoc, JsonWriter,
     JSON_NULL, JSON_BOOL, JSON_INT, JSON_STR, JSON_ARRAY, JSON_OBJECT, JSON_FLOAT
 };
-import rune.{Frame, Event, UiStyle, UiError};
+import rune.{Frame, Event, UiStyle, UiError, visible_range};
 import rune.scene.{Point, FontWeight, TextSpan};
 import theme.{Palette, palette, pad, radii_top, RADIUS_CONTROL, INSET_SURFACE};
 import icons.{IconBank};
@@ -53,19 +53,49 @@ const KEY_DOWN: u32 = 65364u32;
 const KEY_F_LOWER: u32 = 102u32;
 const KEY_F_UPPER: u32 = 70u32;
 
-const SLOT_DOM_BASE: usize = 10000usize;
-const SLOT_SRC_BASE: usize = 40000usize;
-const SLOT_TYPE_BASE: usize = 50000usize;
-const SLOT_DTAB_BASE: usize = 51000usize;
-const SLOT_REQ_BASE: usize = 60000usize;
-const SLOT_JSON_BASE: usize = 100000usize;
-
 fn mk_t(slot: usize) -> Result[Target, UiError] {
     return match Target.fresh(slot) { Some(t) => Ok(t), None => Err(UiError.Native) };
 }
 
-fn opt_t(slot: usize) -> Option[Target] {
-    return Target.fresh(slot);
+fn fresh_row_target() -> Option[Target] {
+    return Target.fresh(0usize);
+}
+
+fn cap_line_len(s: Slice[u8], max_bytes: usize) -> usize {
+    if s.len() <= max_bytes { return s.len(); }
+    var end = max_bytes;
+    while end > 0usize && (s[end] & 0xc0u8) == 0x80u8 {
+        end = end - 1usize;
+    }
+    return end;
+}
+
+fn push_capped(inout out: StrBuf, s: Slice[u8], max_bytes: usize) can(Alloc) {
+    let n = cap_line_len(s, max_bytes);
+    let _ = out.push_slice(s[0usize..n]);
+    if n < s.len() {
+        let _ = out.push_slice("…");
+    }
+}
+
+fn set_capped(inout out: StrBuf, s: Slice[u8], max_bytes: usize) can(Alloc) {
+    out.clear();
+    push_capped(inout out, s, max_bytes);
+}
+
+fn scroll_y_of(f: Frame, target: Target) -> f32 {
+    return match f.scroll_position(target) {
+        Some(pos) => pos.offset,
+        None => 0.0f32,
+    };
+}
+
+fn virt_window(scroll_y: f32, view_h: f32, row_h: f32, total: usize) -> (usize, usize) {
+    let vh = if view_h > 64.0f32 { view_h } else { 400.0f32 };
+    let (s0, e0) = visible_range(scroll_y, vh, row_h, total);
+    let start = if s0 > 6usize { s0 - 6usize } else { 0usize };
+    let end = if e0 + 6usize < total { e0 + 6usize } else { total };
+    return (start, end);
 }
 
 fn push_u64_dec(inout out: StrBuf, v: u64) can(Alloc) {
@@ -112,10 +142,11 @@ pub linear struct DomRow {
     pub id: StrBuf,
     pub depth: u32,
     pub text: StrBuf,
+    pub target: Target,
 }
 impl DomRow {
     pub fn dispose(own self) can(Alloc) {
-        let DomRow { id, depth: _, text } = move self;
+        let DomRow { id, depth: _, text, target: _ } = move self;
         (move id).dispose();
         (move text).dispose();
     }
@@ -125,10 +156,11 @@ pub linear struct SourceItem {
     pub id: StrBuf,
     pub name: StrBuf,
     pub text: StrBuf,
+    pub target: Target,
 }
 impl SourceItem {
     pub fn dispose(own self) can(Alloc) {
-        let SourceItem { id, name, text } = move self;
+        let SourceItem { id, name, text, target: _ } = move self;
         (move id).dispose();
         (move name).dispose();
         (move text).dispose();
@@ -165,13 +197,14 @@ pub linear struct RequestItem {
     pub failed: bool,
     pub headers: LinearVec[KeyVal],
     pub req_headers: LinearVec[KeyVal],
+    pub target: Target,
 }
 impl RequestItem {
     pub fn dispose(own self) can(Alloc) {
         let RequestItem {
             id, url, method, rtype, initiator, payload, content_type,
             status: _, bytes: _, captured_bytes: _, start: _, duration: _,
-            complete: _, failed: _, headers, req_headers
+            complete: _, failed: _, headers, req_headers, target: _
         } = move self;
         (move id).dispose();
         (move url).dispose();
@@ -195,10 +228,11 @@ pub linear struct JsonRow {
     pub is_string: bool,
     pub expanded: bool,
     pub end_idx: usize,
+    pub target: Target,
 }
 impl JsonRow {
     pub fn dispose(own self) can(Alloc) {
-        let JsonRow { id: _, parent: _, depth: _, key, value, branch: _, is_string: _, expanded: _, end_idx: _ } = move self;
+        let JsonRow { id: _, parent: _, depth: _, key, value, branch: _, is_string: _, expanded: _, end_idx: _, target: _ } = move self;
         (move key).dispose();
         (move value).dispose();
     }
@@ -254,6 +288,8 @@ pub struct DtTargets {
     pub detail_prev: Target,
     pub detail_next: Target,
     pub detail_preview_scroll: Target,
+    pub net_types: [Target; 8],
+    pub detail_tabs: [Target; 5],
 }
 
 fn make_dt_targets() -> Result[DtTargets, UiError] {
@@ -297,6 +333,13 @@ fn make_dt_targets() -> Result[DtTargets, UiError] {
         detail_prev: try mk_t(33usize),
         detail_next: try mk_t(34usize),
         detail_preview_scroll: try mk_t(35usize),
+        net_types: [
+            try mk_t(36usize), try mk_t(37usize), try mk_t(38usize), try mk_t(39usize),
+            try mk_t(40usize), try mk_t(41usize), try mk_t(42usize), try mk_t(43usize),
+        ],
+        detail_tabs: [
+            try mk_t(44usize), try mk_t(45usize), try mk_t(46usize), try mk_t(47usize), try mk_t(48usize),
+        ],
     });
 }
 
@@ -570,13 +613,14 @@ impl DevToolsState {
                 let n = doc.array_len(src_node);
                 for i in 0usize..n {
                     let it = doc.array_get(src_node, i) ?? continue;
+                    let tgt = fresh_row_target() ?? continue;
                     var id = StrBuf.new();
                     var name = StrBuf.new();
                     var text = StrBuf.new();
                     if let Some(s) = doc.obj_get_str(it, "id") { let _ = id.push_slice(s); }
                     if let Some(s) = doc.obj_get_str(it, "name") { let _ = name.push_slice(s); }
                     if let Some(s) = doc.obj_get_str(it, "text") { let _ = text.push_slice(s); }
-                    let si = SourceItem { id: move id, name: move name, text: move text };
+                    let si = SourceItem { id: move id, name: move name, text: move text, target: tgt };
                     match self.sources.push(move si) {
                         Ok(_) => {},
                         Err(e) => { let Unstored { item, reason: _ } = move e; (move item).dispose(); }
@@ -717,6 +761,30 @@ impl DevToolsState {
     }
 
     pub fn push_console_msg(inout self, level: u8, text: Slice[u8], source: Slice[u8]) can(Alloc) {
+        if self.messages.len() >= 2000usize {
+            // Keep newest 1500 messages to bound memory and rendering work.
+            var trimmed = LinearVec::[ConsoleMsg].new();
+            defer (move trimmed).dispose();
+            for i in 500usize..self.messages.len() {
+                var nt = StrBuf.new(); let _ = nt.push_slice(self.messages.at[i].text.as_slice());
+                var ns = StrBuf.new(); let _ = ns.push_slice(self.messages.at[i].source.as_slice());
+                let m = ConsoleMsg { level: self.messages.at[i].level, text: move nt, source: move ns };
+                match trimmed.push(move m) {
+                    Ok(_) => {},
+                    Err(e) => { let Unstored { item, reason: _ } = move e; (move item).dispose(); }
+                }
+            }
+            self.messages.clear();
+            for i in 0usize..trimmed.len() {
+                var nt = StrBuf.new(); let _ = nt.push_slice(trimmed.at[i].text.as_slice());
+                var ns = StrBuf.new(); let _ = ns.push_slice(trimmed.at[i].source.as_slice());
+                let m = ConsoleMsg { level: trimmed.at[i].level, text: move nt, source: move ns };
+                match self.messages.push(move m) {
+                    Ok(_) => {},
+                    Err(e) => { let Unstored { item, reason: _ } = move e; (move item).dispose(); }
+                }
+            }
+        }
         var t = StrBuf.new();
         let _ = t.push_slice(text);
         var s = StrBuf.new();
@@ -826,6 +894,8 @@ impl DevToolsState {
         let n = doc.array_len(muts_node);
         var rep_id = StrBuf.new();
         defer (move rep_id).dispose();
+        var sub_rows = LinearVec::[DomRow].new();
+        defer (move sub_rows).dispose();
         for mi in 0usize..n {
             let m = doc.array_get(muts_node, mi) ?? continue;
             let id_node = doc.obj_get(m, "id") ?? continue;
@@ -845,18 +915,32 @@ impl DevToolsState {
                 while eidx < self.elements.len() && self.elements.at[eidx].depth > base_depth {
                     eidx = eidx + 1usize;
                 }
+                sub_rows.clear();
+                flatten_dom_node(doc, m, base_depth, inout sub_rows);
+                // Fast path: same subtree length (e.g. attribute/text change) -> update in-place O(subtree)!
+                if sub_rows.len() == (eidx - sidx) {
+                    for k in 0usize..sub_rows.len() {
+                        str_set(inout self.elements.at[sidx + k].id, sub_rows.at[k].id.as_slice());
+                        self.elements.at[sidx + k].depth = sub_rows.at[k].depth;
+                        str_set(inout self.elements.at[sidx + k].text, sub_rows.at[k].text.as_slice());
+                    }
+                    continue;
+                }
+                // Structural change: rebuild preserving targets of unchanged rows
                 var next_rows = LinearVec::[DomRow].new();
                 defer (move next_rows).dispose();
                 for i in 0usize..sidx {
-                    push_dom_row_copy(inout next_rows, self.elements.at[i].id.as_slice(), self.elements.at[i].depth, self.elements.at[i].text.as_slice());
+                    push_dom_row_with_target(inout next_rows, self.elements.at[i].id.as_slice(), self.elements.at[i].depth, self.elements.at[i].text.as_slice(), self.elements.at[i].target);
                 }
-                flatten_dom_node(doc, m, base_depth, inout next_rows);
+                for k in 0usize..sub_rows.len() {
+                    push_dom_row_with_target(inout next_rows, sub_rows.at[k].id.as_slice(), sub_rows.at[k].depth, sub_rows.at[k].text.as_slice(), sub_rows.at[k].target);
+                }
                 for i in eidx..self.elements.len() {
-                    push_dom_row_copy(inout next_rows, self.elements.at[i].id.as_slice(), self.elements.at[i].depth, self.elements.at[i].text.as_slice());
+                    push_dom_row_with_target(inout next_rows, self.elements.at[i].id.as_slice(), self.elements.at[i].depth, self.elements.at[i].text.as_slice(), self.elements.at[i].target);
                 }
                 self.elements.clear();
                 for i in 0usize..next_rows.len() {
-                    push_dom_row_copy(inout self.elements, next_rows.at[i].id.as_slice(), next_rows.at[i].depth, next_rows.at[i].text.as_slice());
+                    push_dom_row_with_target(inout self.elements, next_rows.at[i].id.as_slice(), next_rows.at[i].depth, next_rows.at[i].text.as_slice(), next_rows.at[i].target);
                 }
             }
         }
@@ -867,7 +951,10 @@ impl DevToolsState {
         for i in 0usize..n {
             let rnode = doc.array_get(arr, i) ?? continue;
             if doc.kind(rnode) != JSON_OBJECT { continue; }
-            let item = parse_request_item(doc, rnode);
+            let item = match parse_request_item(doc, rnode) {
+                Some(v) => move v,
+                None => continue,
+            };
             if item.id.is_empty() {
                 (move item).dispose();
                 continue;
@@ -1068,9 +1155,11 @@ fn flatten_json_doc(doc: JsonDoc, node: u32, key: Slice[u8], parent: i64, depth:
             push_u64_dec(inout vbuf, cnt as u64);
             let _ = vbuf.push_slice("}");
         }
+        let jt = fresh_row_target() ?? { (move kbuf).dispose(); (move vbuf).dispose(); return; };
         let row = JsonRow {
             id: id, parent: parent, depth: depth, key: move kbuf, value: move vbuf,
             branch: true, is_string: false, expanded: id < 4i64, end_idx: idx + 1usize,
+            target: jt,
         };
         match rows.push(move row) {
             Ok(_) => {},
@@ -1100,9 +1189,11 @@ fn flatten_json_doc(doc: JsonDoc, node: u32, key: Slice[u8], parent: i64, depth:
 
     let is_str = k == JSON_STR;
     let _ = doc.serialize(node, inout vbuf);
+    let jt = fresh_row_target() ?? { (move kbuf).dispose(); (move vbuf).dispose(); return; };
     let row = JsonRow {
         id: id, parent: parent, depth: depth, key: move kbuf, value: move vbuf,
         branch: false, is_string: is_str, expanded: false, end_idx: idx + 1usize,
+        target: jt,
     };
     match rows.push(move row) {
         Ok(_) => {},
@@ -1110,7 +1201,8 @@ fn flatten_json_doc(doc: JsonDoc, node: u32, key: Slice[u8], parent: i64, depth:
     }
 }
 
-fn parse_request_item(doc: JsonDoc, rnode: u32) -> RequestItem can(Alloc) {
+fn parse_request_item(doc: JsonDoc, rnode: u32) -> Option[RequestItem] can(Alloc) {
+    let rt = fresh_row_target() ?? return None;
     var id = StrBuf.new();
     var url = StrBuf.new();
     var method = StrBuf.new();
@@ -1149,13 +1241,14 @@ fn parse_request_item(doc: JsonDoc, rnode: u32) -> RequestItem can(Alloc) {
             collect_kv_object(doc, rh, inout req_headers);
         }
     }
-    return RequestItem {
+    return Some(RequestItem {
         id: move id, url: move url, method: move method, rtype: move rtype,
         initiator: move initiator, payload: move payload, content_type: move content_type,
         status: status, bytes: bytes, captured_bytes: captured_bytes,
         start: start, duration: duration, complete: complete, failed: failed,
         headers: move headers, req_headers: move req_headers,
-    };
+        target: rt,
+    });
 }
 
 fn net_type_name(t: u8) -> Slice[u8] {
@@ -1248,16 +1341,21 @@ fn push_kv(inout list: LinearVec[KeyVal], k: Slice[u8], v: Slice[u8]) can(Alloc)
     }
 }
 
-fn push_dom_row_copy(inout rows: LinearVec[DomRow], id: Slice[u8], depth: u32, text: Slice[u8]) can(Alloc) {
+fn push_dom_row_with_target(inout rows: LinearVec[DomRow], id: Slice[u8], depth: u32, text: Slice[u8], tgt: Target) can(Alloc) {
     var ids = StrBuf.new();
     let _ = ids.push_slice(id);
     var ts = StrBuf.new();
     let _ = ts.push_slice(text);
-    let row = DomRow { id: move ids, depth: depth, text: move ts };
+    let row = DomRow { id: move ids, depth: depth, text: move ts, target: tgt };
     match rows.push(move row) {
         Ok(_) => {},
         Err(e) => { let Unstored { item, reason: _ } = move e; (move item).dispose(); }
     }
+}
+
+fn push_dom_row_copy(inout rows: LinearVec[DomRow], id: Slice[u8], depth: u32, text: Slice[u8]) can(Alloc) {
+    let tgt = fresh_row_target() ?? return;
+    push_dom_row_with_target(inout rows, id, depth, text, tgt);
 }
 
 fn is_blank(s: Slice[u8]) -> bool {
@@ -1598,71 +1696,59 @@ pub fn dispatch_devtools(inout s: DevToolsState, f: Frame, e: Event) -> Result[(
 fn handle_indexed_press(inout s: DevToolsState, id: u64) can(Alloc) {
     if s.panel == PANEL_ELEMENTS {
         for i in 0usize..s.elements.len() {
-            if let Some(t) = opt_t(SLOT_DOM_BASE + i) {
-                if id == t.id() {
-                    s.selected_elem_idx = i;
-                    var id_copy = StrBuf.new();
-                    defer (move id_copy).dispose();
-                    let _ = id_copy.push_slice(s.elements.at[i].id.as_slice());
-                    str_set(inout s.selected_node_id, id_copy.as_slice());
-                    s.emit_kv("devtools.select", "id", id_copy.as_slice());
-                    return;
-                }
+            if id == s.elements.at[i].target.id() {
+                s.selected_elem_idx = i;
+                var id_copy = StrBuf.new();
+                defer (move id_copy).dispose();
+                let _ = id_copy.push_slice(s.elements.at[i].id.as_slice());
+                str_set(inout s.selected_node_id, id_copy.as_slice());
+                s.emit_kv("devtools.select", "id", id_copy.as_slice());
+                return;
             }
         }
     }
     if s.panel == PANEL_SOURCES {
         for i in 0usize..s.sources.len() {
-            if let Some(t) = opt_t(SLOT_SRC_BASE + i) {
-                if id == t.id() {
-                    s.request_source(i);
-                    return;
-                }
+            if id == s.sources.at[i].target.id() {
+                s.request_source(i);
+                return;
             }
         }
     }
     if s.panel == PANEL_NETWORK {
         for t in 0u8..8u8 {
-            if let Some(tt) = opt_t(SLOT_TYPE_BASE + (t as usize)) {
-                if id == tt.id() {
-                    s.net_type = t;
-                    s.refilter_requests();
-                    return;
-                }
+            if id == s.t.net_types[t as usize].id() {
+                s.net_type = t;
+                s.refilter_requests();
+                return;
             }
         }
         for dt in 0u8..5u8 {
-            if let Some(dtt) = opt_t(SLOT_DTAB_BASE + (dt as usize)) {
-                if id == dtt.id() {
-                    s.detail_tab = dt;
-                    if let Some(ri) = s.find_selected_request_idx() {
-                        if (dt == DETAIL_PREVIEW || dt == DETAIL_RESPONSE) && s.resp_body.is_empty() && !s.resp_is_image && !s.resp_loading {
-                            s.select_request(ri);
-                        } else {
-                            s.recompute_resp_matches();
-                        }
+            if id == s.t.detail_tabs[dt as usize].id() {
+                s.detail_tab = dt;
+                if let Some(ri) = s.find_selected_request_idx() {
+                    if (dt == DETAIL_PREVIEW || dt == DETAIL_RESPONSE) && s.resp_body.is_empty() && !s.resp_is_image && !s.resp_loading {
+                        s.select_request(ri);
+                    } else {
+                        s.recompute_resp_matches();
                     }
-                    return;
                 }
+                return;
             }
         }
         for fi in 0usize..s.filtered_indices.len() {
             let ri = s.filtered_indices.as_slice()[fi];
-            if let Some(rt) = opt_t(SLOT_REQ_BASE + ri) {
-                if id == rt.id() {
-                    s.select_request(ri);
-                    return;
-                }
+            if id == s.requests.at[ri].target.id() {
+                s.select_request(ri);
+                return;
             }
         }
         for ji in 0usize..s.resp_json.len() {
-            if let Some(jt) = opt_t(SLOT_JSON_BASE + ji) {
-                if id == jt.id() {
-                    if s.resp_json.at[ji].branch {
-                        s.resp_json.at[ji].expanded = !s.resp_json.at[ji].expanded;
-                    }
-                    return;
+            if id == s.resp_json.at[ji].target.id() {
+                if s.resp_json.at[ji].branch {
+                    s.resp_json.at[ji].expanded = !s.resp_json.at[ji].expanded;
                 }
+                return;
             }
         }
     }
@@ -1809,7 +1895,8 @@ fn render_elements_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), U
     try f.end();
     try draw_hline(f, p.line);
 
-    try f.scroll_begin(s.t.dom_scroll, UiStyle { flex_grow: 1.0f32, align: 3u8, ..default });
+    let list_h = if body_h > 34.0f32 { body_h - 34.0f32 } else { 1.0f32 };
+    try f.scroll_begin(s.t.dom_scroll, UiStyle { height: list_h, align: 3u8, clip: true, ..default });
     if s.elements.len() == 0usize {
         try f.begin_styled(UiStyle { align: 1u8, padding: Some(pad(35.0f32, 15.0f32, 35.0f32, 15.0f32)), ..default });
         try f.label_styled("Waiting for the document…", UiStyle { fg_rgba: p.muted, font_size: 12.0f32, ..default });
@@ -1817,32 +1904,42 @@ fn render_elements_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), U
     } else {
         let dom_fg = if p.dark { 0xb8a7c6ffu32 } else { 0x5c3c7affu32 };
         let sel_tag_fg = if p.dark { 0x9aa59effu32 } else { 0x4b6352ffu32 };
+        let row_h = 28.0f32;
+        let total = s.elements.len();
+        let (v_start, v_end) = virt_window(scroll_y_of(f, s.t.dom_scroll), list_h, row_h, total);
+        if v_start > 0usize {
+            try f.begin_styled(UiStyle { height: (v_start as f32) * row_h, ..default });
+            try f.end();
+        }
         var row_buf = StrBuf.new();
         defer (move row_buf).dispose();
         var spans = Vec::[TextSpan].new();
         defer (move spans).dispose();
-        for i in 0usize..s.elements.len() {
-            let tgt = opt_t(SLOT_DOM_BASE + i) ?? continue;
+        for i in v_start..v_end {
+            let tgt = s.elements.at[i].target;
             let is_sel = i == s.selected_elem_idx;
             let pl = 12.0f32 + (s.elements.at[i].depth as f32) * 18.0f32;
-            try f.hover_button_begin(tgt, s.elements.at[i].text.as_slice(), UiStyle {
-                dir: 1u8, height: 28.0f32, align: 1u8, justify: 0u8,
+            set_capped(inout row_buf, s.elements.at[i].text.as_slice(), 320usize);
+            try f.hover_button_begin(tgt, row_buf.as_slice(), UiStyle {
+                dir: 1u8, height: row_h, align: 1u8, justify: 0u8,
                 padding: Some(pad(0.0f32, 8.0f32, 0.0f32, pl)),
-                radius: RADIUS_CONTROL,
+                radius: RADIUS_CONTROL, clip: true,
                 bg_rgba: if is_sel { p.accent_soft } else { 0u32 }, ..default
             }, if is_sel { p.accent_soft } else { p.raised }, p.hover);
             if is_sel {
-                row_buf.clear();
-                let _ = row_buf.push_slice(s.elements.at[i].text.as_slice());
                 let tlen = row_buf.len();
                 let _ = row_buf.push_slice(" == $0");
                 spans.clear();
                 let _ = spans.push(TextSpan { start: 0usize, end: tlen, color: p.text, monospace: true, ..default });
                 let _ = spans.push(TextSpan { start: tlen, end: row_buf.len(), color: sel_tag_fg, font_size: Some(10.0f32), ..default });
-                try f.label_spans(row_buf.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, ..default });
+                try f.label_spans(row_buf.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, ellipsis: true, ..default });
             } else {
-                try draw_mono(f, s.elements.at[i].text.as_slice(), dom_fg, 12.0f32, 0.0f32, 0.0f32);
+                try draw_mono(f, row_buf.as_slice(), dom_fg, 12.0f32, 0.0f32, 0.0f32);
             }
+            try f.end();
+        }
+        if v_end < total {
+            try f.begin_styled(UiStyle { height: ((total - v_end) as f32) * row_h, ..default });
             try f.end();
         }
     }
@@ -1861,30 +1958,38 @@ fn render_elements_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), U
     try draw_hline(f, p.line);
 
     try f.scroll_begin(s.t.styles_scroll, UiStyle {
-        flex_grow: 1.0f32, align: 3u8, padding: Some(pad(14.0f32, 14.0f32, 14.0f32, 14.0f32)), ..default
+        height: list_h, align: 3u8, clip: true, padding: Some(pad(14.0f32, 14.0f32, 14.0f32, 14.0f32)), ..default
     });
     let key_fg = if p.dark { 0xbdabcaffu32 } else { 0x6b3a8effu32 };
     let val_fg = if p.dark { 0xaac6a2ffu32 } else { 0x2e6b36ffu32 };
     var hdr = StrBuf.new();
     defer (move hdr).dispose();
     if s.selected_elem_idx < s.elements.len() {
-        let _ = hdr.push_slice(s.elements.at[s.selected_elem_idx].text.as_slice());
+        push_capped(inout hdr, s.elements.at[s.selected_elem_idx].text.as_slice(), 160usize);
         let _ = hdr.push_slice(" ");
     }
     let _ = hdr.push_slice("{");
     try draw_mono(f, hdr.as_slice(), p.muted, 12.0f32, 24.0f32, 0.0f32);
 
+    let st_total = s.selected_styles.len();
+    let st_row_h = 24.0f32;
+    let st_off = scroll_y_of(f, s.t.styles_scroll);
+    let (st_start, st_end) = virt_window(if st_off > 38.0f32 { st_off - 38.0f32 } else { 0.0f32 }, list_h, st_row_h, st_total);
+    if st_start > 0usize {
+        try f.begin_styled(UiStyle { height: (st_start as f32) * st_row_h, ..default });
+        try f.end();
+    }
     var line = StrBuf.new();
     defer (move line).dispose();
     var spans = Vec::[TextSpan].new();
     defer (move spans).dispose();
-    for i in 0usize..s.selected_styles.len() {
+    for i in st_start..st_end {
         line.clear();
         let _ = line.push_slice(s.selected_styles.at[i].key.as_slice());
         let k_end = line.len();
         let _ = line.push_slice(": ");
         let v_start = line.len();
-        let _ = line.push_slice(s.selected_styles.at[i].val.as_slice());
+        push_capped(inout line, s.selected_styles.at[i].val.as_slice(), 200usize);
         let v_end = line.len();
         let _ = line.push_slice(";");
         spans.clear();
@@ -1892,8 +1997,12 @@ fn render_elements_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), U
         let _ = spans.push(TextSpan { start: k_end, end: v_start, color: p.muted, monospace: true, ..default });
         let _ = spans.push(TextSpan { start: v_start, end: v_end, color: val_fg, monospace: true, ..default });
         let _ = spans.push(TextSpan { start: v_end, end: line.len(), color: p.muted, monospace: true, ..default });
-        try f.begin_styled(UiStyle { padding: Some(pad(0.0f32, 0.0f32, 0.0f32, 14.0f32)), ..default });
-        try f.label_spans(line.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, line_height: 24.0f32, ..default });
+        try f.begin_styled(UiStyle { height: st_row_h, padding: Some(pad(0.0f32, 0.0f32, 0.0f32, 14.0f32)), ..default });
+        try f.label_spans(line.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, line_height: st_row_h, ..default });
+        try f.end();
+    }
+    if st_end < st_total {
+        try f.begin_styled(UiStyle { height: ((st_total - st_end) as f32) * st_row_h, ..default });
         try f.end();
     }
 
@@ -1943,23 +2052,40 @@ fn render_console_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
     try f.end(); // toolbar
     try draw_hline(f, p.line);
 
-    try f.scroll_begin(s.t.console_scroll, UiStyle { flex_grow: 1.0f32, align: 3u8, ..default });
+    let con_h = if body_h > 74.0f32 { body_h - 74.0f32 } else { 1.0f32 };
+    try f.scroll_begin(s.t.console_scroll, UiStyle { height: con_h, align: 3u8, clip: true, ..default });
     let q = s.console_filter.as_slice();
+    var vis_msgs = Vec::[usize].new();
+    defer (move vis_msgs).dispose();
     for i in 0usize..s.messages.len() {
         if !q.is_empty() && !contains_str(s.messages.at[i].text.as_slice(), q, false) { continue; }
+        let _ = vis_msgs.push(i);
+    }
+    let con_row_h = 30.0f32;
+    let con_total = vis_msgs.len();
+    let (c_start, c_end) = virt_window(scroll_y_of(f, s.t.console_scroll), con_h, con_row_h, con_total);
+    if c_start > 0usize {
+        try f.begin_styled(UiStyle { height: (c_start as f32) * con_row_h, ..default });
+        try f.end();
+    }
+    var msg_buf = StrBuf.new();
+    defer (move msg_buf).dispose();
+    for vi in c_start..c_end {
+        let i = vis_msgs.as_slice()[vi];
         let lvl = s.messages.at[i].level;
         let bg = if lvl == LEVEL_ERROR { p.error_soft } else if lvl == LEVEL_WARNING { p.warn_soft } else { 0u32 };
         let fg = if lvl == LEVEL_ERROR { p.error } else if lvl == LEVEL_WARNING { p.warn } else if lvl == LEVEL_RESULT { result_fg } else { p.text };
         let ic = if lvl == LEVEL_ERROR { ICON_CIRCLE_ALERT } else if lvl == LEVEL_WARNING { ICON_TRIANGLE_ALERT } else if lvl == LEVEL_RESULT { ICON_CHEVRON_LEFT } else { ICON_INFO };
 
         try f.begin_styled(UiStyle {
-            dir: 1u8, align: 1u8, gap: 12.0f32,
-            padding: Some(pad(6.0f32, 14.0f32, 6.0f32, 14.0f32)),
-            bg_rgba: bg, ..default
+            dir: 1u8, height: 29.0f32, align: 1u8, gap: 12.0f32,
+            padding: Some(pad(0.0f32, 14.0f32, 0.0f32, 14.0f32)),
+            bg_rgba: bg, clip: true, ..default
         });
         try s.icons.draw(f, ic, 14.0f32, fg);
         if !s.messages.at[i].text.is_empty() {
-            try draw_mono(f, s.messages.at[i].text.as_slice(), fg, 12.0f32, 0.0f32, 1.0f32);
+            set_capped(inout msg_buf, s.messages.at[i].text.as_slice(), 400usize);
+            try draw_mono(f, msg_buf.as_slice(), fg, 12.0f32, 0.0f32, 1.0f32);
         } else {
             try f.spacer(1.0f32);
         }
@@ -1968,6 +2094,10 @@ fn render_console_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
         }
         try f.end();
         try draw_hline(f, row_border);
+    }
+    if c_end < con_total {
+        try f.begin_styled(UiStyle { height: ((con_total - c_end) as f32) * con_row_h, ..default });
+        try f.end();
     }
     try f.scroll_end(); // scroll
 
@@ -2009,7 +2139,7 @@ fn render_sources_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
     try f.begin_styled(UiStyle { dir: 1u8, height: body_h, align: 3u8, bg_rgba: p.bg, ..default });
 
     try f.scroll_begin(s.t.sources_list_scroll, UiStyle {
-        width: aside_w, height: body_h, align: 3u8,
+        width: aside_w, height: body_h, align: 3u8, clip: true,
         padding: Some(pad(10.0f32, 0.0f32, 10.0f32, 0.0f32)),
         bg_rgba: p.bg, ..default
     });
@@ -2017,10 +2147,18 @@ fn render_sources_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
         fg_rgba: p.muted, font_size: 12.0f32, font_weight: Some(FontWeight.Medium),
         padding: Some(pad(0.0f32, 12.0f32, 14.0f32, 12.0f32)), ..default
     });
+    let src_row_h = 28.0f32;
+    let src_total = s.sources.len();
+    let src_off = scroll_y_of(f, s.t.sources_list_scroll);
+    let (sl_start, sl_end) = virt_window(if src_off > 30.0f32 { src_off - 30.0f32 } else { 0.0f32 }, body_h, src_row_h, src_total);
+    if sl_start > 0usize {
+        try f.begin_styled(UiStyle { height: (sl_start as f32) * src_row_h, ..default });
+        try f.end();
+    }
     var disp_buf = StrBuf.new();
     defer (move disp_buf).dispose();
-    for i in 0usize..s.sources.len() {
-        let tgt = opt_t(SLOT_SRC_BASE + i) ?? continue;
+    for i in sl_start..sl_end {
+        let tgt = s.sources.at[i].target;
         let is_sel = i == s.selected_source_idx;
         disp_buf.clear();
         let _ = disp_buf.push_slice(url_basename(s.sources.at[i].name.as_slice()));
@@ -2030,8 +2168,8 @@ fn render_sources_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
         }
         let ic = if ends_with(s.sources.at[i].name.as_slice(), ".js") || ends_with(s.sources.at[i].name.as_slice(), ".css") { ICON_FILE_CODE } else { ICON_FILE_TEXT };
         try f.hover_button_begin(tgt, disp_buf.as_slice(), UiStyle {
-            dir: 1u8, align: 1u8, justify: 0u8, gap: 6.0f32,
-            padding: Some(pad(7.0f32, 12.0f32, 7.0f32, 30.0f32)),
+            dir: 1u8, height: src_row_h, align: 1u8, justify: 0u8, gap: 6.0f32,
+            padding: Some(pad(0.0f32, 12.0f32, 0.0f32, 30.0f32)),
             radius: RADIUS_CONTROL,
             bg_rgba: if is_sel { p.accent_soft } else { 0u32 }, ..default
         }, if is_sel { p.accent_soft } else { p.raised }, p.hover);
@@ -2039,6 +2177,10 @@ fn render_sources_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
         try f.label_styled(disp_buf.as_slice(), UiStyle {
             flex_grow: 1.0f32, fg_rgba: p.text, font_size: 11.0f32, ellipsis: true, ..default
         });
+        try f.end();
+    }
+    if sl_end < src_total {
+        try f.begin_styled(UiStyle { height: ((src_total - sl_end) as f32) * src_row_h, ..default });
         try f.end();
     }
     try f.scroll_end(); // aside scroll
@@ -2070,8 +2212,9 @@ fn render_sources_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
     try f.end();
     try draw_hline(f, p.line);
 
+    let code_h = if body_h > 69.0f32 { body_h - 69.0f32 } else { 1.0f32 };
     try f.scroll_begin(s.t.source_code_scroll, UiStyle {
-        flex_grow: 1.0f32, align: 3u8, pad_y: 12.0f32, ..default
+        height: code_h, align: 3u8, clip: true, pad_y: 12.0f32, ..default
     });
     if s.source_loading {
         try f.begin_styled(UiStyle { align: 1u8, padding: Some(pad(35.0f32, 15.0f32, 35.0f32, 15.0f32)), ..default });
@@ -2086,15 +2229,24 @@ fn render_sources_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
         try f.label_styled("No script sources available.", UiStyle { fg_rgba: p.muted, font_size: 12.0f32, ..default });
         try f.end();
     } else {
+        let code_row_h = 24.0f32;
+        let line_total = s.source_lines.len();
+        let (ln_start, ln_end) = virt_window(scroll_y_of(f, s.t.source_code_scroll), code_h, code_row_h, line_total);
+        if ln_start > 0usize {
+            try f.begin_styled(UiStyle { height: (ln_start as f32) * code_row_h, ..default });
+            try f.end();
+        }
         var ln_buf = StrBuf.new();
         defer (move ln_buf).dispose();
+        var code_buf = StrBuf.new();
+        defer (move code_buf).dispose();
         var spans = Vec::[TextSpan].new();
         defer (move spans).dispose();
         let sq = s.source_query.as_slice();
-        for i in 0usize..s.source_lines.len() {
+        for i in ln_start..ln_end {
             ln_buf.clear();
             push_u64_dec(inout ln_buf, (i + 1usize) as u64);
-            try f.begin_styled(UiStyle { dir: 1u8, height: 24.0f32, align: 1u8, ..default });
+            try f.begin_styled(UiStyle { dir: 1u8, height: code_row_h, align: 1u8, ..default });
             try f.begin_styled(UiStyle {
                 dir: 1u8, width: 50.0f32, justify: 2u8,
                 padding: Some(pad(0.0f32, 18.0f32, 0.0f32, 0.0f32)), ..default
@@ -2103,9 +2255,14 @@ fn render_sources_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
             try f.end();
 
             if !s.source_lines.at[i].text.is_empty() {
-                build_highlight_spans(s.source_lines.at[i].text.as_slice(), sq, false, code_fg, mark_bg, p.text, true, inout spans);
-                try f.label_spans(s.source_lines.at[i].text.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, ..default });
+                set_capped(inout code_buf, s.source_lines.at[i].text.as_slice(), 512usize);
+                build_highlight_spans(code_buf.as_slice(), sq, false, code_fg, mark_bg, p.text, true, inout spans);
+                try f.label_spans(code_buf.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, ..default });
             }
+            try f.end();
+        }
+        if ln_end < line_total {
+            try f.begin_styled(UiStyle { height: ((line_total - ln_end) as f32) * code_row_h, ..default });
             try f.end();
         }
     }
@@ -2181,7 +2338,7 @@ fn render_network_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
         bg_rgba: p.panel, ..default
     });
     for t in 0u8..8u8 {
-        let tgt = opt_t(SLOT_TYPE_BASE + (t as usize)) ?? continue;
+        let tgt = s.t.net_types[t as usize];
         let lbl = net_type_name(t);
         let active = s.net_type == t;
         try f.hover_button_begin(tgt, lbl, UiStyle {
@@ -2200,10 +2357,17 @@ fn render_network_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
     try draw_hline(f, p.line);
 
     let sel_idx_opt = s.find_selected_request_idx();
+    let content_h = if body_h > 95.0f32 { body_h - 95.0f32 } else { 1.0f32 };
     let content_dir: u8 = if sel_idx_opt != None && !narrow { 1u8 } else { 0u8 };
-    try f.begin_styled(UiStyle { dir: content_dir, flex_grow: 1.0f32, align: 3u8, ..default });
+    let list_pane_h = if sel_idx_opt != None && narrow { content_h * 0.45f32 } else { content_h };
+    let detail_pane_h = if sel_idx_opt != None && narrow {
+        if content_h > list_pane_h + 1.0f32 { content_h - list_pane_h - 1.0f32 } else { 1.0f32 }
+    } else { content_h };
+    let req_scroll_h = if list_pane_h > 28.0f32 { list_pane_h - 28.0f32 } else { 1.0f32 };
 
-    try f.begin_styled(UiStyle { flex_grow: 1.0f32, align: 3u8, ..default });
+    try f.begin_styled(UiStyle { dir: content_dir, height: content_h, align: 3u8, clip: true, ..default });
+
+    try f.begin_styled(UiStyle { flex_grow: 1.0f32, height: list_pane_h, align: 3u8, clip: true, ..default });
     try f.begin_styled(UiStyle {
         dir: 1u8, height: 27.0f32, align: 3u8, bg_rgba: p.bg, ..default
     });
@@ -2225,30 +2389,37 @@ fn render_network_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
     try f.end(); // header
     try draw_hline(f, p.line);
 
-    try f.scroll_begin(s.t.net_requests_scroll, UiStyle { flex_grow: 1.0f32, align: 3u8, ..default });
+    try f.scroll_begin(s.t.net_requests_scroll, UiStyle { height: req_scroll_h, align: 3u8, clip: true, ..default });
     if s.filtered_indices.is_empty() {
         try f.begin_styled(UiStyle { align: 1u8, padding: Some(pad(35.0f32, 15.0f32, 35.0f32, 15.0f32)), ..default });
         let msg = if s.requests.len() > 0usize { "No requests match this filter." } else { "No requests in this session." };
         try f.label_styled(msg, UiStyle { fg_rgba: p.muted, font_size: 12.0f32, ..default });
         try f.end();
     } else {
+        let req_row_h = 26.0f32;
+        let req_total = s.filtered_indices.len();
+        let (r_start, r_end) = virt_window(scroll_y_of(f, s.t.net_requests_scroll), req_scroll_h, req_row_h, req_total);
+        if r_start > 0usize {
+            try f.begin_styled(UiStyle { height: (r_start as f32) * req_row_h, ..default });
+            try f.end();
+        }
         var st_buf = StrBuf.new();
         defer (move st_buf).dispose();
         var sz_buf = StrBuf.new();
         defer (move sz_buf).dispose();
         var tm_buf = StrBuf.new();
         defer (move tm_buf).dispose();
-        for fi in 0usize..s.filtered_indices.len() {
+        var base_buf = StrBuf.new();
+        defer (move base_buf).dispose();
+        for fi in r_start..r_end {
             let ri = s.filtered_indices.as_slice()[fi];
-            let tgt = opt_t(SLOT_REQ_BASE + ri) ?? continue;
+            let tgt = s.requests.at[ri].target;
             let is_sel = match sel_idx_opt { Some(si) => si == ri, None => false };
             let is_failed = s.requests.at[ri].status >= 400i64 || s.requests.at[ri].failed;
             let row_bg = if is_sel { p.accent_soft } else if (fi % 2usize) == 1usize { p.row_stripe } else { 0u32 };
             let row_fg = if is_failed { p.error } else { p.text };
 
-            var base_buf = StrBuf.new();
-            defer (move base_buf).dispose();
-            let _ = base_buf.push_slice(url_basename(s.requests.at[ri].url.as_slice()));
+            set_capped(inout base_buf, url_basename(s.requests.at[ri].url.as_slice()), 160usize);
             let rtype_ic = resource_icon_id(s.requests.at[ri].rtype.as_slice());
             let rtype_col = resource_icon_color(s.requests.at[ri].rtype.as_slice());
 
@@ -2274,7 +2445,7 @@ fn render_network_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
                 dir: 1u8, height: 25.0f32, align: 3u8, bg_rgba: row_bg, ..default
             }, if is_sel { p.accent_soft } else { row_hover }, p.hover);
 
-            try f.begin_styled(UiStyle { dir: 1u8, flex_grow: 1.0f32, align: 1u8, gap: 8.0f32, pad_x: 10.0f32, ..default });
+            try f.begin_styled(UiStyle { dir: 1u8, flex_grow: 1.0f32, align: 1u8, gap: 8.0f32, pad_x: 10.0f32, clip: true, ..default });
             try s.icons.draw(f, rtype_ic, 14.0f32, rtype_col);
             try f.label_styled(base_buf.as_slice(), UiStyle { flex_grow: 1.0f32, fg_rgba: row_fg, font_size: 11.0f32, ellipsis: true, ..default });
             try f.label_styled(s.requests.at[ri].method.as_slice(), UiStyle { fg_rgba: p.subtle, font_size: 9.0f32, ..default });
@@ -2307,13 +2478,17 @@ fn render_network_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
             try f.end();
             try draw_hline(f, row_border);
         }
+        if r_end < req_total {
+            try f.begin_styled(UiStyle { height: ((req_total - r_end) as f32) * req_row_h, ..default });
+            try f.end();
+        }
     }
     try f.scroll_end(); // requests scroll
     try f.end(); // request pane
 
     if let Some(ri) = sel_idx_opt {
         if narrow { try draw_hline(f, p.line_strong); } else { try draw_vline(f, p.line_strong); }
-        try render_request_detail(s, f, p, ri, narrow);
+        try render_request_detail(s, f, p, ri, narrow, detail_pane_h);
     }
 
     try f.end(); // dt-network-content
@@ -2364,13 +2539,13 @@ fn render_sort_head(s: DevToolsState, f: Frame, p: Palette, tgt: Target, lbl: Sl
     return Ok(());
 }
 
-fn render_request_detail(s: DevToolsState, f: Frame, p: Palette, ri: usize, narrow: bool) -> Result[(), UiError] can(Alloc, Ffi) {
+fn render_request_detail(s: DevToolsState, f: Frame, p: Palette, ri: usize, narrow: bool, pane_h: f32) -> Result[(), UiError] can(Alloc, Ffi) {
     let detail_style = if narrow {
-        UiStyle { flex_grow: 1.0f32, align: 3u8, bg_rgba: p.panel, ..default }
+        UiStyle { height: pane_h, align: 3u8, clip: true, bg_rgba: p.panel, ..default }
     } else {
         let dw = s.width * 0.48f32;
         let w = if dw < 350.0f32 { 350.0f32 } else { dw };
-        UiStyle { width: w, align: 3u8, bg_rgba: p.panel, ..default }
+        UiStyle { width: w, height: pane_h, align: 3u8, clip: true, bg_rgba: p.panel, ..default }
     };
 
     try f.begin_styled(detail_style);
@@ -2412,7 +2587,7 @@ fn render_request_detail(s: DevToolsState, f: Frame, p: Palette, ri: usize, narr
     });
     let dt_names = ["Headers", "Payload", "Preview", "Response", "Timing"];
     for di in 0u8..5u8 {
-        let tgt = opt_t(SLOT_DTAB_BASE + (di as usize)) ?? continue;
+        let tgt = s.t.detail_tabs[di as usize];
         let act = s.detail_tab == di;
         try f.hover_button_begin(tgt, dt_names[di as usize], UiStyle {
             dir: 1u8, align: 1u8, justify: 1u8, pad_x: 10.0f32, radius: RADIUS_CONTROL,
@@ -2424,20 +2599,24 @@ fn render_request_detail(s: DevToolsState, f: Frame, p: Palette, ri: usize, narr
     try f.end();
     try draw_hline(f, p.line);
 
+    let inner_h = if pane_h > 64.0f32 { pane_h - 64.0f32 } else { 1.0f32 };
     if s.detail_tab == DETAIL_PREVIEW || s.detail_tab == DETAIL_RESPONSE {
-        try render_detail_body(s, f, p, ri);
+        try render_detail_body(s, f, p, ri, inner_h);
     } else if s.detail_tab == DETAIL_HEADERS {
-        try render_detail_headers(s, f, p, ri);
+        try render_detail_headers(s, f, p, ri, inner_h);
     } else if s.detail_tab == DETAIL_PAYLOAD {
-        try f.scroll_begin(s.t.detail_scroll, UiStyle { flex_grow: 1.0f32, padding: Some(pad(12.0f32, 12.0f32, 12.0f32, 12.0f32)), ..default });
+        try f.scroll_begin(s.t.detail_scroll, UiStyle { height: inner_h, align: 3u8, clip: true, padding: Some(pad(12.0f32, 12.0f32, 12.0f32, 12.0f32)), ..default });
         if s.requests.at[ri].payload.is_empty() {
             try draw_mono(f, "This request has no payload.", p.text, 12.0f32, 21.0f32, 0.0f32);
         } else {
-            try draw_mono(f, s.requests.at[ri].payload.as_slice(), p.text, 12.0f32, 21.0f32, 0.0f32);
+            var pay_buf = StrBuf.new();
+            defer (move pay_buf).dispose();
+            set_capped(inout pay_buf, s.requests.at[ri].payload.as_slice(), 4096usize);
+            try draw_mono(f, pay_buf.as_slice(), p.text, 12.0f32, 21.0f32, 0.0f32);
         }
         try f.scroll_end();
     } else {
-        try f.scroll_begin(s.t.detail_scroll, UiStyle { flex_grow: 1.0f32, align: 3u8, gap: 10.0f32, padding: Some(pad(12.0f32, 12.0f32, 12.0f32, 12.0f32)), ..default });
+        try f.scroll_begin(s.t.detail_scroll, UiStyle { height: inner_h, align: 3u8, clip: true, gap: 10.0f32, padding: Some(pad(12.0f32, 12.0f32, 12.0f32, 12.0f32)), ..default });
         try f.label_styled("Request timing", UiStyle { fg_rgba: p.text, font_size: 12.0f32, font_weight: Some(FontWeight.Medium), ..default });
         var st_t = StrBuf.new();
         defer (move st_t).dispose();
@@ -2467,9 +2646,9 @@ fn draw_header_kv(f: Frame, p: Palette, key: Slice[u8], val: Slice[u8]) -> Resul
     return Ok(());
 }
 
-fn render_detail_headers(s: DevToolsState, f: Frame, p: Palette, ri: usize) -> Result[(), UiError] can(Alloc, Ffi) {
+fn render_detail_headers(s: DevToolsState, f: Frame, p: Palette, ri: usize, inner_h: f32) -> Result[(), UiError] can(Alloc, Ffi) {
     try f.scroll_begin(s.t.detail_scroll, UiStyle {
-        flex_grow: 1.0f32, align: 3u8, gap: 4.0f32, padding: Some(pad(12.0f32, 12.0f32, 12.0f32, 12.0f32)), ..default
+        height: inner_h, align: 3u8, clip: true, gap: 4.0f32, padding: Some(pad(12.0f32, 12.0f32, 12.0f32, 12.0f32)), ..default
     });
     try f.label_styled("General", UiStyle { fg_rgba: p.text, font_size: 12.0f32, font_weight: Some(FontWeight.Medium), padding: Some(pad(0.0f32, 0.0f32, 6.0f32, 0.0f32)), ..default });
     var st = StrBuf.new();
@@ -2493,7 +2672,9 @@ fn render_detail_headers(s: DevToolsState, f: Frame, p: Palette, ri: usize) -> R
     return Ok(());
 }
 
-fn render_detail_body(s: DevToolsState, f: Frame, p: Palette, ri: usize) -> Result[(), UiError] can(Alloc, Ffi) {
+fn render_detail_body(s: DevToolsState, f: Frame, p: Palette, ri: usize, inner_h: f32) -> Result[(), UiError] can(Alloc, Ffi) {
+    let search_h = if !s.resp_is_image { 35.0f32 } else { 0.0f32 };
+    let body_scroll_h = if inner_h > search_h + 27.0f32 { inner_h - search_h - 27.0f32 } else { 1.0f32 };
     if !s.resp_is_image {
         try f.begin_styled(UiStyle {
             dir: 1u8, height: 34.0f32, align: 1u8, gap: 7.0f32,
@@ -2576,58 +2757,87 @@ fn render_detail_body(s: DevToolsState, f: Frame, p: Palette, ri: usize) -> Resu
         let q = s.resp_query.as_slice();
         let mark_bg = 0xe2b07a47u32;
 
-        try f.scroll_begin(s.t.detail_preview_scroll, UiStyle { flex_grow: 1.0f32, align: 3u8, ..default });
+        try f.scroll_begin(s.t.detail_preview_scroll, UiStyle { height: body_scroll_h, align: 3u8, clip: true, ..default });
         var spans = Vec::[TextSpan].new();
         defer (move spans).dispose();
+        let row_h = 26.0f32;
         if s.detail_tab == DETAIL_PREVIEW && s.resp_json.len() > 0usize {
+            var vis_json = Vec::[usize].new();
+            defer (move vis_json).dispose();
             var idx: usize = 0usize;
             while idx < s.resp_json.len() {
-                let is_cur = match active_match { Some(m) => m == idx, None => false };
-                let pl = 10.0f32 + (s.resp_json.at[idx].depth as f32) * 16.0f32;
+                let _ = vis_json.push(idx);
                 let branch = s.resp_json.at[idx].branch;
                 let exp = s.resp_json.at[idx].expanded;
-                let is_str = s.resp_json.at[idx].is_string;
-                let next_idx = if branch && !exp { s.resp_json.at[idx].end_idx } else { idx + 1usize };
+                idx = if branch && !exp { s.resp_json.at[idx].end_idx } else { idx + 1usize };
+            }
+            let j_total = vis_json.len();
+            let (j_start, j_end) = virt_window(scroll_y_of(f, s.t.detail_preview_scroll), body_scroll_h, row_h, j_total);
+            if j_start > 0usize {
+                try f.begin_styled(UiStyle { height: (j_start as f32) * row_h, ..default });
+                try f.end();
+            }
+            var kv_buf = StrBuf.new();
+            defer (move kv_buf).dispose();
+            for vi in j_start..j_end {
+                let jidx = vis_json.as_slice()[vi];
+                let is_cur = match active_match { Some(m) => m == jidx, None => false };
+                let pl = 10.0f32 + (s.resp_json.at[jidx].depth as f32) * 16.0f32;
+                let branch = s.resp_json.at[jidx].branch;
+                let exp = s.resp_json.at[jidx].expanded;
+                let is_str = s.resp_json.at[jidx].is_string;
 
                 try f.begin_styled(UiStyle {
-                    dir: 1u8, height: 26.0f32, align: 1u8,
+                    dir: 1u8, height: row_h, align: 1u8,
                     padding: Some(pad(0.0f32, 8.0f32, 0.0f32, pl)),
                     bg_rgba: if is_cur { p.warn_soft } else { 0u32 }, ..default
                 });
                 if branch {
-                    if let Some(jt) = opt_t(SLOT_JSON_BASE + idx) {
-                        try f.hover_button_begin(jt, "Toggle", UiStyle {
-                            dir: 1u8, width: 17.0f32, height: 24.0f32, align: 1u8, justify: 1u8, radius: 4.0f32, ..default
-                        }, p.raised, p.hover);
-                        try s.icons.draw(f, if exp { ICON_CHEVRON_DOWN } else { ICON_CHEVRON_RIGHT }, 13.0f32, p.muted);
-                        try f.end();
-                    }
+                    let jt = s.resp_json.at[jidx].target;
+                    try f.hover_button_begin(jt, "Toggle", UiStyle {
+                        dir: 1u8, width: 17.0f32, height: 24.0f32, align: 1u8, justify: 1u8, radius: 4.0f32, ..default
+                    }, p.raised, p.hover);
+                    try s.icons.draw(f, if exp { ICON_CHEVRON_DOWN } else { ICON_CHEVRON_RIGHT }, 13.0f32, p.muted);
+                    try f.end();
                 } else {
                     try f.begin_styled(UiStyle { width: 17.0f32, height: 24.0f32, ..default });
                     try f.end();
                 }
 
-                build_highlight_spans(s.resp_json.at[idx].key.as_slice(), q, s.resp_sensitive, key_fg, mark_bg, p.text, true, inout spans);
-                try f.label_spans(s.resp_json.at[idx].key.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, ..default });
+                set_capped(inout kv_buf, s.resp_json.at[jidx].key.as_slice(), 160usize);
+                build_highlight_spans(kv_buf.as_slice(), q, s.resp_sensitive, key_fg, mark_bg, p.text, true, inout spans);
+                try f.label_spans(kv_buf.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, ..default });
 
                 try draw_mono(f, ": ", p.text, 12.0f32, 0.0f32, 0.0f32);
 
                 let vcol = if branch { p.muted } else if is_str { str_fg } else { val_fg };
-                build_highlight_spans(s.resp_json.at[idx].value.as_slice(), q, s.resp_sensitive, vcol, mark_bg, p.text, true, inout spans);
-                try f.label_spans(s.resp_json.at[idx].value.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, ..default });
+                set_capped(inout kv_buf, s.resp_json.at[jidx].value.as_slice(), 320usize);
+                build_highlight_spans(kv_buf.as_slice(), q, s.resp_sensitive, vcol, mark_bg, p.text, true, inout spans);
+                try f.label_spans(kv_buf.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, ..default });
 
                 try f.end();
-                idx = next_idx;
+            }
+            if j_end < j_total {
+                try f.begin_styled(UiStyle { height: ((j_total - j_end) as f32) * row_h, ..default });
+                try f.end();
             }
         } else {
+            let raw_total = s.resp_raw.len();
+            let (rw_start, rw_end) = virt_window(scroll_y_of(f, s.t.detail_preview_scroll), body_scroll_h, row_h, raw_total);
+            if rw_start > 0usize {
+                try f.begin_styled(UiStyle { height: (rw_start as f32) * row_h, ..default });
+                try f.end();
+            }
             var ln = StrBuf.new();
             defer (move ln).dispose();
-            for i in 0usize..s.resp_raw.len() {
+            var raw_buf = StrBuf.new();
+            defer (move raw_buf).dispose();
+            for i in rw_start..rw_end {
                 let is_cur = match active_match { Some(m) => m == i, None => false };
                 ln.clear();
                 push_u64_dec(inout ln, (i + 1usize) as u64);
                 try f.begin_styled(UiStyle {
-                    dir: 1u8, height: 26.0f32, align: 1u8,
+                    dir: 1u8, height: row_h, align: 1u8,
                     padding: Some(pad(0.0f32, 8.0f32, 0.0f32, 10.0f32)),
                     bg_rgba: if is_cur { p.warn_soft } else { 0u32 }, ..default
                 });
@@ -2635,9 +2845,14 @@ fn render_detail_body(s: DevToolsState, f: Frame, p: Palette, ri: usize) -> Resu
                 try draw_mono(f, ln.as_slice(), key_fg, 12.0f32, 0.0f32, 0.0f32);
                 try f.end();
                 if !s.resp_raw.at[i].text.is_empty() {
-                    build_highlight_spans(s.resp_raw.at[i].text.as_slice(), q, s.resp_sensitive, val_fg, mark_bg, p.text, true, inout spans);
-                    try f.label_spans(s.resp_raw.at[i].text.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, ..default });
+                    set_capped(inout raw_buf, s.resp_raw.at[i].text.as_slice(), 512usize);
+                    build_highlight_spans(raw_buf.as_slice(), q, s.resp_sensitive, val_fg, mark_bg, p.text, true, inout spans);
+                    try f.label_spans(raw_buf.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, ..default });
                 }
+                try f.end();
+            }
+            if rw_end < raw_total {
+                try f.begin_styled(UiStyle { height: ((raw_total - rw_end) as f32) * row_h, ..default });
                 try f.end();
             }
         }

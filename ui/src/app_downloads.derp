@@ -169,7 +169,7 @@ pub fn dispatch_app_downloads(inout s: AppDownloadsState, f: Frame, e: Event) ->
             ..default
         });
         try s.icons.draw(f, ICON_FILE_TEXT, 20.0f32, p.muted);
-        try f.begin_styled(UiStyle { flex_grow: 1.0f32, gap: 3.0f32, clip: true, ..default });
+        try f.begin_styled(UiStyle { flex_grow: 1.0f32, align: 3u8, gap: 3.0f32, clip: true, ..default });
         try f.label_styled(s.rows.at[i].name.as_slice(), UiStyle {
             fg_rgba: p.text,
             font_size: 13.0f32,

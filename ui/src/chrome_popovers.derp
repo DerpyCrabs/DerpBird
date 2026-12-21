@@ -149,14 +149,15 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
             let rx = s.width - mw - 6.0f32;
             if rx < 8.0f32 { 8.0f32 } else { rx }
         };
-        let mh = 576.0f32;
+        let menu_est = 640.0f32;
         let my = if s.is_bottom_address() {
-            let y0 = nav_y - mh - 4.0f32;
+            let y0 = nav_y - menu_est - 4.0f32;
             if y0 < 8.0f32 { 8.0f32 } else { y0 }
         } else {
             nav_y + nav_h + 2.0f32
         };
-        s.add_overlay(mx - 4.0f32, my - 4.0f32, mw + 8.0f32, mh + 20.0f32);
+        let ov_h = if s.height > my { s.height - my } else { menu_est };
+        s.add_overlay(mx - 4.0f32, my - 4.0f32, mw + 8.0f32, ov_h);
         s.capture_input = true;
 
         try f.begin_styled(UiStyle {
@@ -255,7 +256,7 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
     if s.panel == PANEL_VSR {
         let vw = 268.0f32;
         let vh = 78.0f32;
-        let vx = if s.width > vw + 40.0f32 { s.width - vw - 40.0f32 } else { 8.0f32 };
+        let vx = if s.is_compact() && !s.side_right { 6.0f32 } else if s.width > vw + 40.0f32 { s.width - vw - 40.0f32 } else { 8.0f32 };
         let vy = if s.is_bottom_address() { nav_y - vh - 6.0f32 } else { nav_y + nav_h + 2.0f32 };
         s.add_overlay(vx - 4.0f32, vy - 4.0f32, vw + 8.0f32, vh + 8.0f32);
         s.capture_input = true;
@@ -344,9 +345,9 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
     // 3. Proxy Switcher Quick Popup
     if s.panel == PANEL_PROXY {
         let pw = 316.0f32;
-        let px = if s.width > pw + 72.0f32 { s.width - pw - 72.0f32 } else { 8.0f32 };
+        let px = if s.is_compact() && !s.side_right { 6.0f32 } else if s.width > pw + 72.0f32 { s.width - pw - 72.0f32 } else { 8.0f32 };
         let py = if s.is_bottom_address() { nav_y - 310.0f32 } else { nav_y + nav_h + 2.0f32 };
-        s.add_overlay(px - 4.0f32, py - 4.0f32, pw + 8.0f32, 420.0f32);
+        s.add_overlay(px - 4.0f32, py - 4.0f32, pw + 8.0f32, if s.height > py { s.height - py } else { 520.0f32 });
         s.capture_input = true;
 
         let active_name = if s.proxy_has_site && !s.proxy_site_profile.is_empty() {
@@ -485,9 +486,9 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
     // 4. Downloads Popover
     if s.panel == PANEL_DOWNLOADS {
         let dw = 320.0f32;
-        let dx = if s.width > dw + 104.0f32 { s.width - dw - 104.0f32 } else { 8.0f32 };
+        let dx = if s.is_compact() && !s.side_right { 6.0f32 } else if s.width > dw + 104.0f32 { s.width - dw - 104.0f32 } else { 8.0f32 };
         let dy = if s.is_bottom_address() { nav_y - 240.0f32 } else { nav_y + nav_h + 2.0f32 };
-        s.add_overlay(dx - 4.0f32, dy - 4.0f32, dw + 8.0f32, 360.0f32);
+        s.add_overlay(dx - 4.0f32, dy - 4.0f32, dw + 8.0f32, if s.height > dy { s.height - dy } else { 480.0f32 });
         s.capture_input = true;
 
         try f.begin_styled(UiStyle {
@@ -533,7 +534,7 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
                 });
                 let drawn = try s.icons.draw_dynamic(f, d_tkey, 28.0f32, 4.0f32);
                 if !drawn { try s.icons.draw(f, ICON_FILE_TEXT, 20.0f32, p.muted); }
-                try f.begin_styled(UiStyle { flex_grow: 1.0f32, gap: 2.0f32, clip: true, ..default });
+                try f.begin_styled(UiStyle { flex_grow: 1.0f32, align: 3u8, gap: 2.0f32, clip: true, ..default });
                 try f.label_styled(s.downloads.at[i].name.as_slice(), UiStyle {
                     fg_rgba: p.text, font_size: 13.0f32, font_weight: Some(FontWeight.Medium), ellipsis: true, ..default
                 });
@@ -583,9 +584,9 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
     // 5. Page Sources Popup (Styles / Scripts on this page)
     if s.panel == PANEL_PAGE_SOURCES {
         let sw = 320.0f32;
-        let sx = if s.width > sw + 10.0f32 { s.width - sw - 10.0f32 } else { 8.0f32 };
+        let sx = if s.is_compact() && !s.side_right { 6.0f32 } else if s.width > sw + 10.0f32 { s.width - sw - 10.0f32 } else { 8.0f32 };
         let sy = if s.is_bottom_address() { nav_y - 200.0f32 } else { nav_y + nav_h + 4.0f32 };
-        s.add_overlay(sx - 4.0f32, sy - 4.0f32, sw + 8.0f32, 320.0f32);
+        s.add_overlay(sx - 4.0f32, sy - 4.0f32, sw + 8.0f32, if s.height > sy { s.height - sy } else { 480.0f32 });
         s.capture_input = true;
 
         try f.begin_styled(UiStyle {
@@ -594,7 +595,7 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
             radius: RADIUS_SURFACE, pad_x: INSET_SURFACE, pad_y: INSET_SURFACE,
             shadow: Some(p.shadow_popover), ..default
         });
-        try f.begin_styled(UiStyle { padding: Some(pad(8.0f32, 10.0f32, 10.0f32, 10.0f32)), gap: 2.0f32, ..default });
+        try f.begin_styled(UiStyle { align: 3u8, padding: Some(pad(8.0f32, 10.0f32, 10.0f32, 10.0f32)), gap: 2.0f32, ..default });
         try f.label_styled(if s.ps_kind == 0u8 { "Styles" } else { "Scripts" }, UiStyle {
             fg_rgba: p.text, font_size: 13.0f32, font_weight: Some(FontWeight.SemiBold), ..default
         });
@@ -770,7 +771,7 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
                 let above = s.tab_menu_y - 340.0f32;
                 if above < 8.0f32 { 8.0f32 } else { above }
             } else if s.tab_menu_y < 8.0f32 { 8.0f32 } else { s.tab_menu_y };
-            s.add_overlay(tx - 4.0f32, ty - 4.0f32, tw + 8.0f32, 360.0f32);
+            s.add_overlay(tx - 4.0f32, ty - 4.0f32, tw + 8.0f32, if s.height > ty { s.height - ty } else { 520.0f32 });
             s.capture_input = true;
 
             let is_pinned = s.tabs.at[tidx].pinned;
@@ -907,7 +908,7 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
             });
             try s.icons.draw(f, ic, 16.0f32, if sel { p.accent } else { p.muted });
             try f.end();
-            try f.begin_styled(UiStyle { flex_grow: 1.0f32, gap: 1.0f32, clip: true, ..default });
+            try f.begin_styled(UiStyle { flex_grow: 1.0f32, align: 3u8, gap: 1.0f32, clip: true, ..default });
             try f.label_styled(s.suggestions.at[i].title.as_slice(), UiStyle { fg_rgba: p.text, font_size: 13.0f32, font_weight: Some(FontWeight.Medium), ellipsis: true, ..default });
             if !s.suggestions.at[i].subtitle.is_empty() {
                 try f.label_styled(s.suggestions.at[i].subtitle.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 11.5f32, ellipsis: true, ..default });
@@ -973,7 +974,7 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
                 try f.begin_styled(UiStyle { width: 28.0f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8, bg_rgba: if sel { p.hover } else { p.bg }, ..default });
                 try s.icons.draw(f, ic, 16.0f32, if sel { p.accent } else { p.muted });
                 try f.end();
-                try f.begin_styled(UiStyle { flex_grow: 1.0f32, gap: 1.0f32, clip: true, ..default });
+                try f.begin_styled(UiStyle { flex_grow: 1.0f32, align: 3u8, gap: 1.0f32, clip: true, ..default });
                 try f.label_styled(s.suggestions.at[i].title.as_slice(), UiStyle { fg_rgba: p.text, font_size: 13.0f32, font_weight: Some(FontWeight.Medium), ellipsis: true, ..default });
                 if !s.suggestions.at[i].subtitle.is_empty() {
                     try f.label_styled(s.suggestions.at[i].subtitle.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 11.5f32, ellipsis: true, ..default });
@@ -1118,7 +1119,7 @@ fn render_scripts_submenu(inout s: ChromeState, f: Frame, p: Palette, x: f32, y:
         try f.hover_button_begin(s.script_commands.at[i].target, s.script_commands.at[i].label.as_slice(), UiStyle {
             dir: 1u8, height: 38.0f32, align: 1u8, justify: 3u8, pad_x: 10.0f32, radius: RADIUS_ITEM, ..default
         }, p.raised, p.hover);
-        try f.begin_styled(UiStyle { flex_grow: 1.0f32, clip: true, ..default });
+        try f.begin_styled(UiStyle { flex_grow: 1.0f32, align: 3u8, clip: true, ..default });
         try f.label_styled(s.script_commands.at[i].label.as_slice(), UiStyle { fg_rgba: p.text, font_size: 13.0f32, ellipsis: true, ..default });
         try f.label_styled(s.script_commands.at[i].script.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 10.5f32, ellipsis: true, ..default });
         try f.end();

@@ -1,7 +1,7 @@
-diff --git a/UI/Qt/CMakeLists.txt b/UI/Qt/CMakeLists.txt
-index 9ef4e35..34a7b2b 100644
---- a/UI/Qt/CMakeLists.txt
-+++ b/UI/Qt/CMakeLists.txt
+diff --git i/UI/Qt/CMakeLists.txt w/UI/Qt/CMakeLists.txt
+index 43d05f7b941..f58a4b77e5d 100644
+--- i/UI/Qt/CMakeLists.txt
++++ w/UI/Qt/CMakeLists.txt
 @@ -330,6 +330,8 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
      find_package(PkgConfig REQUIRED)
      pkg_check_modules(DERPBIRD_SECRET REQUIRED IMPORTED_TARGET libsecret-1>=0.19)
@@ -11,3 +11,30 @@ index 9ef4e35..34a7b2b 100644
  endif()
  
  if (LINUX AND TARGET TestUIQt)
+diff --git i/UI/Qt/PageHostLinux.cpp w/UI/Qt/PageHostLinux.cpp
+index e0f2cf3955b..6a4da8f377c 100644
+--- i/UI/Qt/PageHostLinux.cpp
++++ w/UI/Qt/PageHostLinux.cpp
+@@ -1817,7 +1817,9 @@ bool PageHost::update_floating_surface_overlay()
+         return true;
+     }
+     auto shown_in_window = rect_shown_in_window();
+-    auto view_origin = view.mapTo(m_covered_widget, QPoint());
++    auto* top_window = m_covered_widget->window();
++    auto covered_in_window = m_covered_widget->mapTo(top_window, QPoint());
++    auto view_origin = view.mapTo(top_window, QPoint()) - covered_in_window;
+     auto hover_position = view.m_hover_overlay_position + view_origin;
+     QRect bounds;
+     if (!view.m_hover_overlay_image.isNull())
+@@ -1830,9 +1832,9 @@ bool PageHost::update_floating_surface_overlay()
+     QVector<Surface> surfaces;
+     for (auto const& floating : view.m_floating_surfaces) {
+         auto const& widget = floating.surface;
+-        if (!widget || !widget->isVisible())
++        if (!widget || !widget->isVisible() || widget->window() != top_window)
+             continue;
+-        auto origin = widget->mapTo(m_covered_widget, QPoint());
++        auto origin = widget->mapTo(top_window, QPoint()) - covered_in_window;
+         auto clip = widget->rect();
+         // Animated transparent widgets can expose their painted bounds, avoiding
+         // a full-window allocation/copy for a small pointer or badge.
