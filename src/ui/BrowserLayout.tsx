@@ -15,44 +15,10 @@ import Search from '@effectweb/lucide/icons/search';
 import Globe from '@effectweb/lucide/icons/globe';
 import History from '@effectweb/lucide/icons/history';
 import Bookmark from '@effectweb/lucide/icons/bookmark';
-import type { ChromeLayout, ShellController, ShellModel } from '../browser/controller';
+import type { ShellController, ShellModel } from '../browser/controller';
 import { paletteItems, paletteFavicon } from '../browser/address-palette';
 import { inlineHintFor } from '../browser/address-suggestions';
 type Props = { model: ShellModel; controller: ShellController };
-const presets = [
-  { id: 'classic', title: 'Classic', description: 'Tabs above the address bar.' },
-  { id: 'sidebar', title: 'Side tabs', description: 'Vertical tabs, full-width address bar.' },
-  { id: 'bottom', title: 'Bottom address', description: 'Tabs on top, address bar below the page.' },
-  { id: 'compact', title: 'Compact sidebar', description: 'Tabs and address together on the side.' },
-] as const;
-export function LayoutSettings({ value, onChange, windowName, clientFrame, onFrameChange }: {
-  value: ChromeLayout;
-  onChange: (value: ChromeLayout) => void;
-  windowName?: string;
-  clientFrame?: boolean;
-  onFrameChange: (value: boolean) => void;
-}) {
-  const vertical = value.preset === 'sidebar' || value.preset === 'compact';
-  return <section class="layout-settings" aria-label="Browser layout">
-    <fieldset class="layout-presets"><legend>Layout</legend><div class="layout-card-grid">{list(presets, preset => preset.id, preset => <label class={`layout-choice ${value.preset === preset.id ? 'selected' : ''}`}>
-      <input type="radio" name="browser-layout" value={preset.id} checked={value.preset === preset.id} onChange={() => onChange({ ...value, preset: preset.id })}/>
-      <span class={`layout-mini mini-${preset.id}`} aria-hidden="true"><i class="mini-tabs"/><i class="mini-address"/><i class="mini-page"/></span>
-      <strong>{preset.title}</strong><span>{preset.description}</span>
-    </label>)}</div></fieldset>
-    {vertical ? <fieldset class="layout-position"><legend>Tab sidebar</legend><div>{list(['left', 'right'] as const, side => <label><input type="radio" name="tab-side" value={side} checked={value.side === side} onChange={() => onChange({ ...value, side })}/><span>{side === 'left' ? 'Left' : 'Right'}</span></label>)}</div></fieldset> : null}
-    {value.preset === 'sidebar' ? <fieldset class="layout-position"><legend>Address bar</legend><div>{list(['top', 'bottom'] as const, address => <label><input type="radio" name="address-position" value={address} checked={value.address === address} onChange={() => onChange({ ...value, address })}/><span>{address === 'top' ? 'Top' : 'Bottom'}</span></label>)}</div></fieldset> : null}
-    {windowName !== undefined ? <label class="layout-toggle">
-      <span class="layout-toggle-copy"><strong>Client-side decorations (CSD)</strong>
-        <small>{windowName ? `Only for “${windowName}”. With side tabs and the address bar on top, drag a toolbar button to move the window.` : 'Choose Menu → Windows → Name this window to enable this setting.'}</small>
-      </span>
-      <input type="checkbox" name="client-frame" disabled={!windowName} checked={!!clientFrame} onChange={event => onFrameChange(event.currentTarget.checked)}/>
-    </label> : null}
-    <label class="layout-toggle">
-      <span class="layout-toggle-copy"><strong>Auto-hide tab bar and address bar</strong><small>Hide chrome until you hover the window edge or focus the address bar.</small></span>
-      <input type="checkbox" name="auto-hide-chrome" checked={value.autoHide === true} onChange={event => onChange({ ...value, ...(event.currentTarget.checked ? { autoHide: true } : { autoHide: false }) })}/>
-    </label>
-  </section>;
-}
 export function AddressPalette({ model, controller }: Props) {
   const input = model.addressInput ?? '';
   const items = paletteItems(model);

@@ -27,13 +27,7 @@ public:
         Service::Request request { Service::Operation::ListAll, {}, {}, {}, {}, 0 };
         if (type == "credentials.for-origin"sv) request.operation = Service::Operation::List;
         if (type == "credentials.exceptions"sv) request.operation = Service::Operation::ListExceptions;
-        if (type == "credentials.import-csv"sv) {
-            auto path = object.get_string("path"sv);
-            if (!path.has_value()) return Error::from_string_literal("Missing CSV path");
-            request.operation = Service::Operation::ImportCsv;
-            request.import_path = QString::fromUtf8(path->bytes_as_string_view().characters_without_null_termination(), path->bytes().size());
-        }
-        if (type != "credentials.list"sv && type != "credentials.exceptions"sv && type != "credentials.import-csv"sv) {
+        if (type != "credentials.list"sv && type != "credentials.exceptions"sv) {
             auto origin = object.get_string("origin"sv);
             auto id = object.get_string("id"sv);
             auto revision = object.get_string("revision"sv);

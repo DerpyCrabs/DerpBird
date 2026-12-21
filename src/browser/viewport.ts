@@ -8,8 +8,8 @@ export function surfaceRect(rect: Pick<DOMRect, 'left' | 'top' | 'right' | 'bott
   return { x, y, width: Math.max(0, end(rect.right - inset) - x), height: Math.max(0, end(rect.bottom - inset) - y) };
 }
 
-const autoHideOverlaySelector = '.shell.auto-hide-chrome.chrome-revealed > .navigation, .shell.auto-hide-chrome.chrome-revealed > .tabs, .shell.auto-hide-chrome.chrome-revealed > #sidebar-resize';
-const overlaySelector = `.address-suggestions, .browser-menu, .tab-menu, .chrome-menu, .shell-submenu, .find-bar, .error, .style-manager, .blocking-log, .credential-autofill, .workspace-popover, .haz-workspace-menu, .split-divider, .chrome-edge-trigger, ${autoHideOverlaySelector}`;
+const autoHideOverlaySelector = '.shell.auto-hide-chrome.compact-chrome.chrome-revealed > .navigation, .shell.auto-hide-chrome.chrome-revealed > .tabs, .shell.auto-hide-chrome.chrome-revealed > #sidebar-resize';
+const overlaySelector = `.address-suggestions, .browser-menu, .tab-menu, .chrome-menu, .shell-submenu, .find-bar, .error, .style-manager, .credential-autofill, .workspace-popover, .haz-workspace-menu, .split-divider, .chrome-edge-trigger, ${autoHideOverlaySelector}`;
 const captureSelector = '#downloads-popover:not([hidden]), dialog[open], .shell-overlay-exit, .shell.auto-hide-chrome[data-chrome-animating="true"], [data-internal-page], .split-drag-surface:not([hidden])';
 const surfaceSelector = `#downloads-popover, ${overlaySelector}, dialog, .shell-overlay-exit, #content-surface, .split-drag-surface, .navigation, .tabs, #sidebar-resize`;
 

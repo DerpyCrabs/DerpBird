@@ -5,7 +5,7 @@ import type { PageSources } from './page-sources';
 import { Effect } from 'effect';
 import { modelOwner } from 'effectweb';
 import { decodeSnapshot, navigationTarget, type ScriptCommand, type BrowserPage, type BrowserSnapshot, type Command, type NativePort } from './protocol';
-export type Panel = 'menu' | 'blocking' | 'vsr' | null;
+export type Panel = 'menu' | 'vsr' | null;
 export type { ChromeLayout } from './chrome-layout';
 import { type ChromeLayout, verticalLayout } from './chrome-layout';
 export interface EngagementMeta {
@@ -23,7 +23,6 @@ export interface ShellModel {
   readonly sidebarWidth: number;
   readonly sidebarResizeWidth: number | null;
   readonly wrapTabs: boolean;
-  readonly dynamicDraft: string | null;
   readonly addressInput: string | null;
   readonly findInput: string | null;
   readonly addressInline?: InlineCompletion | null;
@@ -34,7 +33,6 @@ export interface ShellModel {
   readonly connected: boolean;
   readonly layout: 'vertical' | 'horizontal';
   readonly panel: Panel;
-  readonly blockingSearch: string;
   readonly tabMenu: { readonly tabId: string; readonly x: number; readonly y: number } | null;
   readonly chromeMenu: { readonly x: number; readonly y: number } | null;
   readonly windowNameDialog: { readonly value: string } | null;
@@ -44,7 +42,7 @@ export interface ShellModel {
 const empty: BrowserSnapshot = { version: 1, revision: -1, preferences: { layout: 'vertical' }, tabs: [], activeTabId: null };
 
 export function createController(port?: NativePort) {
-  const initialState: ShellModel = { sidebarWidth: 196, sidebarResizeWidth: null, wrapTabs: false, dynamicDraft: null, addressInput: null, findInput: null, addressInline: null, addressSuggestionsOpen: false, addressQuery: 0, addressSelection: -1, browser: empty, connected: false, layout: 'vertical', panel: null, blockingSearch: '', tabMenu: null, chromeMenu: null, windowNameDialog: null, chromeRevealed: false, error: null };
+  const initialState: ShellModel = { sidebarWidth: 196, sidebarResizeWidth: null, wrapTabs: false, addressInput: null, findInput: null, addressInline: null, addressSuggestionsOpen: false, addressQuery: 0, addressSelection: -1, browser: empty, connected: false, layout: 'vertical', panel: null, tabMenu: null, chromeMenu: null, windowNameDialog: null, chromeRevealed: false, error: null };
   const owner = modelOwner<ShellModel>(initialState);
   let state: ShellModel = initialState;
   let resolveReady!: () => void;
@@ -171,12 +169,10 @@ export function createController(port?: NativePort) {
     send,
     openTabMenu(tabId: string, x: number, y: number) {
       if (!state.browser.tabs.some(tab => tab.id === tabId)) return;
-      if (state.panel === 'blocking') send({ type: 'blocking.log', visible: false });
       patch({ tabMenu: { tabId, x, y }, chromeMenu: null, panel: null });
     },
     closeTabMenu: () => patch({ tabMenu: null }),
     openChromeMenu(x: number, y: number) {
-      if (state.panel === 'blocking') send({ type: 'blocking.log', visible: false });
       patch({ chromeMenu: { x, y }, tabMenu: null, panel: null });
     },
     closeChromeMenu: () => patch({ chromeMenu: null }),
@@ -220,7 +216,6 @@ export function createController(port?: NativePort) {
       if(command.autoClose) patch({panel:null});
     },
     openPage(page: BrowserPage) {
-      if (state.panel === 'blocking') send({ type: 'blocking.log', visible: false });
       send({ type: 'browser.open-page', page });
       patch({ panel: null });
     },
@@ -376,19 +371,11 @@ export function createController(port?: NativePort) {
       if (state.connected) send({ type: 'shell.set-layout', layout }); else patch({ layout });
     },
     setPanel(panel: Panel) {
-      if (panel === 'blocking' || state.panel === 'blocking') send({ type: 'blocking.log', visible: panel === 'blocking' });
-      patch({ panel, dynamicDraft: panel === 'blocking' ? state.dynamicDraft : null, tabMenu: null, chromeMenu: null, blockingSearch: panel === 'blocking' ? state.blockingSearch : '' });
-    },
-    setDynamicDraft: (dynamicDraft: string) => patch({ dynamicDraft }),
-    setBlockingSearch: (blockingSearch: string) => patch({ blockingSearch: blockingSearch.slice(0, 512) }),
-    updateBlockingLog(clear = false) {
-      const tabId = state.browser.activeTabId;
-      if (tabId) send({ type: clear ? 'blocking.clear' : 'blocking.refresh', tabId });
+      patch({ panel, tabMenu: null, chromeMenu: null });
     },
     openFind() {
       const tabId = state.browser.activeTabId;
       if (!tabId) return;
-      if (state.panel === 'blocking') send({ type: 'blocking.log', visible: false });
       findEditedLocally = false;
       patch({ panel: null, tabMenu: null, chromeMenu: null });
       send({ type: 'tab.find', tabId });

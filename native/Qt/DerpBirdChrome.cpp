@@ -12,7 +12,6 @@
 #include <UI/Qt/SessionStore.h>
 #include <LibWebView/Profile.h>
 #include <LibWebView/WebUI.h>
-#include <UI/Qt/DerpBirdImport.h>
 #include <UI/Qt/DerpBirdFilePicker.h>
 #include <UI/Qt/DerpBirdProxy.h>
 #include <UI/Qt/DerpBirdPageSources.h>
@@ -314,59 +313,6 @@ DerpBirdChrome::DerpBirdChrome(BrowserWindow& window)
                     completion(AK::move(result)); return;
                 }
                 completion(Error::from_string_literal("Unknown proxy operation")); return;
-            }
-            if (type.has_value() && (type->bytes_as_string_view().starts_with("import."sv) || type == "credentials.import-csv"sv)) {
-                if (m_window.is_private() == WebView::IsPrivate::Yes || Application::the().derpbird_profile_is_temporary()) {
-                    completion(Error::from_string_literal("Import requires a regular persistent profile")); return;
-                }
-                if (type == "import.status"sv) { completion(DerpBirdImport::status()); return; }
-                if (type == "import.dismiss"sv) { completion(DerpBirdImport::dismiss()); return; }
-                if (type == "import.passwords"sv) {
-                    if (m_password_import) { completion(Error::from_string_literal("Password import is already running")); return; }
-                    m_password_import = true;
-                    auto done = std::make_shared<decltype(completion)>(AK::move(completion));
-                    auto* picker = new QFileDialog(&m_window, "Import Chrome passwords", QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation), "CSV files (*.csv)");
-                    picker->setAttribute(Qt::WA_DeleteOnClose);
-                    picker->setFileMode(QFileDialog::ExistingFile);
-                    connect(picker, &QDialog::finished, this, [this, picker, done](int result) mutable {
-                        auto paths = result == QDialog::Accepted ? picker->selectedFiles() : QStringList {};
-                        if (paths.isEmpty()) {
-                            m_password_import = false;
-                            JsonObject cancelled;
-                            cancelled.set("cancelled"sv, true);
-                            (*done)(JsonValue { AK::move(cancelled) });
-                            return;
-                        }
-                        JsonObject request;
-                        request.set("type"sv, "credentials.import-csv"sv);
-                        request.set("path"sv, ak_string_from_qstring(paths.first()));
-                        Application::the().derpbird_credentials_request(JsonValue { AK::move(request) }, false,
-                            [self = QPointer(this), done](auto result) mutable { if (self) self->m_password_import = false; (*done)(AK::move(result)); });
-                    });
-                    picker->open();
-                    return;
-                }
-                if (type == "import.chrome"sv) {
-                    if (m_import) { completion(Error::from_string_literal("Import is already running")); return; }
-                    auto profile = data.as_object().get_string("profile"sv);
-                    bool found = false;
-                    QString selected;
-                    if (profile.has_value()) selected = QString::fromUtf8(profile->bytes_as_string_view().characters_without_null_termination(), profile->bytes().size());
-                    for (auto const& item : DerpBirdImport::profiles()) if (item.toObject()["id"].toString() == selected) found = true;
-                    if (!found) { completion(Error::from_string_literal("Chrome profile no longer exists")); return; }
-                    auto serialized = data.serialized();
-                    auto request = QJsonDocument::fromJson(QByteArray(serialized.bytes_as_string_view().characters_without_null_termination(), serialized.bytes().size())).object();
-                    m_import = new DerpBirdImport(this);
-                    auto result = m_import->start(AK::move(request), [this](QString const& text, bool pinned) {
-                        auto parsed = URL::Parser::basic_parse(ak_string_from_qstring(text));
-                        if (!parsed.has_value()) return;
-                        auto& tab = m_window.new_tab_from_url(*parsed, Web::HTML::ActivateTab::No, BrowserWindow::TabLocation::end());
-                        if (pinned) tab.set_pinned(true);
-                    }, AK::move(completion));
-                    if (result.is_error()) warnln("{}", "Import could not start");
-                    return;
-                }
-                completion(Error::from_string_literal("Unknown import operation")); return;
             }
             if (type == "styles.status"sv) {
                 auto* tab = m_window.current_tab();
@@ -837,7 +783,6 @@ DerpBirdChrome::~DerpBirdChrome()
     m_window_dialog.changed = {};
     if (m_window_dialog.is_open()) m_window_dialog.dismiss();
     DerpBirdAutomation::the().remove_window(m_automation_window_id);
-    if (m_request_log_view) m_request_log_view->set_request_logging(false);
     if (m_autocomplete) { m_autocomplete->on_autocomplete_query_complete = nullptr; m_autocomplete->cancel_pending_query(); }
     if (m_source_download) delete m_source_download.data();
     m_credential_proposal.on_change = {};
@@ -986,7 +931,6 @@ void DerpBirdChrome::observe_tab(Tab& tab, bool restore_workspace)
             }
             complete(JsonValue { AK::move(settings) });
         };
-        tab.view().on_blocking_log_change = [this] { if (m_blocking_log_visible) queue_snapshot(); };
         tab.view().installEventFilter(this);
         tab.view().on_derpbird_inspect = [self = QPointer(this), target = QPointer(&tab)](Web::UniqueNodeID node) {
             if (self && target) { if (auto result = self->inspect_tab(*target, node); result.is_error()) warnln("{}", result.error()); }
@@ -2320,19 +2264,6 @@ JsonValue DerpBirdChrome::snapshot(bool delta)
     else if (auto* tab = m_window.current_tab(); tab && tab->shell_dialog() && tab->shell_dialog()->is_open())
         state.set("dialog"sv, tab->shell_dialog()->state());
     state.set("addressSuggestions"sv, m_address_suggestions);
-    auto const& filters = Application::settings().custom_content_blocker_filters();
-    if (filters != m_filter_source) {
-        m_filter_source = filters;
-        StringBuilder rules;
-        for (auto line : filters.bytes_as_string_view().split_view('\n')) {
-            if (line.starts_with("!#derpbird-dynamic "sv)) {
-                rules.append(line.substring_view(19));
-                rules.append('\n');
-            }
-        }
-        m_dynamic_rules = MUST(rules.to_string());
-    }
-    state.set("dynamicRules"sv, m_dynamic_rules);
     {
         auto const& vsr = Application::the().video_super_resolution_status();
         JsonObject vsr_status;
@@ -2345,13 +2276,6 @@ JsonValue DerpBirdChrome::snapshot(bool delta)
         vsr_status.set("outputHeight"sv, vsr.output_height);
         vsr_status.set("costMs"sv, vsr.cost_ms);
         state.set("videoSuperResolution"sv, AK::move(vsr_status));
-    }
-    // Snapshots also occur while the picker is waiting for a click/selector.
-    // Only invalidate an existing proposal, not the pending picker authority.
-    if (m_filter_proposal.is_object()) {
-        if (m_filter_tab && m_filter_tab->url().serialize() == m_filter_proposal.as_object().get_string("url"sv))
-            state.set("filterProposal"sv, m_filter_proposal);
-        else { m_filter_proposal = JsonValue {}; m_filter_tab = nullptr; }
     }
     if (m_credential_autofill.is_object()) {
         auto guard = QPointer(this);
@@ -2405,19 +2329,6 @@ JsonValue DerpBirdChrome::snapshot(bool delta)
     }
     state.set("downloads"sv, AK::move(downloads));
     state.set("scriptCommands"sv, active && active->is_loaded() ? active->view().derpbird_script_commands() : JsonArray {});
-    auto* logged_view = m_blocking_log_visible && active && active->is_loaded() ? &active->view() : nullptr;
-    if (m_request_log_view.data() != logged_view) {
-        if (m_request_log_view) m_request_log_view->set_request_logging(false);
-        m_request_log_view = logged_view;
-        if (m_request_log_view) m_request_log_view->set_request_logging(true);
-    }
-    if (m_blocking_log_visible && active && active->is_loaded()) {
-        JsonObject log;
-        auto entries = active->view().derpbird_blocking_log();
-        log.set("tabId"sv, tab_id(*active));
-        log.set("entries"sv, AK::move(entries));
-        state.set("blockingLog"sv, AK::move(log));
-    }
     if (active) {
         if (auto it = m_find_states.constFind(active); it != m_find_states.cend() && it->open) {
             JsonObject find;
@@ -2809,12 +2720,6 @@ ErrorOr<void> DerpBirdChrome::command(JsonValue const& value)
         else DerpBirdAutomation::the().disable();
         return {};
     }
-    if (type == "blocking.log"sv) {
-        auto visible = data.get_bool("visible"sv);
-        if (!visible.has_value()) return Error::from_string_literal("Missing log visibility");
-        m_blocking_log_visible = *visible;
-        return {};
-    }
     if (type == "shell.set-chrome-layout"sv) {
         auto layout = data.get_object("layout"sv);
         if (!layout.has_value()) return Error::from_string_literal("Invalid chrome layout");
@@ -3145,35 +3050,6 @@ ErrorOr<void> DerpBirdChrome::command(JsonValue const& value)
         return {};
     }
     auto id = data.get_string("tabId"sv);
-    if (type == "blocking.dynamic-save"sv) {
-        if (m_window.is_private() == WebView::IsPrivate::Yes) return Error::from_string_literal("Edit persistent rules from a regular window");
-        auto text = data.get_string("rules"sv);
-        if (!text.has_value() || text->bytes().size() > 64 * KiB) return Error::from_string_literal("Dynamic rules exceed 64 KiB");
-        StringBuilder rules;
-        size_t count = 0;
-        for (auto line : text->bytes_as_string_view().split_view('\n')) {
-            line = line.trim_whitespace();
-            if (line.is_empty() || line.starts_with('!')) continue;
-            auto columns = QString::fromUtf8(line.characters_without_null_termination(), line.length()).split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
-            if (++count > 1024 || columns.size() != 4
-                || !QStringList { "*", "inline-script", "1p-script", "3p-script", "3p-frame", "image", "3p" }.contains(columns[2])
-                || !QStringList { "block", "allow", "noop" }.contains(columns[3])
-                || (columns[1] != "*" && columns[2] != "*")) return Error::from_string_literal("Invalid dynamic rule: source destination type action");
-            for (int i = 0; i < 2; ++i) {
-                if (columns[i].size() > 253 || !QRegularExpression("^[a-zA-Z0-9*._:\\[\\]%-]+$").match(columns[i]).hasMatch())
-                    return Error::from_string_literal("Invalid dynamic rule hostname");
-            }
-            rules.append("!#derpbird-dynamic "sv);
-            rules.append(ak_string_from_qstring(columns.join(' ')));
-            rules.append('\n');
-        }
-        auto& settings = Application::settings();
-        for (auto line : settings.custom_content_blocker_filters().bytes_as_string_view().split_view('\n')) {
-            if (!line.starts_with("!#derpbird-dynamic "sv)) { rules.append(line); rules.append('\n'); }
-        }
-        settings.set_custom_content_blocker_filters(MUST(rules.to_string()));
-        return {};
-    }
     if (type == "browser.suggest"sv) {
         auto input = data.get_string("input"sv);
         auto query = data.get_integer<u64>("query"sv);
@@ -3197,11 +3073,6 @@ ErrorOr<void> DerpBirdChrome::command(JsonValue const& value)
         if (type == "tab.close"sv) return {};
         return Error::from_string_literal("Unknown tab");
     }
-    if (type == "blocking.refresh"sv || type == "blocking.clear"sv) {
-        if (tab != m_window.current_tab()) return Error::from_string_literal("Log target changed");
-        if (type == "blocking.clear"sv && tab->is_loaded()) tab->view().clear_blocking_log();
-        return {};
-    }
     if (type == "tab.inspect"sv) return inspect_tab(*tab);
     auto index = m_window.tab_index(tab);
     if (type == "script.command"sv) {
@@ -3219,64 +3090,6 @@ ErrorOr<void> DerpBirdChrome::command(JsonValue const& value)
         if (!key.has_value() || key->bytes().size()>64) return Error::from_string_literal("Invalid command key");
         event.set("key"sv, *key);
         return Application::the().invoke_derpbird_script_command(tab->view(), *command_id, event);
-    }
-    if (type == "blocking.pick"sv || type == "blocking.zap"sv) {
-        tab->ensure_loaded();
-        if (!tab->url().scheme().is_one_of("http"sv, "https"sv)) return Error::from_string_literal("Pick an element on an HTTP(S) page");
-        bool zap = type == "blocking.zap"sv;
-        m_filter_tab = tab;
-        m_filter_proposal = JsonValue {};
-        auto target = QPointer(tab);
-        tab->view().on_derpbird_filter_selector = [self = QPointer(this), target](String url, String selector) {
-            if (!self || !target || self->m_filter_tab != target || target->url().serialize() != url || selector.is_empty() || selector.bytes().size() > 4096) return;
-            JsonObject proposal;
-            proposal.set("tabId"sv, tab_id(*target));
-            proposal.set("url"sv, url);
-            proposal.set("rule"sv, MUST(String::formatted("{}##{}", target->url().serialized_host(), selector)));
-            self->m_filter_proposal = AK::move(proposal);
-            self->queue_snapshot();
-        };
-        tab->view().start_node_picker([self = QPointer(this), target, zap](auto event) {
-            if (!self || !target || !target->is_loaded()) return;
-            using Type = DevTools::DevToolsDelegate::NodePickerEvent::Type;
-            if (event.type == Type::Canceled) {
-                self->m_filter_proposal = JsonValue {}; self->m_filter_tab = nullptr; self->queue_snapshot();
-                QTimer::singleShot(0, self, [target] { if (target && target->is_loaded()) target->view().stop_node_picker(); });
-                return;
-            }
-            if (event.type == Type::Hovered && event.node_id.has_value()) { target->view().highlight_dom_node(*event.node_id, {}); return; }
-            if (event.type != Type::Picked || !event.node_id.has_value()) return;
-            auto node = *event.node_id;
-            // Stop on the next event-loop turn: stopping destroys this callback.
-            QTimer::singleShot(0, self, [self, target, node, zap] {
-                if (!self || !target || !target->is_loaded()) return;
-                target->view().stop_node_picker();
-                if (zap) { target->view().remove_dom_node(node); target->view().clear_node_picker(); self->m_filter_tab = nullptr; }
-                else { target->view().highlight_dom_node(node, {}); target->view().request_derpbird_filter_selector(node); }
-            });
-        });
-        m_window.activate_tab(index);
-        tab->view().setFocus();
-        return {};
-    }
-    if (type == "blocking.picker-cancel"sv || type == "blocking.picker-save"sv) {
-        if (!m_filter_tab || m_filter_tab != tab || !m_filter_proposal.is_object()
-            || tab->url().serialize() != m_filter_proposal.as_object().get_string("url"sv))
-            return Error::from_string_literal("Selected page changed");
-        if (type == "blocking.picker-save"sv) {
-            if (m_window.is_private() == WebView::IsPrivate::Yes) return Error::from_string_literal("Save filters from a regular window");
-            auto rule = data.get_string("rule"sv);
-            auto prefix = MUST(String::formatted("{}##", tab->url().serialized_host()));
-            if (!rule.has_value() || !rule->bytes_as_string_view().starts_with(prefix.bytes_as_string_view()) || rule->bytes().size() > 8192 || rule->contains('\n') || rule->contains('\r'))
-                return Error::from_string_literal("Invalid cosmetic rule");
-            auto& settings = Application::settings();
-            settings.set_custom_content_blocker_filters(MUST(String::formatted("{}\n{}", settings.custom_content_blocker_filters(), *rule)));
-            tab->view().reload();
-        }
-        tab->view().clear_node_picker();
-        m_filter_tab = nullptr;
-        m_filter_proposal = JsonValue {};
-        return {};
     }
     if (type == "tab.split"sv) {
         auto target_id = data.get_string("targetId"sv);

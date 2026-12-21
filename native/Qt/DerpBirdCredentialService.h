@@ -1,7 +1,6 @@
 #pragma once
 
 #include "DerpBirdCredentialVault.h"
-#include "ChromeImportData.h"
 #include <AK/JsonObject.h>
 #include "DerpBirdTaskService.h"
 #include <AK/OwnPtr.h>
@@ -15,7 +14,7 @@ namespace Ladybird {
 class DerpBirdCredentialService final {
 public:
     using Catalog = WebView::DerpBirdCredentialStore;
-    enum class Operation { ImportCsv, ListAll, List, Save, Load, Reveal, Fill, Matches, ListExceptions, BlockOrigin, AllowOrigin, Remove, Cleanup };
+    enum class Operation { ListAll, List, Save, Load, Reveal, Fill, Matches, ListExceptions, BlockOrigin, AllowOrigin, Remove, Cleanup };
     struct Request {
         Operation operation;
         String origin;
@@ -23,7 +22,6 @@ public:
         String username;
         Optional<DerpBirdSecret> secret;
         i64 revision { 0 };
-        QString import_path {};
     };
     struct FillValue { Catalog::Entry entry; DerpBirdSecret secret; };
     struct MatchValue { bool matches; bool blocked { false }; };
@@ -55,9 +53,6 @@ private:
         auto bytes = request.secret.has_value() ? request.secret->bytes().size() : 0;
         if (bytes > DerpBirdSecretStore::max_secret_bytes) return Error::from_string_literal("Credential secret exceeds limit");
         switch (request.operation) {
-        case Operation::ImportCsv:
-            if (request.import_path.isEmpty()) return Error::from_string_literal("No CSV selected");
-            return max_bytes;
         case Operation::ListExceptions:
         case Operation::ListAll:
             if (!request.origin.is_empty()) return Error::from_string_literal("Invalid credential listing");
@@ -138,34 +133,6 @@ private:
             if (request.operation == Operation::ListExceptions) return Response { TRY(catalog->save_exceptions()) };
             if (request.operation == Operation::ListAll) return Response { TRY(catalog->all()) };
             if (request.operation == Operation::Cleanup) return Response { TRY(vault->collect_garbage(cancel)) };
-            if (request.operation == Operation::ImportCsv) {
-                QString error;
-                auto bytes = ChromeImport::read(request.import_path, error);
-                if (!error.isEmpty()) return Error::from_string_literal("Cannot read selected CSV (maximum 32 MiB)");
-                auto parsed = ChromeImport::passwords(move(bytes));
-                if (!parsed.error.isEmpty()) return Error::from_string_literal("Invalid Chrome CSV: check UTF-8, quoting and url/username/password columns");
-                size_t imported = 0, skipped = parsed.skipped, failed = 0;
-                auto existing = TRY(catalog->all());
-                for (auto& item : parsed.items) {
-                    if (g_cancellable_is_cancelled(cancel)) break;
-                    auto url = URL::Parser::basic_parse(TRY(String::from_utf8(StringView(item.url.toUtf8().constData(), item.url.toUtf8().size()))));
-                    if (!url.has_value()) { ++skipped; continue; }
-                    auto origin = Catalog::origin_for(*url);
-                    if (origin.is_error()) { ++skipped; continue; }
-                    auto username = TRY(String::from_utf8(StringView(item.username.toUtf8().constData(), item.username.toUtf8().size())));
-                    bool duplicate = false;
-                    for (auto const& entry : existing)
-                        if (entry.origin == origin.value() && entry.username == username) { duplicate = true; break; }
-                    if (duplicate) { ++skipped; item.password.fill('\0'); continue; }
-                    auto saved = vault->save({}, *url, move(username), ReadonlyBytes { reinterpret_cast<u8 const*>(item.password.constData()), static_cast<size_t>(item.password.size()) }, 0, cancel);
-                    item.password.fill('\0');
-                    if (saved.is_error()) { ++failed; continue; }
-                    existing.append(saved.release_value()); ++imported;
-                }
-                JsonObject report;
-                report.set("passwords"sv, imported); report.set("skipped"sv, skipped); report.set("failed"sv, failed);
-                return Response { move(report) };
-            }
             auto document = URL::Parser::basic_parse(request.origin);
             if (!document.has_value() || TRY(Catalog::origin_for(*document)) != request.origin)
                 return Error::from_string_literal("Invalid credential request origin");
@@ -205,7 +172,6 @@ private:
             case Operation::Remove: TRY(vault->remove(request.id, *document, request.revision, cancel)); return Response { size_t { 0 } };
             case Operation::ListExceptions:
             case Operation::ListAll:
-            case Operation::ImportCsv:
             case Operation::Cleanup: VERIFY_NOT_REACHED();
             }
             return Error::from_string_literal("Unknown credential operation");

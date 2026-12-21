@@ -24,7 +24,6 @@
 
 namespace Ladybird {
 
-class DerpBirdImport;
 class DerpBirdActivityOverlay;
 class DerpBirdDevTools;
 class BrowserWindow;
@@ -102,8 +101,6 @@ private:
     bool has_tree_children(Tab const&) const;
     ErrorOr<void> place_as_first_child(Tab& child, Tab& parent);
     ErrorOr<void> workspace_command(JsonObject const&, StringView);
-    QPointer<DerpBirdImport> m_import;
-    bool m_password_import { false };
     ErrorOr<void> set_tree_parent(Tab&, Tab*);
     void normalize_tree_order();
     bool m_reordering_tree { false };
@@ -143,8 +140,6 @@ private:
     QTimer m_tree_restore_timer;
     bool m_restore_pending { false };
     QHash<u64, WebView::FileDownloader::DownloadStatus> m_download_status;
-    String m_filter_source;
-    String m_dynamic_rules;
     Optional<String> m_proxy_url;
     String m_proxy_profile;
     String m_delta_document;
@@ -166,8 +161,6 @@ private:
     QRect m_autofill_anchor;
     bool is_autofill_valid(u64 generation) const;
     void clear_autofill();
-    JsonValue m_filter_proposal;
-    QPointer<Tab> m_filter_tab;
     JsonObject settings_snapshot(bool use_window_overrides = false) const;
     JsonValue snapshot(bool delta = false);
     ErrorOr<JsonValue> request(JsonValue const&);
@@ -221,8 +214,6 @@ private:
     QSet<bool> m_source_scans;
     QHash<bool, QStringList> m_source_watch_paths;
     QFileSystemWatcher* m_source_watcher { nullptr };
-    bool m_blocking_log_visible { false };
-    QPointer<WebContentView> m_request_log_view;
     QHash<Tab*, QPointer<DerpBirdDevTools>> m_devtools;
     BrowserWindow& m_window;
     WebContentView* m_shell { nullptr };

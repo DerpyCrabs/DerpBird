@@ -1,6 +1,5 @@
 import { decodePageSources, type PageSourcesPort } from './page-sources';
 import { decodeProxySite, decodeProxySnapshot, type ProxyPort } from './proxy-protocol';
-import { decodeImportStatus, decodeImportReport, type ImportPort } from './import-protocol';
 import { decodeSourceFolders, decodeDownloadedSource, sourceURL, sourceDownloadError } from './source-files';
 import { decodeCapturedCredential, validateCaptureToken, decodeCredentialExceptions, validateCredentialOrigin } from './credential-protocol';
 import { decodeCredential, decodeCredentials, decodeRevealedCredential, validateCredentialDraft, type CredentialPort } from './credential-protocol';
@@ -10,7 +9,7 @@ import { decodeStyleSnapshot, decodeStyleMatchStatus, type UserStylePort } from 
 
 export interface WebUIChannel { sendMessage(name: string, data: unknown): void }
 interface Response { requestId: number; ok: boolean; value?: unknown; error?: string }
-export interface WebUIPort extends NativePort { devtoolsRequest(payload: Record<string, unknown>): Promise<unknown>; onDevTools(listener: (value: unknown) => void): () => void; readonly pageSources: PageSourcesPort; autofill(token: string, id?: string): Promise<void>; readonly proxy: ProxyPort; readonly importer: ImportPort; readonly styles: UserStylePort; readonly scripts: UserScriptPort; readonly credentials: CredentialPort; onSourceChange(listener: () => void): () => void; close(): void }
+export interface WebUIPort extends NativePort { devtoolsRequest(payload: Record<string, unknown>): Promise<unknown>; onDevTools(listener: (value: unknown) => void): () => void; readonly pageSources: PageSourcesPort; autofill(token: string, id?: string): Promise<void>; readonly proxy: ProxyPort; readonly styles: UserStylePort; readonly scripts: UserScriptPort; readonly credentials: CredentialPort; onSourceChange(listener: () => void): () => void; close(): void }
 
 /** Adapter for Ladybird's document-scoped WebUI IPC. Never used on content pages. */
 export function createWebUIPort(
@@ -118,12 +117,6 @@ export function createWebUIPort(
       get: async () => decodeProxySnapshot(await rpc({ type: 'proxy.get' })),
       replace: async (snapshot, currentURL) => decodeProxySnapshot(await rpc({ type: 'proxy.replace', ...decodeProxySnapshot(snapshot), ...(currentURL ? { currentURL } : {}) })),
       site: async url => decodeProxySite(await rpc({ type: 'proxy.site', url })),
-    },
-    importer: {
-      status: async () => decodeImportStatus(await rpc({ type: 'import.status' })),
-      dismiss: async () => { await rpc({ type: 'import.dismiss' }); },
-      chrome: async selection => decodeImportReport(await rpc({ type: 'import.chrome', ...selection }, 300_000)),
-      passwords: async () => decodeImportReport(await rpc({ type: 'import.passwords' }, 300_000)),
     },
     onSourceChange(listener) { sourceListeners.add(listener); return () => { sourceListeners.delete(listener); }; },
     credentials: {

@@ -229,25 +229,6 @@ test('native source lifecycle errors remain aborts without masking real download
   }
 });
 
-test('import uses native profile and file-picker operations without sending CSV contents', async () => {
-  const f = setup(); f.ready();
-  const status = f.port.importer.status();
-  expect(f.sent[0]!.payload).toEqual({ type: 'import.status' });
-  f.message('derpbird.response', { requestId: 1, ok: true, value: { welcome: true, profiles: [{ id: '/fixture/Default', name: 'Fixture' }] } });
-  expect((await status).welcome).toBe(true);
-  const passwords = f.port.importer.passwords();
-  expect(f.sent[1]!.payload).toEqual({ type: 'import.passwords' });
-  f.message('derpbird.response', { requestId: 2, ok: true, value: { cancelled: true } });
-  expect(await passwords).toEqual({ cancelled: true });
-  const imported = f.port.importer.chrome({ profile: '/fixture/Default', bookmarks: true, history: false, tabs: true });
-  expect(f.sent[2]!.payload).toEqual({ type: 'import.chrome', profile: '/fixture/Default', bookmarks: true, history: false, tabs: true });
-  f.message('derpbird.response', { requestId: 3, ok: true, value: { bookmarks: 1, tabs: 2, skipped: 0, warnings: [] } });
-  expect((await imported).tabs).toBe(2);
-  const dismiss = f.port.importer.dismiss();
-  f.message('derpbird.response', { requestId: 4, ok: true, value: null }); await dismiss;
-  f.port.close();
-});
-
 test('proxy site IPC validates effective routes and guards mutations against navigation', async () => {
   const f = setup(); f.ready();
   const pending = f.port.proxy.site!('https://example.test/');

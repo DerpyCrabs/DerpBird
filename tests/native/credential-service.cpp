@@ -91,29 +91,6 @@ int main(int argc, char** argv)
     }
     QTemporaryDir directory; VERIFY(directory.isValid());
     if (argc == 1) {
-        {
-            QFile csv(directory.path() + "/passwords.csv"); VERIFY(csv.open(QIODevice::WriteOnly));
-            csv.write("name,url,username,password\nA,https://import.test/login,user,fixture-first\nB,https://import.test/other,user,do-not-replace\nC,https://second.test,other,fixture-second\nBad,android://invalid,user,skip\n"); csv.close();
-            Service importer(directory.path() + "/import", "csv-import-fixture"_string);
-            auto import_request = [&] { auto value = request(Service::Operation::ImportCsv); value.origin = {}; value.import_path = csv.fileName(); return value; };
-            auto report = MUST(execute(importer, import_request())).get<JsonObject>();
-            VERIFY(report.get_integer<size_t>("passwords"sv) == 2 && report.get_integer<size_t>("skipped"sv) == 2 && report.get_integer<size_t>("failed"sv) == 0);
-            report = MUST(execute(importer, import_request())).get<JsonObject>();
-            VERIFY(report.get_integer<size_t>("passwords"sv) == 0 && report.get_integer<size_t>("skipped"sv) == 4);
-            auto list = request(Service::Operation::ListAll); list.origin = {};
-            auto entries = MUST(execute(importer, move(list))).get<Vector<Service::Catalog::Entry>>();
-            VERIFY(entries.size() == 2);
-            for (auto const& entry : entries) {
-                auto load = request(Service::Operation::Load); load.origin = entry.origin; load.id = entry.id;
-                auto loaded = MUST(execute(importer, move(load)));
-                auto& secret = loaded.get<Optional<Ladybird::DerpBirdSecret>>();
-                VERIFY(secret.has_value());
-                auto text = MUST(String::from_utf8(secret->bytes()));
-                VERIFY(text == (entry.origin == "https://import.test"sv ? "fixture-first"sv : "fixture-second"sv));
-            }
-            close(importer);
-        }
-
         Service accounts(directory.path() + "/accounts", "account-match-test"_string);
         MUST(execute(accounts, save("one"sv)));
         auto second = save("two"sv); second.username = "bob"_string;

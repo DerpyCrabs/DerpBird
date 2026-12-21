@@ -49,6 +49,7 @@ function createFixture(layout: ChromeLayout = { preset: 'sidebar', side: 'left',
     revision: ++revision,
     preferences: { layout: verticalLayout(chromeLayout) ? 'vertical' : 'horizontal', chromeLayout },
     windowInfo,
+    scriptCommands: [{ id: 'cmd-1', script: 'Fixture', label: 'Run fixture', title: 'Run fixture', accessKey: 'r', autoClose: true }],
     tabs: [makeTab('a'), makeTab('b')],
     activeTabId: 'a',
   });
@@ -213,7 +214,7 @@ describe('chrome context menu and auto-hide DOM behavior', () => {
       await tick();
       expect(controller.state().chromeMenu).not.toBeNull();
       const autoHideBtn = Array.from(doc.querySelectorAll<HTMLButtonElement>('.chrome-menu [role=menuitem]'))
-        .find(btn => btn.textContent?.includes('Auto-hide tabs & address bar'));
+        .find(btn => btn.textContent?.includes('Auto-hide tab bar'));
       expect(autoHideBtn).toBeDefined();
 
       autoHideBtn!.click();
@@ -233,7 +234,7 @@ describe('chrome context menu and auto-hide DOM behavior', () => {
       const leftTrigger = doc.querySelector<HTMLElement>('.chrome-edge-trigger.edge-left');
       const topTrigger = doc.querySelector<HTMLElement>('.chrome-edge-trigger.edge-top');
       expect(leftTrigger).not.toBeNull();
-      expect(topTrigger).not.toBeNull();
+      expect(topTrigger).toBeNull();
 
       // Brief hover across edge (<110ms, simulating monitor boundary sweep) does NOT flash chrome.
       leftTrigger!.dispatchEvent(new dom.window.PointerEvent('pointermove', { bubbles: true }) as unknown as Event);
@@ -261,7 +262,7 @@ describe('chrome context menu and auto-hide DOM behavior', () => {
       await tick();
       expect(controller.state().chromeRevealed).toBe(true);
 
-      // Browser menu renders Windows and Content blocking as cascading flyout submenus (not inline details).
+      // Browser menu renders Windows and Script commands as cascading flyout submenus (not inline details).
       controller.setPanel('menu');
       await tick();
       const browserMenu = doc.querySelector<HTMLElement>('.browser-menu')!;
@@ -269,30 +270,30 @@ describe('chrome context menu and auto-hide DOM behavior', () => {
       expect(browserMenu.querySelector('details')).toBeNull();
       const triggers = Array.from(browserMenu.querySelectorAll<HTMLButtonElement>('.shell-submenu-trigger'));
       const windowsTrigger = triggers.find(btn => btn.textContent?.includes('Windows'))!;
-      const blockingTrigger = triggers.find(btn => btn.textContent?.includes('Content blocking'))!;
+      const scriptsTrigger = triggers.find(btn => btn.textContent?.includes('Script commands'))!;
       expect(windowsTrigger).toBeDefined();
-      expect(blockingTrigger).toBeDefined();
+      expect(scriptsTrigger).toBeDefined();
       expect(windowsTrigger.getAttribute('aria-expanded')).toBe('false');
 
-      // Opening Windows flyout expands it without expanding Content blocking.
+      // Opening Windows flyout expands it without expanding Script commands.
       windowsTrigger.click();
       await tick();
       expect(windowsTrigger.getAttribute('aria-expanded')).toBe('true');
-      expect(blockingTrigger.getAttribute('aria-expanded')).toBe('false');
+      expect(scriptsTrigger.getAttribute('aria-expanded')).toBe('false');
       const windowsPopup = doc.getElementById(windowsTrigger.getAttribute('aria-controls')!)!;
       expect(windowsPopup.classList.contains('shell-submenu')).toBe(true);
 
-      // Opening Content blocking closes Windows so only one cascading flyout is open at a time.
-      blockingTrigger.click();
+      // Opening Script commands closes Windows so only one cascading flyout is open at a time.
+      scriptsTrigger.click();
       await tick();
-      expect(blockingTrigger.getAttribute('aria-expanded')).toBe('true');
+      expect(scriptsTrigger.getAttribute('aria-expanded')).toBe('true');
       expect(windowsTrigger.getAttribute('aria-expanded')).toBe('false');
 
       // ArrowLeft closes the active submenu without closing the parent menu.
-      const blockingPopup = doc.getElementById(blockingTrigger.getAttribute('aria-controls')!)!;
-      blockingPopup.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }) as unknown as Event);
+      const scriptsPopup = doc.getElementById(scriptsTrigger.getAttribute('aria-controls')!)!;
+      scriptsPopup.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }) as unknown as Event);
       await tick();
-      expect(blockingTrigger.getAttribute('aria-expanded')).toBe('false');
+      expect(scriptsTrigger.getAttribute('aria-expanded')).toBe('false');
       expect(controller.state().panel).toBe('menu');
 
       // Reopen Windows flyout and click saved "right" window -> sends window.reopen and closes menu.

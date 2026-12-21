@@ -1,11 +1,10 @@
 import { ShellPopover } from './Overlay';
 import { Effect } from 'effect';
 import { modelOwner, mount, view, list } from 'effectweb';
-import Settings2 from '@effectweb/lucide/icons/settings-2';
 import RotateCw from '@effectweb/lucide/icons/rotate-cw';
 import type { PageSources, PageSourcesPort, SourceKind } from '../browser/page-sources';
 
-export function openPageSources(host: HTMLElement, port: PageSourcesPort, kind: SourceKind, onClosed: () => void, onChange: (page: PageSources) => void, manage: () => void, reload: () => void) {
+export function openPageSources(host: HTMLElement, port: PageSourcesPort, kind: SourceKind, onClosed: () => void, onChange: (page: PageSources) => void, reload: () => void) {
   type Model = { page?: PageSources; busy: boolean; error: string; reload: boolean };
   const owner = modelOwner<Model>({ busy: true, error: '', reload: false });
   let state: Model = { busy: true, error: '', reload: false }, disposed = false;
@@ -28,7 +27,6 @@ export function openPageSources(host: HTMLElement, port: PageSourcesPort, kind: 
       {m.error ? <div class="source-notice" role="alert">{m.error}<button type="button" onClick={refresh}>Refresh</button></div> : null}
     </div>
     <div class="page-sources-reload-slot" data-visible={m.reload} aria-hidden={!m.reload}><div class="page-sources-reload-clip"><div class="page-sources-reload" role="status"><button type="button" disabled={m.busy || !m.reload} onClick={() => { patch({ reload: false }); reload(); }}><RotateCw size={14}/>Reload page</button></div></div></div>
-    <footer><button type="button" disabled={m.busy} onClick={() => { close(); manage(); }}><Settings2 size={15}/>Manage {kind}</button></footer>
   </ShellPopover>);
   const mounted = mount(host, render, owner.source);
   const dispose = () => { if (disposed) return; disposed = true; mounted.dispose(); void Effect.runPromise(owner.close()); };

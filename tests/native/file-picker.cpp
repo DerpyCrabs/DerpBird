@@ -51,7 +51,6 @@ int main(int argc, char** argv)
             ? R"({"version":1,"revision":1,"tabs":[],"activeTabId":null,"preferences":{"layout":"vertical","compact":false}})"sv
             : type == "proxy.get"sv
             ? R"({"revision":0,"active":"direct","options":{"schemaVersion":2}})"sv
-            : type == "import.status"sv ? R"({"welcome":false,"profiles":[]})"sv
             : type.bytes_as_string_view().ends_with(".folders"sv)
             ? R"({"directories":[],"files":[]})"sv
             : type.bytes_as_string_view().ends_with(".list"sv)
@@ -107,16 +106,12 @@ int main(int argc, char** argv)
     wait([&] { return mounted; });
     view->start_sending_console_output(true, true);
     view->run_javascript(R"JS((async()=>{
-          const wait=async f=>{while(!f())await new Promise(r=>setTimeout(r,20))};
-          await wait(()=>document.querySelector('[aria-label="Proxy switcher"]'));
-          document.querySelector('[aria-label="Proxy switcher"]').click();
-          await wait(()=>document.querySelector('.proxy-popup-settings:not(:disabled)'));
-          document.querySelector('.proxy-popup-settings').click();
-          await wait(()=>document.querySelector('.proxy-empty'));
-          window.clickImport=()=>{const b=[...document.querySelectorAll('.proxy-manager button')].find(b=>b.textContent==='Import backup').getBoundingClientRect();console.log('CLICK:'+Math.round(b.x+b.width/2)+','+Math.round(b.y+b.height/2))};
+          const input=document.createElement('input');
+          input.type='file'; input.accept='.bak,.json'; input.style.cssText='position:fixed;top:16px;left:16px;width:120px;height:40px;z-index:99999';
+          document.body.append(input);
+          input.addEventListener('change',()=>{if(input.files&&input.files.length)console.log('PASS')});
+          window.clickImport=()=>{const b=input.getBoundingClientRect();console.log('CLICK:'+Math.round(b.x+b.width/2)+','+Math.round(b.y+b.height/2))};
           console.log('READY');
-          await wait(()=>document.querySelector('[role="status"]')?.textContent.includes('Imported '));
-          console.log('PASS');
         })())JS"_string);
     wait([&] { return ready; });
     auto open = [&] {

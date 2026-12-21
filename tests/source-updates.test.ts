@@ -1,7 +1,6 @@
 import { expect, test } from 'bun:test';
 import { checkSourceUpdates } from '../src/browser/source-updates';
 import { parseUserScript } from '../src/browser/user-scripts';
-import { createScriptController } from '../src/browser/script-controller';
 import type { ScriptSnapshot, UserScriptPort } from '../src/browser/script-protocol';
 import type { StyleSnapshot, UserStylePort } from '../src/browser/style-protocol';
 const old = '// ==UserScript==\n// @name Updated\n// @version 1\n// @match https://example.org/*\n// @require ./lib.js\n// @resource sheet ./theme.css\n// ==/UserScript==\nvoid 0;';
@@ -38,17 +37,6 @@ test('automatic update checks stage source without changing active code or grant
   expect(snapshot.items[0].pendingUpdate?.source).toBe(updated);
   await checkSourceUpdates(port, true, 100_000_001);
   expect(fetched).toBe(1);
-  const editor = createScriptController(port);
-  const settled = async () => { for (let n = 0; n < 100 && editor.state().busy; n++) await new Promise(resolve => setTimeout(resolve, 5)); };
-  try {
-    editor.load(); await settled();
-    editor.reviewUpdate(); await settled();
-    expect(editor.state().dirty).toBe(true);
-    expect(editor.state().updateReview).toContain('GM_setClipboard');
-    expect(snapshot.items[0].source).toBe(old);
-    editor.discard();
-    expect(editor.state().draft?.source).toBe(old);
-  } finally { await editor.close(); }
 });
 
 test('updateURL checks metadata first and downloadURL none disables network checks', async () => {

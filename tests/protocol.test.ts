@@ -72,23 +72,6 @@ test('script commands are bounded, detached and reject duplicate identities',()=
     expect(()=>decodeSnapshot({...snapshot(),scriptCommands:commands})).toThrow();
 });
 
-
-test('blocking journal is bounded and belongs to the active tab', () => {
-  const blockingLog = { tabId: 'a', entries: [{ id: 1, url: 'https://tracker.example/pixel', kind: 'Image' }] };
-  expect(decodeSnapshot({ ...snapshot(), blockingLog }).blockingLog).toEqual(blockingLog);
-  for (const invalid of [ { ...blockingLog, tabId: 'b' }, { ...blockingLog, entries: Array(129).fill(blockingLog.entries[0]) }, { ...blockingLog, entries: [blockingLog.entries[0], blockingLog.entries[0]] } ])
-    expect(() => decodeSnapshot({ ...snapshot(), blockingLog: invalid })).toThrow();
-});
-
-
-test('blocking rule text is bounded and detached', () => {
-  const entry = { id: 1, url: 'https://tracker.example', kind: 'Script', rule: '||tracker.example^$script' };
-  const value = { ...snapshot(), blockingLog: { tabId: 'a', entries: [entry] } };
-  expect(decodeSnapshot(value).blockingLog?.entries[0]?.rule).toBe(entry.rule);
-  for (const rule of [false, {}, 'x'.repeat(4097)])
-    expect(() => decodeSnapshot({ ...value, blockingLog: { tabId: 'a', entries: [{ ...entry, rule }] } })).toThrow();
-});
-
 test('legacy compact preference is ignored', () => {
   expect(decodeSnapshot({ ...snapshot(), preferences: { layout: 'vertical', compact: true } }).preferences).toEqual({ layout: 'vertical' });
 });

@@ -32,7 +32,7 @@ import File from '@effectweb/lucide/icons/file';
 import { tabLoader } from './tab-loader';
 import type { ShellController, ShellModel } from '../browser/controller';
 
-export function shellView(controller: ShellController, openStyles?: () => void, openScripts?: () => void, openCredentials?: (proposal?: CapturedCredential) => void, openImport?: () => void, autofill?: (token: string, id?: string) => void, openProxy?: () => void, openPageSources?: (kind: SourceKind) => void) {
+export function shellView(controller: ShellController, openCredentials?: (proposal?: CapturedCredential) => void, autofill?: (token: string, id?: string) => void, openProxy?: () => void, openPageSources?: (kind: SourceKind) => void) {
   let prewarmTimer: number | undefined;
   const cancelPrewarm = () => {
     if (prewarmTimer !== undefined) {
@@ -64,9 +64,6 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
     const addressValue = model.addressInput ?? ((active?.url === 'about:blank' || active?.url === 'about:newtab') ? '' : active?.url ?? '');
     const addressInline = !compact && model.addressInline && model.addressInline.typed === addressValue ? model.addressInline : null;
     const addressInlineHint = !compact && !addressInline && model.addressSelection === 0 ? inlineHintFor(addressValue, addressSuggestions[0]) : null;
-    const log = model.browser.blockingLog;
-    const query = model.blockingSearch.toLocaleLowerCase();
-    const blocked = model.panel === 'blocking' && log?.tabId === active?.id ? log?.entries.filter(row => `${row.url} ${row.kind} ${row.rule ?? ''}`.toLocaleLowerCase().includes(query)).toReversed() ?? [] : [];
     const contextIndex = model.tabMenu ? model.browser.tabs.findIndex(tab => tab.id === model.tabMenu?.tabId) : -1;
     const contextTab = model.browser.tabs[contextIndex];
     const contextSplit = splitFor(model.browser, contextTab?.id);
@@ -185,15 +182,11 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
     const sidebarWidth = Math.max(minimumSidebarWidth, model.sidebarResizeWidth ?? model.sidebarWidth);
     const columns = Math.max(1, Math.min(6, pins, model.layout === 'horizontal' ? 6 : Math.floor((sidebarWidth - 8) / 36)));
     const showNewTabChrome = !activeSplit && isNewTabPage(active);
-    const chromeLock = model.addressSuggestionsOpen || model.addressPaletteOpen || model.addressInput !== null || !!model.panel || !!model.tabMenu || !!model.chromeMenu || !!model.workspaceEditor || !!model.windowNameDialog || !!auth || showNewTabChrome;
+    const chromeLock = (compact && (model.addressPaletteOpen || model.addressInput !== null)) || !!model.panel || !!model.tabMenu || !!model.chromeMenu || !!model.workspaceEditor || !!model.windowNameDialog || !!auth || showNewTabChrome;
     const chromeShown = !autoHide || model.chromeRevealed || chromeLock;
     return <main class={`shell ${pins > columns ? 'has-pin-rows' : ''} ${model.layout} ${model.wrapTabs ? 'wrap-tabs' : ''} ${model.chromeLayout ? `chrome-layout tabs-${arrangement.side} ${bottomAddress ? 'address-bottom' : ''} ${compact ? 'compact-chrome' : ''}` : ''} ${autoHide ? 'auto-hide-chrome' : ''} ${autoHide && chromeShown ? 'chrome-revealed' : ''}`} style={{ '--pin-columns': columns, '--sidebar-width': `${sidebarWidth}px`, '--sidebar-min-width': `${minimumSidebarWidth}px` }}>
       <div id="style-manager-host"/>
-      {autoHide && !chromeShown ? <>
-        {vertical ? <div class={`chrome-edge-trigger edge-${arrangement.side}`} data-edge-trigger={arrangement.side} aria-hidden="true"/> : null}
-        {!vertical || (arrangement.preset === 'sidebar' && !bottomAddress) ? <div class="chrome-edge-trigger edge-top" data-edge-trigger="top" aria-hidden="true"/> : null}
-        {bottomAddress ? <div class="chrome-edge-trigger edge-bottom" data-edge-trigger="bottom" aria-hidden="true"/> : null}
-      </> : null}
+      {autoHide && !chromeShown ? <div class={`chrome-edge-trigger edge-${vertical ? arrangement.side : 'top'}`} data-edge-trigger={vertical ? arrangement.side : 'top'} aria-hidden="true"/> : null}
       <header class="navigation" data-window-drag={dragFromNavigation ? 'true' : undefined} onContextMenu={openChromeMenu}>
         <Button variant="ghost" size="icon" aria-label="Back" title="Back (Alt+Left)" disabled={!active?.canGoBack} onClick={() => tabCommand('tab.back')}><ArrowLeft size={17}/></Button>
         <Button variant="ghost" size="icon" aria-label="Forward" title="Forward (Alt+Right)" disabled={!active?.canGoForward} onClick={() => tabCommand('tab.forward')}><ArrowRight size={17}/></Button>
@@ -306,7 +299,7 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
         <Button variant="ghost" role="menuitem" disabled={!model.connected} onClick={() => { controller.closeChromeMenu(); controller.newTab(); }}>New tab <Kbd>Ctrl T</Kbd></Button>
         <Button variant="ghost" role="menuitem" disabled={!model.connected} onClick={() => { controller.closeChromeMenu(); controller.send({ type: 'tab.reopen' }); }}>Reopen closed tab <Kbd>Ctrl Shift T</Kbd></Button>
         <hr/>
-        <Button variant="ghost" role="menuitem" class="window-menu-row" aria-checked={autoHide} onClick={() => { controller.closeChromeMenu(); setWindowLayout({ autoHide: !autoHide }); }}><em class="window-row-label">Auto-hide tabs &amp; address bar</em>{autoHide ? <Check size={14} class="menu-check-icon"/> : null}</Button>
+        <Button variant="ghost" role="menuitem" class="window-menu-row" aria-checked={autoHide} onClick={() => { controller.closeChromeMenu(); setWindowLayout({ autoHide: !autoHide }); }}><em class="window-row-label">{compact ? 'Auto-hide compact sidebar' : 'Auto-hide tab bar'}</em>{autoHide ? <Check size={14} class="menu-check-icon"/> : null}</Button>
         <ShellSubmenu label="Window layout">
           {windowInfo?.name ? <Button variant="ghost" role="menuitem" class="window-menu-row" aria-checked={!!windowInfo.clientFrame} onClick={() => { controller.closeChromeMenu(); controller.send({ type: 'window.client-frame', value: !windowInfo.clientFrame }); }}><em class="window-row-label">Client-side decorations (CSD)</em>{windowInfo.clientFrame ? <Check size={14} class="menu-check-icon"/> : null}</Button> : null}
           <Button variant="ghost" role="menuitem" class="window-menu-row" aria-checked={arrangement.preset === 'classic'} onClick={() => { controller.closeChromeMenu(); setWindowLayout({ preset: 'classic' }); }}><em class="window-row-label">Classic</em>{arrangement.preset === 'classic' ? <Check size={14} class="menu-check-icon"/> : null}</Button>
@@ -449,11 +442,6 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
             {kind === 'styles' ? 'Styles on this page' : 'Scripts on this page'}{count > 0 ? <span>{count}</span> : null}
           </Button>;
         })}
-        <ShellSubmenu label="Content blocking">
-          <Button role="menuitem" variant="ghost" disabled={!active || !!active.private} onClick={() => { if (active) { controller.setPanel(null); controller.send({ type: 'blocking.pick', tabId: active.id }); } }}>Block element…</Button>
-          <Button role="menuitem" variant="ghost" disabled={!active} onClick={() => { if (active) { controller.setPanel(null); controller.send({ type: 'blocking.zap', tabId: active.id }); } }}>Hide element until reload…</Button>
-          <Button role="menuitem" variant="ghost" disabled={!model.connected || !active} onClick={() => controller.setPanel('blocking')}>Request log</Button>
-        </ShellSubmenu>
         {model.browser.scriptCommands?.length ? <ShellSubmenu label="Script commands" badge={model.browser.scriptCommands.length} class="script-command-menu">
           <div class="script-command-list">{list(model.browser.scriptCommands,command=>command.id,command=><Button role="menuitem" variant="ghost" title={command.title || command.script} onClick={event=>controller.executeScriptCommand(command,event)}>
             <span><strong>{command.label}</strong><small>{command.script}</small></span>{command.accessKey?<Kbd>{command.accessKey}</Kbd>:null}
@@ -463,33 +451,12 @@ export function shellView(controller: ShellController, openStyles?: () => void, 
         <Button role="menuitem" variant="ghost" aria-label="History" disabled={!model.connected} onClick={() => controller.openPage('history')}>History <Kbd>Ctrl H</Kbd></Button>
         <Button role="menuitem" variant="ghost" aria-label="Downloads" disabled={!model.connected} onClick={() => controller.openPage('downloads')}>Downloads <Kbd>Ctrl J</Kbd></Button>
         <Button role="menuitem" variant="ghost" aria-label="Bookmarks" disabled={!model.connected} onClick={() => controller.openPage('bookmarks')}>Bookmarks</Button>
-        <Button role="menuitem" variant="ghost" disabled={!model.connected || !openImport || !!active?.private} onClick={() => { controller.setPanel(null); openImport?.(); }}>Import browser data</Button>
         <Button role="menuitem" variant="ghost" aria-label="Passwords" disabled={!model.connected || !openCredentials || !!active?.private} onClick={() => { controller.setPanel(null); openCredentials?.(); }}>Passwords</Button>
         <Button role="menuitem" variant="ghost" aria-label="Settings" disabled={!model.connected} onClick={() => controller.openPage('settings')}>Settings</Button>
         <hr/>
         {windowInfo?.clientFrame ? <Button role="menuitem" variant="ghost" aria-label="Close window" disabled={!model.connected} onClick={() => { controller.setPanel(null); controller.send({ type: 'window.close' }); }}>Close window</Button> : null}
         <Button role="menuitem" variant="ghost" aria-label="Quit" disabled={!model.connected} onClick={() => { controller.setPanel(null); controller.send({ type: 'app.quit' }); }}>Quit <Kbd>Ctrl Q</Kbd></Button>
       </ShellMenu> : null}
-      {model.panel === 'blocking' ? <ShellDialog class="blocking-log" aria-label="Request log" onDismiss={() => controller.setPanel(null)} trigger={() => document.querySelector('button[aria-label="Menu"]')}>
-        <header><div><h2>Request log</h2><p>{active?.title || 'Active tab'}{active?.private ? ' · Private' : ''}</p></div><Button variant="ghost" size="icon" aria-label="Close log" onClick={() => controller.setPanel(null)}><X size={17}/></Button></header>
-        <details class="dynamic-rules"><summary>Dynamic rules</summary>
-          <p>Format: source destination type action. Example: <code>* * 3p-script block</code>. Types: *, image, inline-script, 1p-script, 3p-script, 3p-frame, 3p. Actions: block, allow, noop. Changes apply to new requests.</p>
-          <form onSubmit={event => { event.preventDefault(); controller.send({ type: 'blocking.dynamic-save', rules: (event.currentTarget.elements.namedItem('rules') as HTMLTextAreaElement).value }); }}>
-            <textarea name="rules" aria-label="Dynamic rules" value={model.dynamicDraft ?? model.browser.dynamicRules ?? ''} onInput={event => controller.setDynamicDraft(event.currentTarget.value)} maxLength={65536} spellcheck={false}/>
-            <Button type="submit" disabled={!!active?.private}>Save rules</Button>
-          </form>
-        </details>
-        <div class="blocking-log-tools"><input aria-label="Search requests" placeholder="URL, request type or rule" value={model.blockingSearch} onInput={event => controller.setBlockingSearch(event.currentTarget.value)}/><Button variant="ghost" onClick={() => controller.updateBlockingLog()}>Reload</Button><Button variant="ghost" onClick={() => controller.updateBlockingLog(true)}>Clear</Button></div>
-        <p class="blocking-log-hint">Last 128 events. Refresh to update.</p>
-        <div class="blocking-log-rows">{blocked.length ? list(blocked, row => `${log?.tabId}:${row.id}`, row => <div class="blocking-log-row"><span>{row.kind}</span><div class="blocking-log-detail"><code title={row.url}>{row.url}</code>{row.rule ? <details><summary>Matched rule</summary><code>{row.rule}</code></details> : <small>{row.kind.startsWith('Request ·') ? 'Resource request' : 'No rule provided'}</small>}</div></div>) : <p class="blocking-log-empty">{query ? 'No matches' : 'No entries. Refresh after the page loads.'}</p>}</div>
-      </ShellDialog> : null}
-      {model.browser.filterProposal ? <ShellDialog class="blocking-log filter-picker" aria-label="Block element" onDismiss={() => controller.send({ type: 'blocking.picker-cancel', tabId: model.browser.filterProposal!.tabId })}>
-        <h2>Block element</h2><p>Applies to this site. Edit it in blocker settings.</p>
-        <form onSubmit={event => { event.preventDefault(); const rule = (event.currentTarget.elements.namedItem('rule') as HTMLInputElement).value; controller.send({ type: 'blocking.picker-save', tabId: model.browser.filterProposal!.tabId, rule }); }}>
-          <input name="rule" aria-label="Element rule" value={model.browser.filterProposal.rule} maxLength={8192}/>
-          <Button type="submit">Save rule</Button><Button type="button" variant="ghost" onClick={() => controller.send({ type: 'blocking.picker-cancel', tabId: model.browser.filterProposal!.tabId })}>Cancel</Button>
-        </form>
-      </ShellDialog> : null}
       {list(auth ? [auth] : [], challenge => challenge.id, challenge => {
         const answer = (accepted: boolean, value = '') => controller.send({ type: 'dialog.answer', id: challenge.id, accepted, value, block: false });
         return <ShellDialog class="http-auth-dialog" aria-label="Sign in to website" onDismiss={() => answer(false)} initialFocus={() => document.getElementById('http-auth-user')}>

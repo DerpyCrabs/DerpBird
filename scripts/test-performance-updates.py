@@ -14,25 +14,6 @@ def main():
     with bench.Fixtures(out) as fixture, Desktop(out/'desktop',engine_build()/'bin/ladybird',fixture.url) as desktop:
         window=desktop.windows()[0]['windowId']
         def rpc(payload):return desktop.connection.request('derpbird.request',windowId=window,payload=payload)
-        def log():return rpc({'type':'snapshot'}).get('blockingLog',{}).get('entries',[])
-        assert desktop.evaluate('fillBlockingLog()')==128
-        assert not log(), 'Hidden log was included in the shell state'
-        desktop.command(type='blocking.log',visible=True)
-        wait_for(lambda:len(log())==128)
-        before=log()[-1]['sequence']
-        desktop.evaluate('Promise.all(Array.from({length:20},(_,i)=>fetch("/blocked/delta-"+i).catch(()=>{}))).then(()=>true)')
-        wait_for(lambda:log()[-1]['sequence']>before)
-        rows=log();sequences=[r['sequence'] for r in rows]
-        assert len(rows)==128 and sequences==sorted(set(sequences))
-        desktop.command(type='blocking.clear',tabId=desktop.tab['id'])
-        wait_for(lambda:not log())
-        desktop.command(type='blocking.log',visible=False)
-        desktop.evaluate('fetch("/blocked/while-hidden").catch(()=>true)')
-        assert not log()
-        desktop.command(type='blocking.log',visible=True)
-        wait_for(lambda:any('while-hidden' in row['url'] for row in log()))
-        desktop.screenshot('journal-reopened')
-        desktop.command(type='blocking.log',visible=False)
         desktop.evaluate('(()=>{const root=document.createElement("section");root.id="large-tree";root.innerHTML=Array.from({length:5000},(_,i)=>`<div><span id="row-${i}">item-${i}</span></div>`).join("");document.body.append(root);return true})()')
         rpc({'type':'automation.devtools','tabId':desktop.tab['id'],'request':{'type':'devtools.refresh'}})
         def tools_ready():
@@ -64,7 +45,7 @@ def main():
         start=time.monotonic()
         desktop.evaluate('(()=>{const root=document.createElement("aside");root.innerHTML="<div><span>detached</span></div>".repeat(5000);document.body.append(root);return true})()')
         assert time.monotonic()-start<5, 'Detached DOM construction stalled under inspection'
-        (out/'result.json').write_text(json.dumps({'passed':True,'logEntries':len(rows),'detachedConstructionMs':(time.monotonic()-start)*1000},indent=2))
+        (out/'result.json').write_text(json.dumps({'passed':True,'detachedConstructionMs':(time.monotonic()-start)*1000},indent=2))
     print('PASS:',out)
 
 if __name__=='__main__':main()

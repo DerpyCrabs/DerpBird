@@ -476,6 +476,40 @@ def main():
         assert [t['id'] for t in after] == [t['id'] for t in before[1:]] + [source]
         assert not after[-1].get('parentId')
         command({'type':'tab.tree-move','tabId':source,'targetId':before[1]['id'],'placement':'before'})
+    def auto_hide_cases():
+        command({'type': 'tab.activate', 'tabId': ids['Notes']})
+        pointer.move(640, 400)
+        shell = bounds('.shell')
+        height = shell['height']
+        for preset, side, address in [('sidebar','left','top'), ('sidebar','right','bottom'), ('classic','left','top'), ('bottom','left','bottom'), ('compact','right','top')]:
+            layout = dict(preset=preset, side=side, address=address, autoHide=True)
+            command({'type':'shell.set-chrome-layout', 'scope':'window', 'layout':layout})
+            until('document.querySelector(".chrome-edge-trigger") !== null')
+            image = capture('auto-hide-' + preset + '-' + side)
+            page = bounds('#content-surface')
+            nav = bounds('.navigation')
+            assert page['width'] == shell['width'], page
+            if preset != 'compact':
+                assert nav['y'] == (0 if address == 'top' else height - 40), nav
+                assert page['y'] == (40 if address == 'top' else 0) and page['height'] == height - 40, page
+            else:
+                assert page['height'] == height
+            assert image.getpixel((640, round(page['y'] + page['height']) - 1))[:3] == layout_color
+            edge = bounds('.chrome-edge-trigger')
+            pointer.move(edge['x'] + edge['width']/2, edge['y'] + edge['height']/2)
+            until('document.querySelector(".chrome-revealed") !== null')
+            revealed = capture('revealed-' + preset + '-' + side)
+            tabs = bounds('.tabs')
+            assert revealed.getpixel((round(tabs['x'] + tabs['width']/2), round(tabs['y'] + tabs['height']/2)))[:3] != layout_color, layout
+            assert bounds('#content-surface') == page
+            if preset != 'compact':
+                assert bounds('.navigation') == nav
+            pointer.move(640, 400)
+            until('document.querySelector(".chrome-edge-trigger") !== null')
+            time.sleep(.25)
+        command({'type':'shell.reset-window-layout'})
+        until('document.querySelector(".auto-hide-chrome") === null')
+
     def layout_cases():
         arrangements = [dict(preset='classic', side='left', address='top'), dict(preset='bottom', side='left', address='bottom')]
         for side in ['left', 'right']:
@@ -755,6 +789,7 @@ def main():
             print('Tab detach passed', args.detach, flush=True)
             return
         if args.layouts:
+            auto_hide_cases()
             layout_cases()
             return
         command({'type': 'shell.set-layout', 'layout': 'horizontal'})

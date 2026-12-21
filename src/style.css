@@ -948,14 +948,30 @@ body.native-shell .shell.compact-chrome.tabs-right #content-surface {
 .http-auth-warning { margin-bottom: 14px; color: var(--derp-danger, #e78272); }
 
 /* ── Auto-hide Chrome Overlay ── */
+/* Keep the address row in flow. Only the tab track overlaps the page. */
+.shell.auto-hide-chrome.vertical:not(.compact-chrome):not(.address-bottom) > .navigation {
+  grid-row: 1;
+}
+.shell.auto-hide-chrome.horizontal:not(.address-bottom) {
+  grid-template-rows: 40px 38px minmax(0, 1fr);
+}
+.shell.auto-hide-chrome.horizontal.wrap-tabs:not(.address-bottom) {
+  grid-template-rows: 40px auto minmax(0, 1fr);
+}
+.shell.auto-hide-chrome.horizontal:not(.address-bottom) > .navigation {
+  grid-row: 1;
+  z-index: 31;
+}
+.shell.auto-hide-chrome.horizontal:not(.address-bottom) > .tabs { grid-row: 2; }
+.shell.auto-hide-chrome.horizontal:not(.address-bottom) #content-surface { grid-row: 2 / -1; }
+.shell.auto-hide-chrome.horizontal.address-bottom #content-surface { grid-row: 1 / 3; }
 .shell.auto-hide-chrome #content-surface {
-  grid-column: 1 / -1 !important;
-  grid-row: 1 / -1 !important;
+  grid-column: 1 / -1;
   z-index: 0;
   margin: 0 !important;
   border-radius: 0 !important;
 }
-.shell.auto-hide-chrome > .navigation,
+.shell.auto-hide-chrome.compact-chrome > .navigation,
 .shell.auto-hide-chrome > .tabs,
 .shell.auto-hide-chrome > #sidebar-resize {
   z-index: 30;
@@ -965,7 +981,7 @@ body.native-shell .shell.compact-chrome.tabs-right #content-surface {
     opacity 140ms ease-in,
     visibility 0s linear 180ms;
 }
-.shell.auto-hide-chrome:not(.chrome-revealed) > .navigation,
+.shell.auto-hide-chrome.compact-chrome:not(.chrome-revealed) > .navigation,
 .shell.auto-hide-chrome:not(.chrome-revealed) > .tabs,
 .shell.auto-hide-chrome:not(.chrome-revealed) > #sidebar-resize {
   opacity: 0;
@@ -986,26 +1002,10 @@ body.native-shell .shell.compact-chrome.tabs-right #content-surface {
 .shell.auto-hide-chrome.vertical:not(.compact-chrome).tabs-right:not(.chrome-revealed) > #sidebar-resize {
   transform: translate3d(100%, 0, 0);
 }
-.shell.auto-hide-chrome.vertical:not(.compact-chrome):not(.address-bottom):not(.chrome-revealed) > .navigation {
+.shell.auto-hide-chrome.horizontal:not(.chrome-revealed) > .tabs {
   transform: translate3d(0, -100%, 0);
 }
-.shell.auto-hide-chrome.address-bottom:not(.chrome-revealed) > .navigation {
-  transform: translate3d(0, 100%, 0);
-}
-.shell.auto-hide-chrome.horizontal:not(.address-bottom):not(.wrap-tabs):not(.chrome-revealed) > .tabs,
-.shell.auto-hide-chrome.horizontal:not(.address-bottom):not(.wrap-tabs):not(.chrome-revealed) > .navigation {
-  transform: translate3d(0, -76px, 0);
-}
-.shell.auto-hide-chrome.horizontal.wrap-tabs:not(.address-bottom):not(.chrome-revealed) > .tabs {
-  transform: translate3d(0, -100%, 0);
-}
-.shell.auto-hide-chrome.horizontal.wrap-tabs:not(.address-bottom):not(.chrome-revealed) > .navigation {
-  transform: translate3d(0, calc(-100% - 36px), 0);
-}
-.shell.auto-hide-chrome.horizontal.address-bottom:not(.chrome-revealed) > .tabs {
-  transform: translate3d(0, -100%, 0);
-}
-.shell.auto-hide-chrome.chrome-revealed > .navigation,
+.shell.auto-hide-chrome.compact-chrome.chrome-revealed > .navigation,
 .shell.auto-hide-chrome.chrome-revealed > .tabs,
 .shell.auto-hide-chrome.chrome-revealed > #sidebar-resize {
   transform: translate3d(0, 0, 0);
@@ -1029,17 +1029,12 @@ body.native-shell .shell.compact-chrome.tabs-right #content-surface {
   border-left: 1px solid var(--derp-line-strong);
   box-shadow: -8px 0 24px rgb(0 0 0 / 34%);
 }
-.shell.auto-hide-chrome.chrome-revealed.horizontal:not(.address-bottom) > .navigation,
-.shell.auto-hide-chrome.chrome-revealed.vertical:not(.compact-chrome):not(.address-bottom) > .navigation {
+.shell.auto-hide-chrome.chrome-revealed.horizontal > .tabs {
   border-bottom: 1px solid var(--derp-line-strong);
   box-shadow: 0 8px 24px rgb(0 0 0 / 34%);
 }
-.shell.auto-hide-chrome.chrome-revealed.address-bottom > .navigation {
-  border-top: 1px solid var(--derp-line-strong);
-  box-shadow: 0 -8px 24px rgb(0 0 0 / 34%);
-}
 @media (prefers-reduced-motion: reduce) {
-  .shell.auto-hide-chrome > .navigation,
+  .shell.auto-hide-chrome.compact-chrome > .navigation,
   .shell.auto-hide-chrome > .tabs,
   .shell.auto-hide-chrome > #sidebar-resize {
     transition: none;
@@ -1051,7 +1046,7 @@ body.native-shell .shell.compact-chrome.tabs-right #content-surface {
   background: transparent;
 }
 .chrome-edge-trigger.edge-top { top: 0; left: 0; right: 0; height: 2px; }
-.chrome-edge-trigger.edge-bottom { bottom: 0; left: 0; right: 0; height: 2px; }
+.shell.horizontal:not(.address-bottom) .chrome-edge-trigger.edge-top { top: 40px; }
 .chrome-edge-trigger.edge-left { top: 0; bottom: 0; left: 0; width: 2px; }
 .chrome-edge-trigger.edge-right { top: 0; bottom: 0; right: 0; width: 2px; }
 

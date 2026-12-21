@@ -38,7 +38,6 @@ export interface VideoSuperResolutionStatus {
 export interface ShellPreferences { readonly theme?: 'dark' | 'light'; readonly alwaysClose?: boolean; readonly chromeLayout?: ChromeLayout; readonly sidebarWidth?: number; readonly wrapTabs?: boolean; readonly videoSuperResolution?: VideoSuperResolutionMode; readonly layout: 'vertical' | 'horizontal' }
 export interface ScriptCommand { readonly id: string; readonly script: string; readonly label: string; readonly title: string; readonly accessKey: string; readonly autoClose: boolean }
 export interface ScriptCommandEvent { readonly keyboard: boolean; readonly key: string; readonly ctrlKey: boolean; readonly altKey: boolean; readonly shiftKey: boolean; readonly metaKey: boolean }
-export interface BlockingLog { readonly tabId: string; readonly entries: readonly { readonly id: number; readonly url: string; readonly kind: string; readonly rule?: string }[] }
 export interface FindInPageState {
   readonly tabId: string;
   readonly open: boolean;
@@ -100,10 +99,7 @@ export interface BrowserSnapshot {
   readonly proxyProfile?: string;
   readonly credentialAutofill?: CredentialAutofill | null;
   readonly addressSuggestions?: { readonly query: number; readonly items: readonly { readonly text: string; readonly title: string; readonly source?: 'search' | 'history' | 'bookmark' | 'page' | 'settings'; readonly subtitle?: string; readonly favicon?: string; readonly autoSelect?: boolean; readonly inlineComplete?: boolean; readonly verbatim?: boolean }[] };
-  readonly dynamicRules?: string;
   readonly videoSuperResolution?: VideoSuperResolutionStatus;
-  readonly filterProposal?: { readonly tabId: string; readonly url: string; readonly rule: string };
-  readonly blockingLog?: BlockingLog;
   readonly findInPage?: FindInPageState | null;
   readonly scriptCommands?: readonly ScriptCommand[];
   readonly credentialProposal?: CapturedCredential | null;
@@ -125,11 +121,6 @@ export type Command =
   | { readonly type: 'workspace.switch'; readonly id: string }
   | ({ readonly type: 'workspace.create' | 'workspace.update' } & WorkspaceDraft)
   | { readonly type: 'browser.suggest'; readonly input: string; readonly query: number }
-  | { readonly type: 'blocking.dynamic-save'; readonly rules: string }
-  | { readonly type: 'blocking.pick' | 'blocking.zap' | 'blocking.picker-cancel'; readonly tabId: string }
-  | { readonly type: 'blocking.picker-save'; readonly tabId: string; readonly rule: string }
-  | { readonly type: 'blocking.log'; readonly visible: boolean }
-  | { readonly type: 'blocking.refresh' | 'blocking.clear'; readonly tabId: string }
   | { readonly type: 'script.command'; readonly tabId: string; readonly id: string; readonly event: ScriptCommandEvent }
   | { readonly type: 'shell.set-always-close'; readonly alwaysClose: boolean }
   | { readonly type: 'shell.set-appearance'; readonly theme: 'dark' | 'light'; readonly alwaysClose: boolean }
@@ -256,24 +247,6 @@ export function decodeSnapshot(value: unknown): BrowserSnapshot {
     commandIds.add(c.id as string);
     return Object.freeze({ id:c.id as string, script:c.script as string, label:c.label as string, title:c.title as string, accessKey:c.accessKey as string, autoClose:c.autoClose });
   });
-  let blockingLog: BlockingLog | undefined;
-  if (s.blockingLog != null) {
-    const log = s.blockingLog as Record<string, unknown>;
-    if (!log || typeof log !== 'object' || log.tabId !== s.activeTabId || !Array.isArray(log.entries) || log.entries.length > 128)
-      throw new Error('Invalid blocking log');
-    let previousId = 0;
-    const entries = log.entries.map((raw: unknown) => {
-      if (!raw || typeof raw !== 'object') throw new Error('Invalid blocking event');
-      const row = raw as Record<string, unknown>;
-      if (!Number.isSafeInteger(row.id) || (row.id as number) <= previousId || typeof row.url !== 'string' || row.url.length > 2052 || typeof row.kind !== 'string' || row.kind.length > 64)
-        throw new Error('Invalid blocking event');
-      if (row.rule !== undefined && (typeof row.rule !== 'string' || row.rule.length > 4096)) throw new Error('Invalid blocking rule');
-      previousId = row.id as number;
-      return Object.freeze({ id: row.id as number, url: row.url, kind: row.kind, ...(row.rule === undefined ? {} : { rule: row.rule as string }) });
-    });
-    blockingLog = Object.freeze({ tabId: log.tabId as string, entries: Object.freeze(entries) });
-  }
-  if (s.dynamicRules !== undefined && (typeof s.dynamicRules !== 'string' || s.dynamicRules.length > 65536)) throw new Error('Invalid dynamic rules');
   let addressSuggestions: BrowserSnapshot['addressSuggestions'];
   if (s.addressSuggestions != null) {
     const suggestions = s.addressSuggestions as NonNullable<BrowserSnapshot['addressSuggestions']>;
@@ -288,12 +261,6 @@ export function decodeSnapshot(value: unknown): BrowserSnapshot {
     if (d.accounts !== undefined && (d.kind !== 'http-auth' || !Array.isArray(d.accounts) || d.accounts.some(item => decodeCredential(item).origin !== d.title)))
       throw new Error('Invalid sign-in accounts');
     dialog = { ...d, id: d.id, kind: d.kind, title: d.title, message: d.message, value: d.value, action: d.action, offerBlock: d.offerBlock === true };
-  }
-  let filterProposal: BrowserSnapshot['filterProposal'];
-  if (s.filterProposal != null) {
-    const p = s.filterProposal as Record<string, unknown>;
-    if (!p || typeof p.tabId !== 'string' || !ids.has(p.tabId) || typeof p.url !== 'string' || typeof p.rule !== 'string' || p.rule.length > 8192) throw new Error('Invalid filter proposal');
-    filterProposal = Object.freeze({ tabId: p.tabId, url: p.url, rule: p.rule });
   }
   let credentialAutofill: CredentialAutofill | null = null;
   if (s.credentialAutofill != null) {
@@ -398,7 +365,7 @@ export function decodeSnapshot(value: unknown): BrowserSnapshot {
       costMs: v.costMs,
     });
   }
-  return Object.freeze({ dialog, downloads: Object.freeze(downloads), ...(automation ? { automation } : {}), ...(windowInfo ? { windowInfo } : {}), workspaces: decodeWorkspaces(s.workspaces), splits: Object.freeze(splits), ...(s.proxyProfile === undefined ? {} : { proxyProfile: s.proxyProfile as string }), ...(videoSuperResolution ? { videoSuperResolution } : {}), credentialAutofill, addressSuggestions, dynamicRules: s.dynamicRules as string | undefined, filterProposal, blockingLog, ...(findInPage ? { findInPage } : {}), scriptCommands: Object.freeze(scriptCommands), credentialProposal, version: protocolVersion, revision: s.revision as number, preferences, tabs: Object.freeze(tabs), activeTabId: s.activeTabId as string | null });
+  return Object.freeze({ dialog, downloads: Object.freeze(downloads), ...(automation ? { automation } : {}), ...(windowInfo ? { windowInfo } : {}), workspaces: decodeWorkspaces(s.workspaces), splits: Object.freeze(splits), ...(s.proxyProfile === undefined ? {} : { proxyProfile: s.proxyProfile as string }), ...(videoSuperResolution ? { videoSuperResolution } : {}), credentialAutofill, addressSuggestions, ...(findInPage ? { findInPage } : {}), scriptCommands: Object.freeze(scriptCommands), credentialProposal, version: protocolVersion, revision: s.revision as number, preferences, tabs: Object.freeze(tabs), activeTabId: s.activeTabId as string | null });
 }
 
 export function navigationTarget(input: string): string {

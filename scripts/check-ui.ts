@@ -28,7 +28,6 @@ const snapshotListeners = new Set<(snapshot: unknown) => void>();
 const notify = (snapshot: unknown) => { for (const listener of snapshotListeners) listener(snapshot); };
 let unsubscribed = false;
 const autofillActions: unknown[] = [];
-let importCalls = 0, passwordImports = 0, importDismissed = 0;
 let credentialCopies = 0;
 let credentialFills = 0;
 let exceptionOrigins: string[] = [];
@@ -51,12 +50,6 @@ Object.assign(window, { derpbird: {
   },
   version: 1,
   autofill: async (token: string, id?: string) => { autofillActions.push({ token, id }); },
-  importer: {
-    status: async () => ({ welcome: false, profiles: [{ id: '/fixture/Default', name: 'Chrome · Test' }] }),
-    dismiss: async () => { importDismissed++; },
-    chrome: async (selection: unknown) => { assert.deepEqual(selection, { profile: '/fixture/Default', bookmarks: true, history: true, tabs: false }); importCalls++; return { bookmarks: 3, history: 4, tabs: 0, skipped: 2, warnings: [] }; },
-    passwords: async () => { passwordImports++; return { passwords: 2, skipped: 1, failed: 0 }; },
-  },
   credentials: {
     exceptions: {
       list: async () => exceptionOrigins,
@@ -361,39 +354,15 @@ assert.equal(document.querySelectorAll('.tab-unit').length, 2);
 assert.equal(document.querySelector('.split-divider'), null);
 button('Menu').click(); await settle();
 button('Styles on this page').click(); await settle();
-const manageStyles = Array.from(document.querySelectorAll('.page-sources-popup button')).find(node => node.textContent === 'Manage styles') as unknown as HTMLButtonElement;
-assert(manageStyles && !manageStyles.disabled); manageStyles.click(); await settle();
-assert(document.querySelector('dialog.tool-library[open]'), 'style manager must open');
+assert(document.querySelector('.page-sources-popup'), 'page sources popup must open');
+assert(!Array.from(document.querySelectorAll('.page-sources-popup button')).some(node => node.textContent === 'Manage styles'), 'removed style manager button must not render');
+(document.activeElement ?? document).dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); await settle();
+assert.equal(document.querySelector('.page-sources-popup'), null);
 const styleButton = (label: string) => {
   const node = Array.from(document.querySelectorAll('.style-manager button, dialog.tool-library button')).find(node => node.textContent === label && !node.closest('[hidden]'));
-  assert(node, 'missing style action ' + label);
+  assert(node, 'missing action ' + label);
   return node as unknown as HTMLButtonElement;
 };
-styleButton('New style').click(); await settle();
-const cssInput = document.querySelector('.tool-library textarea[name=source]') as unknown as HTMLTextAreaElement;
-assert(cssInput, 'style editor textarea missing');
-cssInput.value = '@-moz-document domain("example.com") { body { color: red } }';
-cssInput.dispatchEvent(new window.Event('input', { bubbles: true })); await settle();
-(document.querySelector('.tool-close') as unknown as HTMLButtonElement).click(); await settle();
-assert(document.querySelector('dialog.tool-library[open]'), 'close must preserve a dirty draft');
-assert(document.querySelector('.leave-confirm[open]')?.textContent?.includes('Discard unsaved changes'));
-styleButton('Keep editing').click(); await settle();
-styleButton('Save').click();
-for (let attempt = 0; attempt < 100; attempt++) {
-  await settle();
-  if ((document.querySelector('[data-do=discard]') as HTMLButtonElement).disabled && !cssInput.disabled) break;
-}
-assert((document.querySelector('[data-do=discard]') as HTMLButtonElement).disabled, 'successful save must clear dirty state');
-assert(document.querySelector('.tool-items')?.textContent?.includes('New style'));
-styleButton('Delete…').click(); await settle();
-assert(document.querySelector('.tool-remove:not([hidden])'));
-styleButton('Keep item').click(); await settle();
-assert(cssInput.isConnected, 'cancelling deletion must retain the editor');
-styleButton('Delete…').click(); await settle();
-styleButton('Delete permanently').click(); await settle();
-assert.equal(document.querySelector('.tool-library')?.getAttribute('data-screen'), 'library', 'deleted style must leave the editor');
-(document.querySelector('.tool-close') as unknown as HTMLButtonElement).click(); await settle();
-assert.equal(document.querySelector('dialog.tool-library[open]'), null);
 button('Menu').click(); await settle(); button('Passwords').click(); await settle();
 assert(document.querySelector('dialog.password-library[open][data-screen=library]'));
 (document.querySelector('.password-library .tool-edit') as HTMLButtonElement).click(); await settle();
@@ -464,37 +433,6 @@ exceptionSearch.value = 'site4095.example'; exceptionSearch.dispatchEvent(new wi
 assert.equal(document.querySelectorAll('.credential-exceptions button').length, 1);
 assert(document.querySelector('[aria-label="Allow prompts for https://site4095.example"]'));
 (document.activeElement ?? document).dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await settle();
-button('Menu').click(); await settle();
-const journal = Array.from(document.querySelectorAll('button')).find(b => b.textContent === 'Request log');
-assert(journal); journal.click(); await settle();
-assert(commands.some(c => c.type === 'blocking.log' && c.visible));
-notify?.({ ...state(), blockingLog: { tabId: 'a', entries: [{ id: 1, url: 'https://ads.example/pixel', kind: 'Image' }, { id: 2, url: 'https://tracker.example/code.js', kind: 'Script', rule: '||tracker.example^$script,third-party' }] } }); await settle();
-assert.equal(document.querySelectorAll('.blocking-log-row').length, 2);
-const logSearch = document.querySelector<HTMLInputElement>('[aria-label="Search requests"]')!;
-logSearch.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true })); await settle();
-assert(document.querySelector('.blocking-log'), 'pointer inside journal must not dismiss it');
-logSearch.value = 'third-party'; logSearch.dispatchEvent(new window.Event('input', { bubbles: true })); await settle();
-assert.equal(document.querySelectorAll('.blocking-log-row').length, 1);
-const ruleDetails = document.querySelector('.blocking-log-row details') as HTMLDetailsElement;
-assert(ruleDetails); ruleDetails.open = true;
-assert(ruleDetails.textContent?.includes('||tracker.example^$script,third-party'));
-const clearLog = Array.from(document.querySelectorAll('.blocking-log button')).find(b => b.textContent === 'Clear') as HTMLButtonElement;
-clearLog.click(); await settle();
-assert(commands.some(c => c.type === 'blocking.clear' && c.tabId === 'a'));
-button('Close log').click(); await settle();
-assert.equal(document.querySelector('.blocking-log'), null);
-assert(commands.some(c => c.type === 'blocking.log' && !c.visible));
-button('Menu').click(); await settle();
-const importButton = Array.from(document.querySelectorAll('button')).find(b => b.textContent === 'Import browser data')!;
-assert(importButton); importButton.click(); await settle();
-assert(document.querySelector('.import-manager'));
-const importAction = (text: string) => { const b = Array.from(document.querySelectorAll<HTMLButtonElement>('.import-manager button')).find(b => b.textContent === text)!; assert(b); b.click(); };
-importAction('Import selected data'); await settle();
-assert.equal(importCalls, 1); assert(document.querySelector('.import-result')?.textContent?.includes('3 bookmarks imported'));
-importAction('Choose password CSV…'); await settle();
-assert.equal(passwordImports, 1); assert(document.querySelector('.import-result')?.textContent?.includes('2 passwords imported'));
-importAction('Done'); await settle();
-assert(!document.querySelector('.import-manager')); assert.equal(importDismissed, 3);
 notify?.({ ...state(), credentialAutofill: { token: '7', origin: 'https://a.example', x: 100, y: 120, items: [{ id: 'imported', origin: 'https://a.example', username: 'alice', revision: '1' }] } }); await settle();
 assert(document.querySelector('.credential-autofill')?.textContent?.includes('alice'));
 (document.querySelector('.credential-autofill button[data-credential-id]') as HTMLButtonElement).click(); await settle();
