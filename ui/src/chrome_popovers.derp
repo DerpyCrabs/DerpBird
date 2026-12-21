@@ -1,0 +1,1132 @@
+import std.alloc.str.{StrBuf};
+import std.core.registration.{Target};
+import rune.{Frame, UiStyle, UiError};
+import rune.scene.{Point, FontWeight, CornerRadii, Edges};
+import theme.{Palette, pad, radii_all, workspace_tone, RADIUS_SURFACE, INSET_SURFACE, RADIUS_ITEM, RADIUS_CONTROL, RADIUS_INPUT};
+import chrome_state.{
+    ChromeState, PANEL_MENU, PANEL_VSR, PANEL_PROXY, PANEL_DOWNLOADS, PANEL_WORKSPACES, PANEL_PAGE_SOURCES,
+    SUBMENU_WINDOWS, SUBMENU_LAYOUT, SUBMENU_SCRIPTS, SUBMENU_MOVE_WINDOW,
+    PRESET_SIDEBAR, PRESET_CLASSIC, PRESET_BOTTOM, PRESET_COMPACT,
+    str_eq, format_bytes_short
+};
+import icon_data.{
+    ICON_CHECK, ICON_CHEVRON_RIGHT, ICON_GLOBE, ICON_MONITOR, ICON_NETWORK, ICON_TRIANGLE_ALERT,
+    ICON_PLUS, ICON_X, ICON_SEARCH, ICON_HISTORY, ICON_BOOKMARK, ICON_SLIDERS_HORIZONTAL,
+    ICON_ROTATE_CW, ICON_FILE_TEXT, ICON_ELLIPSIS_VERTICAL, ICON_HOUSE, ICON_CODE_XML, ICON_LEAF
+};
+
+pub fn draw_kbd(f: Frame, p: Palette, text: Slice[u8]) -> Result[(), UiError] can(Alloc, Ffi) {
+    try f.begin_styled(UiStyle {
+        bg_rgba: p.raised,
+        border_rgba: p.line_strong,
+        border_width: 1.0f32,
+        radius: 5.0f32,
+        pad_x: 5.0f32,
+        pad_y: 2.0f32,
+        align: 1u8,
+        justify: 1u8,
+        ..default
+    });
+    try f.label_styled(text, UiStyle {
+        fg_rgba: p.text,
+        font_size: 10.5f32,
+        font_weight: Some(FontWeight.Medium),
+        ..default
+    });
+    try f.end();
+    return Ok(());
+}
+
+pub fn draw_hr(f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    try f.begin_styled(UiStyle {
+        height: 11.0f32,
+        align: 3u8,
+        padding: Some(pad(5.0f32, 6.0f32, 5.0f32, 6.0f32)),
+        ..default
+    });
+    try f.begin_styled(UiStyle { height: 1.0f32, bg_rgba: p.line, ..default });
+    try f.end();
+    try f.end();
+    return Ok(());
+}
+
+pub fn draw_switch(f: Frame, p: Palette, checked: bool) -> Result[(), UiError] can(Alloc, Ffi) {
+    try f.begin_styled(UiStyle {
+        width: 34.0f32,
+        height: 20.0f32,
+        radius: 10.0f32,
+        bg_rgba: if checked { p.switch_on } else { p.hover },
+        border_rgba: if checked { 0u32 } else { p.control_edge },
+        border_width: if checked { 0.0f32 } else { 1.0f32 },
+        ..default
+    });
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: if checked { 17.0f32 } else { 3.0f32 }, y: 3.0f32 }),
+        width: 14.0f32,
+        height: 14.0f32,
+        radius: 7.0f32,
+        bg_rgba: if checked { 0xf4f4f7ffu32 } else { 0xd8dde3ffu32 },
+        ..default
+    });
+    try f.end();
+    try f.end();
+    return Ok(());
+}
+
+fn draw_menu_row(f: Frame, p: Palette, tgt: Target, label: Slice[u8], kbd: Slice[u8], disabled: bool) -> Result[(), UiError] can(Alloc, Ffi) {
+    if disabled {
+        try f.disabled_button_begin(tgt, label, UiStyle {
+            dir: 1u8, height: 32.0f32, align: 1u8, justify: 3u8,
+            pad_x: 10.0f32, radius: RADIUS_ITEM, ..default
+        });
+    } else {
+        try f.hover_button_begin(tgt, label, UiStyle {
+            dir: 1u8, height: 32.0f32, align: 1u8, justify: 3u8,
+            pad_x: 10.0f32, radius: RADIUS_ITEM, ..default
+        }, p.raised, p.hover);
+    }
+    try f.label_styled(label, UiStyle {
+        fg_rgba: if disabled { p.subtle } else { p.text },
+        font_size: 13.0f32,
+        ellipsis: true,
+        ..default
+    });
+    if !kbd.is_empty() {
+        try draw_kbd(f, p, kbd);
+    }
+    try f.end();
+    return Ok(());
+}
+
+fn draw_menu_check_row(f: Frame, s: ChromeState, p: Palette, tgt: Target, label: Slice[u8], checked: bool) -> Result[(), UiError] can(Alloc, Ffi) {
+    try f.hover_button_begin(tgt, label, UiStyle {
+        dir: 1u8, height: 30.0f32, align: 1u8, justify: 3u8,
+        pad_x: 10.0f32, radius: RADIUS_ITEM, ..default
+    }, p.raised, p.hover);
+    try f.label_styled(label, UiStyle { fg_rgba: p.text, font_size: 13.0f32, ellipsis: true, ..default });
+    if checked {
+        try s.icons.draw(f, ICON_CHECK, 14.0f32, p.accent_text);
+    }
+    try f.end();
+    return Ok(());
+}
+
+fn draw_submenu_trigger(f: Frame, s: ChromeState, p: Palette, tgt: Target, label: Slice[u8], badge: Slice[u8], is_open: bool) -> Result[(), UiError] can(Alloc, Ffi) {
+    try f.hover_button_begin(tgt, label, UiStyle {
+        dir: 1u8, height: 32.0f32, align: 1u8, justify: 3u8,
+        pad_x: 10.0f32, gap: 8.0f32, radius: RADIUS_ITEM,
+        bg_rgba: if is_open { p.raised } else { 0u32 },
+        ..default
+    }, p.raised, p.hover);
+    try f.label_styled(label, UiStyle { fg_rgba: p.text, font_size: 13.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
+    if !badge.is_empty() {
+        try f.begin_styled(UiStyle {
+            bg_rgba: p.accent_soft, radius: 10.0f32, pad_x: 7.0f32, pad_y: 1.0f32, ..default
+        });
+        try f.label_styled(badge, UiStyle { fg_rgba: p.accent_text, font_size: 11.0f32, font_weight: Some(FontWeight.SemiBold), ..default });
+        try f.end();
+    }
+    try s.icons.draw(f, ICON_CHEVRON_RIGHT, 14.0f32, p.muted);
+    try f.end();
+    return Ok(());
+}
+
+pub fn workspace_icon_id(name: Slice[u8]) -> usize {
+    if str_eq(name, "home") { return ICON_HOUSE; }
+    if str_eq(name, "code") { return ICON_CODE_XML; }
+    if str_eq(name, "leaf") { return ICON_LEAF; }
+    return ICON_SEARCH;
+}
+
+pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, nav_h: f32) -> Result[(), UiError] can(Alloc, Ffi) {
+    // 1. Browser Menu
+    if s.panel == PANEL_MENU {
+        let mw = 280.0f32;
+        let mx = if s.is_compact() && !s.side_right {
+            let sw = s.effective_sidebar_width();
+            if sw > 12.0f32 { 6.0f32 } else { 6.0f32 }
+        } else {
+            let rx = s.width - mw - 6.0f32;
+            if rx < 8.0f32 { 8.0f32 } else { rx }
+        };
+        let mh = 576.0f32;
+        let my = if s.is_bottom_address() {
+            let y0 = nav_y - mh - 4.0f32;
+            if y0 < 8.0f32 { 8.0f32 } else { y0 }
+        } else {
+            nav_y + nav_h + 2.0f32
+        };
+        s.add_overlay(mx - 4.0f32, my - 4.0f32, mw + 8.0f32, mh + 20.0f32);
+        s.capture_input = true;
+
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: mx, y: my }),
+            width: mw,
+            max_height: Some(s.height - 16.0f32),
+            align: 3u8,
+            bg_rgba: p.panel,
+            border_rgba: p.line_strong,
+            border_width: 1.0f32,
+            radius: RADIUS_SURFACE,
+            pad_x: INSET_SURFACE,
+            pad_y: INSET_SURFACE,
+            shadow: Some(p.shadow_popover),
+            ..default
+        });
+        let has_active = s.active_tab_index() != None;
+        let is_priv = if let Some(idx) = s.active_tab_index() { s.tabs.at[idx].private_tab } else { false };
+        let zoom_pct = if let Some(idx) = s.active_tab_index() {
+            ((s.tabs.at[idx].zoom * 100.0f32) + 0.5f32) as u64
+        } else { 100u64 };
+
+        try draw_menu_row(f, p, s.t.m_new_window, "New window", "Ctrl N", !s.connected);
+        try draw_menu_row(f, p, s.t.m_private_window, "Private window", "Ctrl Shift N", !s.connected);
+        try draw_menu_row(f, p, s.t.m_reopen_tab, "Reopen closed tab", "Ctrl Shift T", !s.connected);
+        try draw_submenu_trigger(f, s, p, s.t.m_windows, "Windows", s.win_name.as_slice(), s.submenu == SUBMENU_WINDOWS);
+        if s.workspaces.len() > 0usize {
+            try draw_menu_row(f, p, s.t.m_new_workspace, "New workspace", "", false);
+        }
+        try draw_hr(f, p);
+
+        // Zoom pill row
+        try f.begin_styled(UiStyle {
+            dir: 1u8, height: 34.0f32, gap: 2.0f32,
+            padding: Some(pad(2.0f32, 2.0f32, 2.0f32, 2.0f32)),
+            bg_rgba: p.bg, border_rgba: p.line, border_width: 1.0f32, radius: 9.0f32,
+            ..default
+        });
+        try f.hover_button_begin(s.t.m_zoom_out, "Zoom out", UiStyle {
+            flex_grow: 1.0f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8, ..default
+        }, p.raised, p.hover);
+        try f.label_styled("−", UiStyle { fg_rgba: p.text, font_size: 14.0f32, ..default });
+        try f.end();
+
+        var zstr = StrBuf.new();
+        defer (move zstr).dispose();
+        let _ = zstr.push_u64(zoom_pct);
+        let _ = zstr.push_slice("%");
+        try f.hover_button_begin(s.t.m_zoom_reset, "Reset zoom", UiStyle {
+            flex_grow: 1.35f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8, ..default
+        }, p.raised, p.hover);
+        try f.label_styled(zstr.as_slice(), UiStyle { fg_rgba: p.text, font_size: 13.0f32, font_weight: Some(FontWeight.Medium), tabular_nums: true, ..default });
+        try f.end();
+
+        try f.hover_button_begin(s.t.m_zoom_in, "Zoom in", UiStyle {
+            flex_grow: 1.0f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8, ..default
+        }, p.raised, p.hover);
+        try f.label_styled("+", UiStyle { fg_rgba: p.text, font_size: 14.0f32, ..default });
+        try f.end();
+        try f.end(); // zoom row
+
+        try draw_menu_row(f, p, s.t.m_find, "Find in page", "Ctrl F", !has_active);
+        try draw_menu_row(f, p, s.t.m_bookmark, "Bookmark page", "Ctrl D", !has_active);
+        try draw_menu_row(f, p, s.t.m_inspect, "Inspect", "F12", !has_active);
+        try draw_menu_row(f, p, s.t.m_page_styles, "Styles on this page", "", !has_active || is_priv);
+        try draw_menu_row(f, p, s.t.m_page_scripts, "Scripts on this page", "", !has_active || is_priv);
+        if s.script_commands.len() > 0usize {
+            var sc_cnt = StrBuf.new();
+            defer (move sc_cnt).dispose();
+            let _ = sc_cnt.push_u64(s.script_commands.len() as u64);
+            try draw_submenu_trigger(f, s, p, s.t.m_script_cmds, "Script commands", sc_cnt.as_slice(), s.submenu == SUBMENU_SCRIPTS);
+        }
+        try draw_hr(f, p);
+        try draw_menu_row(f, p, s.t.m_history, "History", "Ctrl H", !s.connected);
+        try draw_menu_row(f, p, s.t.m_downloads, "Downloads", "Ctrl J", !s.connected);
+        try draw_menu_row(f, p, s.t.m_bookmarks, "Bookmarks", "", !s.connected);
+        try draw_menu_row(f, p, s.t.m_passwords, "Passwords", "", !s.connected || is_priv);
+        try draw_menu_row(f, p, s.t.m_settings, "Settings", "", !s.connected);
+        try draw_hr(f, p);
+        if s.win_client_frame {
+            try draw_menu_row(f, p, s.t.m_close_window, "Close window", "", !s.connected);
+        }
+        try draw_menu_row(f, p, s.t.m_quit, "Quit", "Ctrl Q", !s.connected);
+        try f.end();
+
+        if s.submenu == SUBMENU_WINDOWS {
+            let sx = if mx > 272.0f32 { mx - 268.0f32 } else { mx + mw + 4.0f32 };
+            try render_windows_submenu(inout s, f, p, sx, my + 96.0f32);
+        } else if s.submenu == SUBMENU_SCRIPTS {
+            let sx = if mx > 288.0f32 { mx - 284.0f32 } else { mx + mw + 4.0f32 };
+            try render_scripts_submenu(inout s, f, p, sx, my + 340.0f32);
+        }
+    }
+
+    // 2. VSR Stepped Slider Popup
+    if s.panel == PANEL_VSR {
+        let vw = 268.0f32;
+        let vh = 78.0f32;
+        let vx = if s.width > vw + 40.0f32 { s.width - vw - 40.0f32 } else { 8.0f32 };
+        let vy = if s.is_bottom_address() { nav_y - vh - 6.0f32 } else { nav_y + nav_h + 2.0f32 };
+        s.add_overlay(vx - 4.0f32, vy - 4.0f32, vw + 8.0f32, vh + 8.0f32);
+        s.capture_input = true;
+
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: vx, y: vy }),
+            width: vw,
+            bg_rgba: p.panel,
+            border_rgba: p.line_strong,
+            border_width: 1.0f32,
+            radius: RADIUS_SURFACE,
+            padding: Some(pad(11.0f32, 13.0f32, 13.0f32, 13.0f32)),
+            gap: 10.0f32,
+            shadow: Some(p.shadow_popover),
+            ..default
+        });
+        try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, justify: 3u8, height: 18.0f32, ..default });
+        try f.label_styled("Super Resolution", UiStyle { fg_rgba: p.muted, font_size: 12.0f32, font_weight: Some(FontWeight.Medium), ..default });
+        if s.vsr_active && s.vsr_mode != 0u8 && s.vsr_in_w > 0u32 && s.vsr_out_w > 0u32 {
+            var up = StrBuf.new();
+            defer (move up).dispose();
+            let _ = up.push_u64(s.vsr_in_h as u64); let _ = up.push_slice("p → ");
+            let _ = up.push_u64(s.vsr_out_h as u64); let _ = up.push_slice("p");
+            try f.label_styled(up.as_slice(), UiStyle { fg_rgba: p.accent_text, font_size: 11.5f32, font_weight: Some(FontWeight.SemiBold), tabular_nums: true, ..default });
+        }
+        try f.end();
+
+        let track_w = 180.0f32;
+        let idx = if s.vsr_mode > 5u8 { 1u8 } else { s.vsr_mode };
+        let prog = (idx as f32) / 5.0f32;
+        let is_off = idx == 0u8;
+        let mode_lbl = match idx {
+            0u8 => "Off", 1u8 => "Auto", 2u8 => "Low", 3u8 => "Medium", 4u8 => "High", _ => "Ultra"
+        };
+
+        try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, gap: 11.0f32, height: 28.0f32, ..default });
+        try f.button_begin(s.t.vsr_slider, "Video Super Resolution quality", UiStyle {
+            width: track_w, height: 28.0f32, radius: 14.0f32,
+            bg_rgba: p.raised, border_rgba: p.line, border_width: 1.0f32,
+            ..default
+        });
+        if !is_off {
+            try f.begin_styled(UiStyle {
+                absolute: Some(Point { x: 0.0f32, y: 0.0f32 }),
+                width: 28.0f32 + prog * (track_w - 28.0f32),
+                height: 28.0f32,
+                radius: 14.0f32,
+                bg_rgba: p.accent,
+                ..default
+            });
+            try f.end();
+        }
+        for d in 0u8..6u8 {
+            if d != idx {
+                let dpos = (d as f32) / 5.0f32;
+                let dx = 14.0f32 + dpos * (track_w - 28.0f32) - 1.75f32;
+                let dcol = if d < idx && !is_off { 0x10172061u32 } else { 0xf1f1f442u32 };
+                try f.begin_styled(UiStyle {
+                    absolute: Some(Point { x: dx, y: 12.25f32 }),
+                    width: 3.5f32, height: 3.5f32, radius: 2.0f32, bg_rgba: dcol, ..default
+                });
+                try f.end();
+            }
+        }
+        let thumb_x = 2.0f32 + prog * (track_w - 28.0f32);
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: thumb_x, y: 2.0f32 }),
+            width: 24.0f32, height: 24.0f32, radius: 12.0f32,
+            bg_rgba: if is_off { 0xd0d0d6ffu32 } else { 0xffffffffu32 },
+            ..default
+        });
+        try f.end();
+        try f.end(); // slider track
+
+        try f.label_styled(mode_lbl, UiStyle {
+            width: 50.0f32,
+            fg_rgba: if is_off { p.muted } else { p.text },
+            font_size: 13.0f32,
+            font_weight: Some(if is_off { FontWeight.Medium } else { FontWeight.SemiBold }),
+            ..default
+        });
+        try f.end();
+        try f.end();
+    }
+
+    // 3. Proxy Switcher Quick Popup
+    if s.panel == PANEL_PROXY {
+        let pw = 316.0f32;
+        let px = if s.width > pw + 72.0f32 { s.width - pw - 72.0f32 } else { 8.0f32 };
+        let py = if s.is_bottom_address() { nav_y - 310.0f32 } else { nav_y + nav_h + 2.0f32 };
+        s.add_overlay(px - 4.0f32, py - 4.0f32, pw + 8.0f32, 420.0f32);
+        s.capture_input = true;
+
+        let active_name = if s.proxy_has_site && !s.proxy_site_profile.is_empty() {
+            s.proxy_site_profile.as_slice()
+        } else if !s.proxy_active.is_empty() {
+            s.proxy_active.as_slice()
+        } else { "direct" };
+
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: px, y: py }),
+            width: pw,
+            max_height: Some(s.height - 64.0f32),
+            align: 3u8,
+            bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+            radius: RADIUS_SURFACE, pad_x: INSET_SURFACE, pad_y: INSET_SURFACE,
+            gap: 2.0f32, shadow: Some(p.shadow_popover),
+            ..default
+        });
+        try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, justify: 3u8, padding: Some(pad(6.0f32, 10.0f32, 8.0f32, 10.0f32)), ..default });
+        try f.label_styled("Proxy", UiStyle { fg_rgba: p.muted, font_size: 12.0f32, font_weight: Some(FontWeight.SemiBold), ..default });
+        if s.proxy_busy {
+            try f.label_styled("Loading…", UiStyle { fg_rgba: p.accent_text, font_size: 11.0f32, ..default });
+        }
+        try f.end();
+
+        // Direct connection
+        let is_direct = str_eq(active_name, "direct");
+        try f.hover_button_begin(s.t.proxy_direct, "Direct connection", UiStyle {
+            dir: 1u8, height: 34.0f32, align: 1u8, gap: 11.0f32, pad_x: 10.0f32,
+            radius: RADIUS_ITEM, bg_rgba: if is_direct { p.raised } else { 0u32 }, ..default
+        }, p.tab_hover, p.hover);
+        try s.icons.draw(f, ICON_GLOBE, 17.0f32, p.muted);
+        try f.label_styled("Direct connection", UiStyle { fg_rgba: p.text, font_size: 13.0f32, font_weight: Some(FontWeight.Medium), flex_grow: 1.0f32, ..default });
+        if is_direct { try s.icons.draw(f, ICON_CHECK, 16.0f32, p.accent); }
+        try f.end();
+
+        // System proxy
+        let is_sys = str_eq(active_name, "system");
+        try f.hover_button_begin(s.t.proxy_system, "System proxy", UiStyle {
+            dir: 1u8, height: 34.0f32, align: 1u8, gap: 11.0f32, pad_x: 10.0f32,
+            radius: RADIUS_ITEM, bg_rgba: if is_sys { p.raised } else { 0u32 }, ..default
+        }, p.tab_hover, p.hover);
+        try s.icons.draw(f, ICON_MONITOR, 17.0f32, p.muted);
+        try f.label_styled("System proxy", UiStyle { fg_rgba: p.text, font_size: 13.0f32, font_weight: Some(FontWeight.Medium), flex_grow: 1.0f32, ..default });
+        if is_sys { try s.icons.draw(f, ICON_CHECK, 16.0f32, p.accent); }
+        try f.end();
+
+        // Custom profiles
+        for i in 0usize..s.proxy_profiles.len() {
+            let is_cur = str_eq(active_name, s.proxy_profiles.at[i].name.as_slice());
+            try f.hover_button_begin(s.proxy_profiles.at[i].target, s.proxy_profiles.at[i].name.as_slice(), UiStyle {
+                dir: 1u8, height: 34.0f32, align: 1u8, gap: 11.0f32, pad_x: 10.0f32,
+                radius: RADIUS_ITEM, bg_rgba: if is_cur { p.raised } else { 0u32 }, ..default
+            }, p.tab_hover, p.hover);
+            try f.begin_styled(UiStyle { width: 17.0f32, height: 17.0f32, align: 1u8, justify: 1u8, ..default });
+            try f.begin_styled(UiStyle { width: 9.0f32, height: 9.0f32, radius: 5.0f32, bg_rgba: s.proxy_profiles.at[i].color, ..default });
+            try f.end();
+            try f.end();
+            try f.label_styled(s.proxy_profiles.at[i].name.as_slice(), UiStyle { fg_rgba: p.text, font_size: 13.0f32, font_weight: Some(FontWeight.Medium), flex_grow: 1.0f32, ellipsis: true, ..default });
+            if is_cur { try s.icons.draw(f, ICON_CHECK, 16.0f32, p.accent); }
+            try f.end();
+        }
+
+        // Site actions
+        if s.proxy_has_site {
+            try draw_hr(f, p);
+            try f.hover_button_begin(s.t.proxy_domain, "Proxy this domain", UiStyle {
+                dir: 1u8, height: 34.0f32, align: 1u8, gap: 11.0f32, pad_x: 10.0f32, radius: RADIUS_ITEM, ..default
+            }, p.tab_hover, p.hover);
+            try s.icons.draw(f, ICON_NETWORK, 17.0f32, p.muted);
+            try f.label_styled("Proxy this domain", UiStyle { fg_rgba: p.text, font_size: 13.0f32, font_weight: Some(FontWeight.Medium), flex_grow: 1.0f32, ..default });
+            try draw_switch(f, p, s.proxy_site_proxied);
+            try f.end();
+
+            var fail_total: u64 = 0u64;
+            for fi in 0usize..s.proxy_failures.len() { fail_total = fail_total + (s.proxy_failures.at[fi].count as u64); }
+            var fcnt = StrBuf.new();
+            defer (move fcnt).dispose();
+            let _ = fcnt.push_u64(fail_total);
+
+            try f.hover_button_begin(s.t.proxy_failures, "Failed requests", UiStyle {
+                dir: 1u8, height: 34.0f32, align: 1u8, gap: 11.0f32, pad_x: 10.0f32, radius: RADIUS_ITEM, ..default
+            }, p.tab_hover, p.hover);
+            try s.icons.draw(f, ICON_TRIANGLE_ALERT, 17.0f32, p.muted);
+            try f.label_styled("Failed requests", UiStyle { fg_rgba: p.text, font_size: 13.0f32, font_weight: Some(FontWeight.Medium), flex_grow: 1.0f32, ..default });
+            try f.begin_styled(UiStyle { bg_rgba: p.warn_soft, radius: 10.0f32, pad_x: 7.0f32, pad_y: 1.0f32, ..default });
+            try f.label_styled(fcnt.as_slice(), UiStyle { fg_rgba: p.warn, font_size: 11.0f32, font_weight: Some(FontWeight.SemiBold), tabular_nums: true, ..default });
+            try f.end();
+            try s.icons.draw(f, ICON_CHEVRON_RIGHT, 13.0f32, p.muted);
+            try f.end();
+
+            if s.proxy_failures_open {
+                try f.begin_styled(UiStyle {
+                    bg_rgba: p.bg, border_rgba: p.line, border_width: 1.0f32, radius: 9.0f32,
+                    pad_x: 4.0f32, pad_y: 4.0f32, gap: 2.0f32, ..default
+                });
+                if s.proxy_failures.len() == 0usize {
+                    try f.begin_styled(UiStyle { pad_x: 8.0f32, pad_y: 8.0f32, ..default });
+                    try f.label_styled("No failed requests", UiStyle { fg_rgba: p.muted, font_size: 12.0f32, ..default });
+                    try f.end();
+                } else {
+                    for fi in 0usize..s.proxy_failures.len() {
+                        try f.begin_styled(UiStyle { dir: 1u8, height: 32.0f32, align: 1u8, gap: 8.0f32, pad_x: 6.0f32, radius: RADIUS_CONTROL, ..default });
+                        try f.label_styled(s.proxy_failures.at[fi].host.as_slice(), UiStyle { fg_rgba: p.text, font_size: 12.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
+                        try f.hover_button_begin(s.proxy_failures.at[fi].target, "Toggle host proxy", UiStyle {
+                            width: 24.0f32, height: 24.0f32, radius: RADIUS_CONTROL, bg_rgba: p.raised, align: 1u8, justify: 1u8, ..default
+                        }, p.accent, p.accent_press);
+                        try s.icons.draw(f, if s.proxy_failures.at[fi].proxied { ICON_CHECK } else { ICON_PLUS }, 14.0f32, p.text);
+                        try f.end();
+                        try f.end();
+                    }
+                }
+                try f.end();
+            }
+
+            if s.proxy_has_undo {
+                try f.begin_styled(UiStyle {
+                    dir: 1u8, align: 1u8, justify: 3u8, bg_rgba: p.accent_soft, radius: RADIUS_ITEM,
+                    pad_x: 8.0f32, pad_y: 6.0f32, ..default
+                });
+                try f.label_styled(s.proxy_undo_msg.as_slice(), UiStyle { fg_rgba: p.accent_text, font_size: 11.5f32, ..default });
+                try f.hover_button_begin(s.t.proxy_undo, "Undo", UiStyle { pad_x: 6.0f32, pad_y: 3.0f32, radius: 5.0f32, ..default }, p.raised, p.hover);
+                try f.label_styled("Undo", UiStyle { fg_rgba: p.accent_text, font_size: 11.5f32, font_weight: Some(FontWeight.SemiBold), ..default });
+                try f.end();
+                try f.end();
+            }
+        }
+        if !s.proxy_error.is_empty() {
+            try f.begin_styled(UiStyle { pad_x: 8.0f32, pad_y: 6.0f32, ..default });
+            try f.label_styled(s.proxy_error.as_slice(), UiStyle { fg_rgba: p.error, font_size: 12.0f32, ..default });
+            try f.end();
+        }
+        try f.end();
+    }
+
+    // 4. Downloads Popover
+    if s.panel == PANEL_DOWNLOADS {
+        let dw = 320.0f32;
+        let dx = if s.width > dw + 104.0f32 { s.width - dw - 104.0f32 } else { 8.0f32 };
+        let dy = if s.is_bottom_address() { nav_y - 240.0f32 } else { nav_y + nav_h + 2.0f32 };
+        s.add_overlay(dx - 4.0f32, dy - 4.0f32, dw + 8.0f32, 360.0f32);
+        s.capture_input = true;
+
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: dx, y: dy }),
+            width: dw,
+            max_height: Some(s.height - 72.0f32),
+            align: 3u8,
+            bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+            radius: RADIUS_SURFACE, pad_x: INSET_SURFACE, pad_y: INSET_SURFACE,
+            gap: 4.0f32, shadow: Some(p.shadow_popover),
+            ..default
+        });
+        if s.downloads.len() == 0usize {
+            try f.begin_styled(UiStyle { pad_x: 10.0f32, pad_y: 8.0f32, ..default });
+            try f.label_styled("No downloads yet.", UiStyle { fg_rgba: p.muted, font_size: 13.0f32, ..default });
+            try f.end();
+        } else {
+            try f.begin_styled(UiStyle {
+                dir: 1u8, align: 1u8, justify: 3u8, height: 34.0f32,
+                padding: Some(pad(4.0f32, 8.0f32, 8.0f32, 8.0f32)), ..default
+            });
+            try f.label_styled("Downloads", UiStyle { fg_rgba: p.text, font_size: 13.5f32, font_weight: Some(FontWeight.SemiBold), ..default });
+            try f.hover_button_begin(s.t.dl_clear, "Clear finished", UiStyle {
+                height: 24.0f32, pad_x: 8.0f32, radius: RADIUS_CONTROL, align: 1u8, justify: 1u8, ..default
+            }, p.raised, p.hover);
+            try f.label_styled("Clear finished", UiStyle { fg_rgba: p.muted, font_size: 12.0f32, ..default });
+            try f.end();
+            try f.end();
+
+            try f.begin_styled(UiStyle { height: 1.0f32, bg_rgba: p.line, ..default }); try f.end();
+
+            try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, gap: 6.0f32, padding: Some(pad(6.0f32, 10.0f32, 2.0f32, 10.0f32)), ..default });
+            try f.label_styled("~/Downloads", UiStyle { fg_rgba: p.muted, font_size: 11.5f32, ellipsis: true, ..default });
+            try f.end();
+
+            for i in 0usize..s.downloads.len() {
+                let d_recv = s.downloads.at[i].received;
+                let d_tot = s.downloads.at[i].total;
+                let d_tkey = s.downloads.at[i].thumb_key;
+                try f.begin_styled(UiStyle {
+                    dir: 1u8, align: 1u8, gap: 8.0f32, padding: Some(pad(8.0f32, 8.0f32, 8.0f32, 10.0f32)),
+                    radius: RADIUS_ITEM, ..default
+                });
+                let drawn = try s.icons.draw_dynamic(f, d_tkey, 28.0f32, 4.0f32);
+                if !drawn { try s.icons.draw(f, ICON_FILE_TEXT, 20.0f32, p.muted); }
+                try f.begin_styled(UiStyle { flex_grow: 1.0f32, gap: 2.0f32, clip: true, ..default });
+                try f.label_styled(s.downloads.at[i].name.as_slice(), UiStyle {
+                    fg_rgba: p.text, font_size: 13.0f32, font_weight: Some(FontWeight.Medium), ellipsis: true, ..default
+                });
+                var meta = StrBuf.new();
+                defer (move meta).dispose();
+                let _ = meta.push_slice(s.downloads.at[i].status.as_slice());
+                let _ = meta.push_slice(" · ");
+                format_bytes_short(d_recv, inout meta);
+                try f.label_styled(meta.as_slice(), UiStyle {
+                    fg_rgba: p.muted, font_size: 11.5f32, tabular_nums: true, ellipsis: true, ..default
+                });
+                if let Some(tot) = d_tot {
+                    if tot > 0u64 && d_recv < tot && str_eq(s.downloads.at[i].status.as_slice(), "Downloading") {
+                        let frac = (d_recv as f32) / (tot as f32);
+                        try f.begin_styled(UiStyle { width: 200.0f32, height: 4.0f32, bg_rgba: p.raised, radius: 2.0f32, clip: true, ..default });
+                        try f.begin_styled(UiStyle { width: 200.0f32 * frac, height: 4.0f32, bg_rgba: p.accent, radius: 2.0f32, ..default });
+                        try f.end();
+                        try f.end();
+                    }
+                }
+                try f.end();
+                try f.hover_button_begin(s.downloads.at[i].menu_target, "Download actions", UiStyle {
+                    width: 28.0f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8, ..default
+                }, p.hover, p.press);
+                try s.icons.draw(f, ICON_ELLIPSIS_VERTICAL, 15.0f32, p.muted);
+                try f.end();
+                try f.end();
+            }
+        }
+        try f.end();
+
+        if !s.dl_action_id.is_empty() {
+            let ax = dx + dw - 168.0f32;
+            let ay = dy + 84.0f32;
+            try f.begin_styled(UiStyle {
+                absolute: Some(Point { x: ax, y: ay }),
+                width: 164.0f32, align: 3u8, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+                radius: RADIUS_SURFACE, pad_x: INSET_SURFACE, pad_y: INSET_SURFACE, shadow: Some(p.shadow_popover), ..default
+            });
+            try draw_menu_row(f, p, s.t.dl_act_open, "Open", "", false);
+            try draw_menu_row(f, p, s.t.dl_act_reveal, "Show in folder", "", false);
+            try draw_menu_row(f, p, s.t.dl_act_cancel, "Cancel", "", false);
+            try f.end();
+        }
+    }
+
+    // 5. Page Sources Popup (Styles / Scripts on this page)
+    if s.panel == PANEL_PAGE_SOURCES {
+        let sw = 320.0f32;
+        let sx = if s.width > sw + 10.0f32 { s.width - sw - 10.0f32 } else { 8.0f32 };
+        let sy = if s.is_bottom_address() { nav_y - 200.0f32 } else { nav_y + nav_h + 4.0f32 };
+        s.add_overlay(sx - 4.0f32, sy - 4.0f32, sw + 8.0f32, 320.0f32);
+        s.capture_input = true;
+
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: sx, y: sy }),
+            width: sw, align: 3u8, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+            radius: RADIUS_SURFACE, pad_x: INSET_SURFACE, pad_y: INSET_SURFACE,
+            shadow: Some(p.shadow_popover), ..default
+        });
+        try f.begin_styled(UiStyle { padding: Some(pad(8.0f32, 10.0f32, 10.0f32, 10.0f32)), gap: 2.0f32, ..default });
+        try f.label_styled(if s.ps_kind == 0u8 { "Styles" } else { "Scripts" }, UiStyle {
+            fg_rgba: p.text, font_size: 13.0f32, font_weight: Some(FontWeight.SemiBold), ..default
+        });
+        var sub = StrBuf.new();
+        defer (move sub).dispose();
+        if s.ps_busy && s.ps_host.is_empty() {
+            let _ = sub.push_slice("Loading…");
+        } else {
+            let _ = sub.push_slice("on ");
+            let _ = sub.push_slice(s.ps_host.as_slice());
+        }
+        try f.label_styled(sub.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 12.0f32, ellipsis: true, ..default });
+        try f.end();
+
+        if s.ps_items.len() == 0usize && !s.ps_busy {
+            try f.begin_styled(UiStyle { padding: Some(pad(14.0f32, 10.0f32, 14.0f32, 10.0f32)), ..default });
+            try f.label_styled(if s.ps_kind == 0u8 { "No styles match this page." } else { "No scripts match this page." }, UiStyle {
+                fg_rgba: p.muted, font_size: 13.0f32, ..default
+            });
+            try f.end();
+        } else {
+            for i in 0usize..s.ps_items.len() {
+                try f.hover_button_begin(s.ps_items.at[i].target, s.ps_items.at[i].name.as_slice(), UiStyle {
+                    dir: 1u8, align: 1u8, justify: 3u8, gap: 12.0f32,
+                    padding: Some(pad(8.0f32, 10.0f32, 8.0f32, 10.0f32)), radius: RADIUS_ITEM, ..default
+                }, p.raised, p.hover);
+                try f.label_styled(s.ps_items.at[i].name.as_slice(), UiStyle {
+                    fg_rgba: p.text, font_size: 13.0f32, font_weight: Some(FontWeight.Medium), flex_grow: 1.0f32, ellipsis: true, ..default
+                });
+                try draw_switch(f, p, s.ps_items.at[i].enabled);
+                try f.end();
+            }
+        }
+        if s.ps_reload {
+            try draw_hr(f, p);
+            try f.hover_button_begin(s.t.ps_reload_btn, "Reload page", UiStyle {
+                dir: 1u8, height: 34.0f32, align: 1u8, gap: 10.0f32, pad_x: 10.0f32, radius: RADIUS_ITEM, ..default
+            }, p.raised, p.hover);
+            try s.icons.draw(f, ICON_ROTATE_CW, 14.0f32, p.muted);
+            try f.label_styled("Reload page", UiStyle { fg_rgba: p.text, font_size: 13.0f32, ..default });
+            try f.end();
+        }
+        try f.end();
+    }
+
+    // 6. Workspace Switcher Popover
+    if s.panel == PANEL_WORKSPACES {
+        let ww = 220.0f32;
+        let wh = (s.workspaces.len() as f32) * 32.0f32 + 56.0f32;
+        let wx = if s.is_vertical() {
+            if s.side_right { s.width - ww - 8.0f32 } else { 8.0f32 }
+        } else {
+            s.width - ww - 8.0f32
+        };
+        let wy = if s.is_vertical() {
+            let base = if s.is_bottom_address() { s.height - 40.0f32 } else { s.height };
+            base - 44.0f32 - wh - 6.0f32
+        } else {
+            CLASSIC_TAB_HEIGHT + 4.0f32
+        };
+        s.add_overlay(wx - 4.0f32, wy - 4.0f32, ww + 8.0f32, wh + 8.0f32);
+        s.capture_input = true;
+
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: wx, y: wy }),
+            width: ww, align: 3u8, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+            radius: RADIUS_SURFACE, pad_x: INSET_SURFACE, pad_y: INSET_SURFACE,
+            shadow: Some(p.shadow_popover), ..default
+        });
+        for i in 0usize..s.workspaces.len() {
+            let active = str_eq(s.workspaces.at[i].id.as_slice(), s.active_workspace_id.as_slice());
+            let tone = workspace_tone(s.workspaces.at[i].color.as_slice());
+            try f.hover_button_begin(s.workspaces.at[i].target, s.workspaces.at[i].name.as_slice(), UiStyle {
+                dir: 1u8, height: 32.0f32, align: 1u8, gap: 9.0f32, pad_x: 10.0f32,
+                radius: RADIUS_ITEM, bg_rgba: if active { p.raised } else { 0u32 }, ..default
+            }, p.raised, p.hover);
+            try f.begin_styled(UiStyle { width: 10.0f32, height: 10.0f32, radius: 5.0f32, bg_rgba: tone, ..default });
+            try f.end();
+            try f.label_styled(s.workspaces.at[i].name.as_slice(), UiStyle { fg_rgba: p.text, font_size: 13.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
+            if active { try s.icons.draw(f, ICON_CHECK, 14.0f32, p.accent); }
+            try f.end();
+        }
+        try draw_hr(f, p);
+        try f.hover_button_begin(s.t.ws_new_btn, "New workspace", UiStyle {
+            dir: 1u8, height: 32.0f32, align: 1u8, gap: 9.0f32, pad_x: 10.0f32, radius: RADIUS_ITEM, ..default
+        }, p.raised, p.hover);
+        try s.icons.draw(f, ICON_PLUS, 14.0f32, p.muted);
+        try f.label_styled("New workspace", UiStyle { fg_rgba: p.text, font_size: 13.0f32, ..default });
+        try f.end();
+        try f.end();
+    }
+
+    // 7. Workspace Editor Popover
+    if s.ws_editor_open {
+        let ew = 224.0f32;
+        let eh = 216.0f32;
+        let ex = if s.is_vertical() && !s.side_right { 8.0f32 } else { s.width - ew - 8.0f32 };
+        let ey = if s.is_vertical() {
+            let base = if s.is_bottom_address() { s.height - 40.0f32 } else { s.height };
+            base - 44.0f32 - eh - 6.0f32
+        } else {
+            CLASSIC_TAB_HEIGHT + 6.0f32
+        };
+        s.add_overlay(ex - 4.0f32, ey - 4.0f32, ew + 8.0f32, eh + 8.0f32);
+        s.capture_input = true;
+
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: ex, y: ey }),
+            width: ew, align: 3u8, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+            radius: RADIUS_SURFACE, pad_x: 14.0f32, pad_y: 14.0f32, gap: 12.0f32,
+            shadow: Some(p.shadow_popover), ..default
+        });
+        try f.label_styled(if s.ws_edit_id.is_empty() { "New workspace" } else { "Edit workspace" }, UiStyle {
+            fg_rgba: p.text, font_size: 13.5f32, font_weight: Some(FontWeight.SemiBold), ..default
+        });
+        try f.named_input(s.t.ws_name_input, "Workspace name", s.ws_edit_name.as_slice(), "Workspace name", Some(32usize), UiStyle {
+            height: 33.0f32, padding: Some(pad(8.0f32, 10.0f32, 0.0f32, 10.0f32)), bg_rgba: p.bg, fg_rgba: p.text, placeholder_rgba: Some(p.subtle),
+            border_rgba: p.control_edge, border_width: 1.0f32, focus_rgba: Some(p.accent), radius: RADIUS_INPUT, font_size: 13.0f32, ..default
+        });
+        // Icon row
+        try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, gap: 4.0f32, ..default });
+        try f.label_styled("Icon", UiStyle { fg_rgba: p.muted, font_size: 12.0f32, font_weight: Some(FontWeight.Medium), flex_grow: 1.0f32, ..default });
+        let icon_ids = [ICON_SEARCH, ICON_HOUSE, ICON_CODE_XML, ICON_LEAF];
+        let icon_tgts = [s.t.ws_icon_0, s.t.ws_icon_1, s.t.ws_icon_2, s.t.ws_icon_3];
+        for i in 0usize..4usize {
+            let sel = s.ws_edit_icon == (i as u8);
+            try f.hover_button_begin(icon_tgts[i], "Icon", UiStyle {
+                width: 30.0f32, height: 30.0f32, radius: RADIUS_ITEM, align: 1u8, justify: 1u8,
+                bg_rgba: if sel { p.raised } else { 0u32 },
+                border_rgba: if sel { p.line_strong } else { 0u32 },
+                border_width: if sel { 1.0f32 } else { 0.0f32 }, ..default
+            }, p.raised, p.hover);
+            try s.icons.draw(f, icon_ids[i], 16.0f32, if sel { p.text } else { p.muted });
+            try f.end();
+        }
+        try f.end();
+
+        // Color row
+        try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, gap: 4.0f32, ..default });
+        try f.label_styled("Color", UiStyle { fg_rgba: p.muted, font_size: 12.0f32, font_weight: Some(FontWeight.Medium), flex_grow: 1.0f32, ..default });
+        let cols = [0xabc8b9ffu32, 0xdbb39effu32, 0xbcb1dcffu32, 0x9bbbd7ffu32];
+        let col_tgts = [s.t.ws_color_0, s.t.ws_color_1, s.t.ws_color_2, s.t.ws_color_3];
+        for i in 0usize..4usize {
+            let sel = s.ws_edit_color == (i as u8);
+            try f.hover_button_begin(col_tgts[i], "Color", UiStyle {
+                width: 28.0f32, height: 28.0f32, radius: 14.0f32, align: 1u8, justify: 1u8,
+                border_rgba: if sel { p.text } else { 0u32 },
+                border_width: if sel { 1.5f32 } else { 0.0f32 }, ..default
+            }, p.raised, p.hover);
+            try f.begin_styled(UiStyle { width: 14.0f32, height: 14.0f32, radius: 7.0f32, bg_rgba: cols[i], ..default });
+            try f.end();
+            try f.end();
+        }
+        try f.end();
+
+        try f.hover_button_begin(s.t.ws_save_btn, if s.ws_edit_id.is_empty() { "Create" } else { "Save" }, UiStyle {
+            height: 34.0f32, radius: RADIUS_ITEM, bg_rgba: p.accent, align: 1u8, justify: 1u8, ..default
+        }, p.accent_hover, p.accent_press);
+        try f.label_styled(if s.ws_edit_id.is_empty() { "Create" } else { "Save" }, UiStyle {
+            fg_rgba: p.accent_ink, font_size: 13.0f32, font_weight: Some(FontWeight.SemiBold), ..default
+        });
+        try f.end();
+        try f.end();
+    }
+
+    // 8. Tab Context Menu
+    if s.tab_menu_open {
+        if let Some(tidx) = s.find_tab_index(s.tab_menu_tab_id.as_slice()) {
+            let tw = 242.0f32;
+            let raw_tx = s.tab_menu_x - tw;
+            let tx = if raw_tx < 8.0f32 { 8.0f32 } else if raw_tx + tw + 8.0f32 > s.width { s.width - tw - 8.0f32 } else { raw_tx };
+            let ty = if s.tab_menu_y + 340.0f32 > s.height {
+                let above = s.tab_menu_y - 340.0f32;
+                if above < 8.0f32 { 8.0f32 } else { above }
+            } else if s.tab_menu_y < 8.0f32 { 8.0f32 } else { s.tab_menu_y };
+            s.add_overlay(tx - 4.0f32, ty - 4.0f32, tw + 8.0f32, 360.0f32);
+            s.capture_input = true;
+
+            let is_pinned = s.tabs.at[tidx].pinned;
+            let is_muted = s.tabs.at[tidx].muted;
+            let has_parent = !s.tabs.at[tidx].parent_id.is_empty();
+            let has_children = s.tab_has_children(s.tabs.at[tidx].id.as_slice());
+            let split_opt = s.split_index_for(s.tabs.at[tidx].id.as_slice());
+
+            try f.begin_styled(UiStyle {
+                absolute: Some(Point { x: tx, y: ty }),
+                width: tw, align: 3u8, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+                radius: RADIUS_SURFACE, pad_x: INSET_SURFACE, pad_y: INSET_SURFACE,
+                shadow: Some(p.shadow_popover), ..default
+            });
+            if let Some(si) = split_opt {
+                let lbl = if s.splits.at[si].vertical { "Switch to side by side" } else { "Switch to top and bottom" };
+                try draw_menu_row(f, p, s.t.tm_split_switch, lbl, "", false);
+            }
+            if has_parent || has_children {
+                try draw_menu_row(f, p, s.t.tm_ungroup, if has_parent { "Move out of group" } else { "Ungroup tabs" }, "", false);
+            }
+            if split_opt != None || has_parent || has_children { try draw_hr(f, p); }
+            try draw_menu_row(f, p, s.t.tm_duplicate, "Duplicate tab", "", false);
+            try draw_menu_row(f, p, s.t.tm_pin, if is_pinned { "Unpin tab" } else { "Pin tab" }, "", false);
+            try draw_menu_row(f, p, s.t.tm_mute, if is_muted { "Unmute" } else { "Mute" }, "", false);
+            try draw_hr(f, p);
+            try draw_menu_row(f, p, s.t.tm_move_prev, if s.is_vertical() { "Move up" } else { "Move left" }, "", tidx == 0usize);
+            try draw_menu_row(f, p, s.t.tm_move_next, if s.is_vertical() { "Move down" } else { "Move right" }, "", tidx + 1usize >= s.tabs.len());
+            if s.tabs.len() > 1usize {
+                try draw_menu_row(f, p, s.t.tm_move_new_win, "Move to new window", "", false);
+            }
+            try draw_hr(f, p);
+            try draw_menu_row(f, p, s.t.tm_close_others, "Close other tabs", "", s.tabs.len() <= 1usize);
+            try draw_menu_row(f, p, s.t.tm_close_right, if s.is_vertical() { "Close tabs below" } else { "Close tabs to the right" }, "", tidx + 1usize >= s.tabs.len());
+            try draw_menu_row(f, p, s.t.tm_close, if has_children { "Close tab · keep children" } else { "Close tab" }, "", false);
+            if has_children {
+                try draw_menu_row(f, p, s.t.tm_close_group, "Close entire group", "", false);
+            }
+            try f.end();
+        }
+    }
+
+    // 9. Chrome Context Menu (+ Layout / Windows Submenus)
+    if s.chrome_menu_open {
+        let cw = 256.0f32;
+        let ch = 176.0f32;
+        let raw_cx = s.chrome_menu_x - cw;
+        let cx = if raw_cx < 8.0f32 { 8.0f32 } else if raw_cx + cw + 8.0f32 > s.width { s.width - cw - 8.0f32 } else { raw_cx };
+        let cy = if s.chrome_menu_y + ch + 8.0f32 > s.height {
+            let above = s.chrome_menu_y - ch;
+            if above < 8.0f32 { 8.0f32 } else { above }
+        } else if s.chrome_menu_y < 8.0f32 { 8.0f32 } else { s.chrome_menu_y };
+        s.add_overlay(cx - 4.0f32, cy - 4.0f32, cw + 8.0f32, 220.0f32);
+        s.capture_input = true;
+
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: cx, y: cy }),
+            width: cw, align: 3u8, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+            radius: RADIUS_SURFACE, pad_x: INSET_SURFACE, pad_y: INSET_SURFACE,
+            shadow: Some(p.shadow_popover), ..default
+        });
+        try draw_menu_row(f, p, s.t.cm_new_tab, "New tab", "Ctrl T", !s.connected);
+        try draw_menu_row(f, p, s.t.cm_reopen_tab, "Reopen closed tab", "Ctrl Shift T", !s.connected);
+        try draw_hr(f, p);
+        try draw_menu_check_row(f, s, p, s.t.cm_autohide, if s.is_compact() { "Auto-hide compact sidebar" } else { "Auto-hide tab bar" }, s.auto_hide);
+        try draw_submenu_trigger(f, s, p, s.t.cm_layout, "Window layout", "", s.submenu == SUBMENU_LAYOUT);
+        try draw_hr(f, p);
+        try draw_submenu_trigger(f, s, p, s.t.cm_windows, "Windows", s.win_name.as_slice(), s.submenu == SUBMENU_WINDOWS);
+        try f.end();
+
+        let sub_x = if cx + cw + 260.0f32 <= s.width { cx + cw + 4.0f32 } else { cx - 256.0f32 };
+        if s.submenu == SUBMENU_LAYOUT {
+            let ly = if cy + 360.0f32 > s.height { s.height - 368.0f32 } else { cy };
+            s.add_overlay(sub_x - 4.0f32, ly - 4.0f32, 256.0f32, 372.0f32);
+            try f.begin_styled(UiStyle {
+                absolute: Some(Point { x: sub_x, y: ly }),
+                width: 248.0f32, align: 3u8, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+                radius: RADIUS_SURFACE, pad_x: INSET_SURFACE, pad_y: INSET_SURFACE,
+                shadow: Some(p.shadow_popover), ..default
+            });
+            if !s.win_name.is_empty() {
+                try draw_menu_check_row(f, s, p, s.t.lay_csd, "Client-side decorations (CSD)", s.win_client_frame);
+            }
+            try draw_menu_check_row(f, s, p, s.t.lay_classic, "Classic", s.preset == PRESET_CLASSIC);
+            try draw_menu_check_row(f, s, p, s.t.lay_sidebar, "Side tabs", s.preset == PRESET_SIDEBAR);
+            try draw_menu_check_row(f, s, p, s.t.lay_bottom, "Bottom address", s.preset == PRESET_BOTTOM);
+            try draw_menu_check_row(f, s, p, s.t.lay_compact, "Compact sidebar", s.preset == PRESET_COMPACT);
+            if s.is_vertical() {
+                try draw_hr(f, p);
+                try draw_menu_check_row(f, s, p, s.t.lay_left, "Tabs on left", !s.side_right);
+                try draw_menu_check_row(f, s, p, s.t.lay_right, "Tabs on right", s.side_right);
+            }
+            if s.preset == PRESET_SIDEBAR {
+                try draw_hr(f, p);
+                try draw_menu_check_row(f, s, p, s.t.lay_addr_top, "Address bar on top", !s.address_bottom);
+                try draw_menu_check_row(f, s, p, s.t.lay_addr_bottom, "Address bar on bottom", s.address_bottom);
+            }
+            try draw_hr(f, p);
+            try draw_menu_row(f, p, s.t.lay_set_default, "Use as default for new windows", "", false);
+            if s.win_has_overrides {
+                try draw_menu_row(f, p, s.t.lay_reset, "Reset to default layout", "", false);
+            }
+            try f.end();
+        } else if s.submenu == SUBMENU_WINDOWS {
+            try render_windows_submenu(inout s, f, p, sub_x, cy);
+        }
+    }
+
+    // 10. Address Suggestions Popover (non-compact)
+    if !s.is_compact() && s.address_focused && s.suggestions.len() > 0usize && s.panel == PANEL_NONE && !s.has_modal_open() {
+        let ax = 112.0f32;
+        let aw = if s.width > 240.0f32 { s.width - 224.0f32 } else { s.width - 16.0f32 };
+        let ah = (s.suggestions.len() as f32) * 44.0f32 + 16.0f32;
+        let ay = if s.is_bottom_address() { nav_y - ah - 4.0f32 } else { nav_y + nav_h + 2.0f32 };
+        s.add_overlay(ax - 4.0f32, ay - 4.0f32, aw + 8.0f32, ah + 8.0f32);
+
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: ax, y: ay }),
+            width: aw, align: 3u8, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+            radius: RADIUS_SURFACE, pad_x: INSET_SURFACE, pad_y: INSET_SURFACE,
+            shadow: Some(p.shadow_popover), ..default
+        });
+        for i in 0usize..s.suggestions.len() {
+            let sel = s.suggestion_sel == (i as i32);
+            let src = s.suggestions.at[i].source;
+            let ic = if src == 1u8 { ICON_SEARCH } else if src == 2u8 { ICON_HISTORY } else if src == 3u8 { ICON_BOOKMARK } else if src == 4u8 { ICON_SLIDERS_HORIZONTAL } else { ICON_GLOBE };
+            try f.hover_button_begin(s.suggestions.at[i].target, s.suggestions.at[i].title.as_slice(), UiStyle {
+                dir: 1u8, height: 44.0f32, align: 1u8, gap: 10.0f32, pad_x: 10.0f32,
+                radius: RADIUS_ITEM, bg_rgba: if sel { p.raised } else { 0u32 }, ..default
+            }, p.tab_hover, p.hover);
+            try f.begin_styled(UiStyle {
+                width: 28.0f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8,
+                bg_rgba: if sel { p.hover } else { p.bg }, ..default
+            });
+            try s.icons.draw(f, ic, 16.0f32, if sel { p.accent } else { p.muted });
+            try f.end();
+            try f.begin_styled(UiStyle { flex_grow: 1.0f32, gap: 1.0f32, clip: true, ..default });
+            try f.label_styled(s.suggestions.at[i].title.as_slice(), UiStyle { fg_rgba: p.text, font_size: 13.0f32, font_weight: Some(FontWeight.Medium), ellipsis: true, ..default });
+            if !s.suggestions.at[i].subtitle.is_empty() {
+                try f.label_styled(s.suggestions.at[i].subtitle.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 11.5f32, ellipsis: true, ..default });
+            } else {
+                try f.label_styled(s.suggestions.at[i].text.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 11.5f32, ellipsis: true, ..default });
+            }
+            try f.end();
+            if sel {
+                try f.label_styled("↵", UiStyle { fg_rgba: p.accent_text, font_size: 12.0f32, ..default });
+            }
+            try f.end();
+        }
+        try f.end();
+    }
+
+    // 11. Compact Address Palette Modal (Ctrl+L in compact mode)
+    if s.is_compact() && s.address_palette_open {
+        s.capture_input = true;
+        s.add_overlay(0.0f32, 0.0f32, s.width, s.height);
+        let pw = if s.width > 592.0f32 { 560.0f32 } else { s.width - 32.0f32 };
+        let px = (s.width - pw) * 0.5f32;
+        let py = if s.height * 0.10f32 < 96.0f32 { if s.height * 0.10f32 > 12.0f32 { s.height * 0.10f32 } else { 12.0f32 } } else { 96.0f32 };
+
+        // Backdrop
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: 0.0f32, y: 0.0f32 }),
+            width: s.width, height: s.height, bg_rgba: p.backdrop, ..default
+        });
+        try f.end();
+
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: px, y: py }),
+            width: pw, align: 3u8, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+            radius: RADIUS_SURFACE, clip: true, shadow: Some(p.shadow_dialog), ..default
+        });
+        // Header input row
+        try f.begin_styled(UiStyle {
+            dir: 1u8, height: 52.0f32, align: 1u8, gap: 10.0f32, pad_x: 14.0f32, ..default
+        });
+        try s.icons.draw(f, ICON_SEARCH, 18.0f32, p.accent);
+        try f.named_input(s.t.palette_input, "Search or enter address", s.address_text.as_slice(), "Search or enter address", None, UiStyle {
+            flex_grow: 1.0f32, height: 32.0f32, padding: Some(pad(7.0f32, 0.0f32, 0.0f32, 0.0f32)),
+            fg_rgba: p.text, placeholder_rgba: Some(p.subtle), font_size: 15.0f32, ..default
+        });
+        try f.hover_button_begin(s.t.palette_close, "Close", UiStyle {
+            width: 28.0f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8, ..default
+        }, p.raised, p.hover);
+        try s.icons.draw(f, ICON_X, 16.0f32, p.muted);
+        try f.end();
+        try f.end();
+
+        if s.suggestions.len() > 0usize {
+            try f.begin_styled(UiStyle { height: 1.0f32, bg_rgba: p.line, ..default }); try f.end();
+            try f.begin_styled(UiStyle { align: 3u8, padding: Some(pad(4.0f32, 6.0f32, 4.0f32, 6.0f32)), ..default });
+            for i in 0usize..s.suggestions.len() {
+                let sel = s.suggestion_sel == (i as i32);
+                let src = s.suggestions.at[i].source;
+                let ic = if src == 1u8 { ICON_SEARCH } else if src == 2u8 { ICON_HISTORY } else if src == 3u8 { ICON_BOOKMARK } else { ICON_GLOBE };
+                try f.hover_button_begin(s.suggestions.at[i].target, s.suggestions.at[i].title.as_slice(), UiStyle {
+                    dir: 1u8, height: 46.0f32, align: 1u8, gap: 10.0f32, pad_x: 10.0f32,
+                    radius: RADIUS_ITEM, bg_rgba: if sel { p.raised } else { 0u32 }, ..default
+                }, p.tab_hover, p.hover);
+                try f.begin_styled(UiStyle { width: 28.0f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8, bg_rgba: if sel { p.hover } else { p.bg }, ..default });
+                try s.icons.draw(f, ic, 16.0f32, if sel { p.accent } else { p.muted });
+                try f.end();
+                try f.begin_styled(UiStyle { flex_grow: 1.0f32, gap: 1.0f32, clip: true, ..default });
+                try f.label_styled(s.suggestions.at[i].title.as_slice(), UiStyle { fg_rgba: p.text, font_size: 13.0f32, font_weight: Some(FontWeight.Medium), ellipsis: true, ..default });
+                if !s.suggestions.at[i].subtitle.is_empty() {
+                    try f.label_styled(s.suggestions.at[i].subtitle.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 11.5f32, ellipsis: true, ..default });
+                } else {
+                    try f.label_styled(s.suggestions.at[i].text.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 11.5f32, ellipsis: true, ..default });
+                }
+                try f.end();
+                try f.end();
+            }
+            try f.end();
+
+            // Footer hints
+            try f.begin_styled(UiStyle { height: 1.0f32, bg_rgba: p.line, ..default }); try f.end();
+            try f.begin_styled(UiStyle {
+                dir: 1u8, align: 1u8, gap: 16.0f32, bg_rgba: p.bg,
+                padding: Some(pad(8.0f32, 14.0f32, 8.0f32, 14.0f32)), ..default
+            });
+            try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, gap: 6.0f32, ..default });
+            try draw_kbd(f, p, "↑ ↓");
+            try f.label_styled("Navigate", UiStyle { fg_rgba: p.muted, font_size: 11.5f32, ..default });
+            try f.end();
+            try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, gap: 6.0f32, ..default });
+            try draw_kbd(f, p, "Enter");
+            try f.label_styled("Open", UiStyle { fg_rgba: p.muted, font_size: 11.5f32, ..default });
+            try f.end();
+            try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, gap: 6.0f32, ..default });
+            try draw_kbd(f, p, "Esc");
+            try f.label_styled("Close", UiStyle { fg_rgba: p.muted, font_size: 11.5f32, ..default });
+            try f.end();
+            try f.end();
+        }
+        try f.end();
+    }
+
+    // 12. Credential Autofill Popup
+    if s.autofill_open && s.autofill_items.len() > 0usize {
+        let fw = 280.0f32;
+        let fx = if s.autofill_x + fw > s.width - 8.0f32 { s.width - fw - 8.0f32 } else if s.autofill_x < 8.0f32 { 8.0f32 } else { s.autofill_x };
+        let fy = if s.autofill_y + 160.0f32 > s.height - 8.0f32 { s.height - 168.0f32 } else if s.autofill_y < 8.0f32 { 8.0f32 } else { s.autofill_y };
+        s.add_overlay(fx - 4.0f32, fy - 4.0f32, fw + 8.0f32, 240.0f32);
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: fx, y: fy }),
+            width: fw, align: 3u8, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+            radius: RADIUS_SURFACE, pad_x: INSET_SURFACE, pad_y: INSET_SURFACE,
+            shadow: Some(p.shadow_popover), ..default
+        });
+        try f.begin_styled(UiStyle { pad_x: 6.0f32, pad_y: 4.0f32, ..default });
+        try f.label_styled("Saved logins", UiStyle { fg_rgba: p.muted, font_size: 11.0f32, ..default });
+        try f.end();
+        for i in 0usize..s.autofill_items.len() {
+            if s.autofill_items.at[i].username.is_empty() {
+                try draw_menu_row(f, p, s.autofill_items.at[i].target, "No username", "", false);
+            } else {
+                try draw_menu_row(f, p, s.autofill_items.at[i].target, s.autofill_items.at[i].username.as_slice(), "", false);
+            }
+        }
+        try f.begin_styled(UiStyle { pad_x: 6.0f32, pad_y: 4.0f32, ..default });
+        try f.label_styled(s.autofill_origin.as_slice(), UiStyle { fg_rgba: p.subtle, font_size: 10.5f32, ellipsis: true, ..default });
+        try f.end();
+        try f.end();
+    }
+
+    return Ok(());
+}
+
+fn render_windows_submenu(inout s: ChromeState, f: Frame, p: Palette, x: f32, y: f32) -> Result[(), UiError] can(Alloc, Ffi) {
+    let sw = 264.0f32;
+    let sy = if y + 260.0f32 > s.height { s.height - 268.0f32 } else if y < 8.0f32 { 8.0f32 } else { y };
+    s.add_overlay(x - 4.0f32, sy - 4.0f32, sw + 8.0f32, 320.0f32);
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: x, y: sy }),
+        width: sw, align: 3u8, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+        radius: RADIUS_SURFACE, pad_x: INSET_SURFACE, pad_y: INSET_SURFACE,
+        shadow: Some(p.shadow_popover), ..default
+    });
+    if s.open_windows.len() > 1usize {
+        try f.begin_styled(UiStyle { padding: Some(pad(3.0f32, 10.0f32, 3.0f32, 10.0f32)), ..default });
+        try f.label_styled("OPEN", UiStyle { fg_rgba: p.muted, font_size: 10.5f32, font_weight: Some(FontWeight.SemiBold), ..default });
+        try f.end();
+        for i in 0usize..s.open_windows.len() {
+            let meta = if s.open_windows.at[i].current { "current" } else { "" };
+            if !s.open_windows.at[i].name.is_empty() {
+                try draw_menu_row(f, p, s.open_windows.at[i].target, s.open_windows.at[i].name.as_slice(), meta, s.open_windows.at[i].current);
+            } else if !s.open_windows.at[i].title.is_empty() {
+                try draw_menu_row(f, p, s.open_windows.at[i].target, s.open_windows.at[i].title.as_slice(), meta, s.open_windows.at[i].current);
+            } else {
+                try draw_menu_row(f, p, s.open_windows.at[i].target, "Window", meta, s.open_windows.at[i].current);
+            }
+        }
+        try draw_hr(f, p);
+    }
+    if s.closed_named_windows.len() > 0usize {
+        try f.begin_styled(UiStyle { padding: Some(pad(3.0f32, 10.0f32, 3.0f32, 10.0f32)), ..default });
+        try f.label_styled("SAVED", UiStyle { fg_rgba: p.muted, font_size: 10.5f32, font_weight: Some(FontWeight.SemiBold), ..default });
+        try f.end();
+        for i in 0usize..s.closed_named_windows.len() {
+            try draw_menu_row(f, p, s.closed_named_windows.at[i].target, s.closed_named_windows.at[i].name.as_slice(), "", false);
+        }
+        try draw_hr(f, p);
+    }
+    if s.recent_closed_windows.len() > 0usize {
+        try f.begin_styled(UiStyle { padding: Some(pad(3.0f32, 10.0f32, 3.0f32, 10.0f32)), ..default });
+        try f.label_styled("RECENTLY CLOSED", UiStyle { fg_rgba: p.muted, font_size: 10.5f32, font_weight: Some(FontWeight.SemiBold), ..default });
+        try f.end();
+        for i in 0usize..s.recent_closed_windows.len() {
+            if !s.recent_closed_windows.at[i].title.is_empty() {
+                try draw_menu_row(f, p, s.recent_closed_windows.at[i].target, s.recent_closed_windows.at[i].title.as_slice(), "", false);
+            } else {
+                try draw_menu_row(f, p, s.recent_closed_windows.at[i].target, "Closed window", "", false);
+            }
+        }
+        try draw_hr(f, p);
+    }
+    if s.win_can_name {
+        var rename_lbl = StrBuf.new();
+        defer (move rename_lbl).dispose();
+        if !s.win_name.is_empty() {
+            let _ = rename_lbl.push_slice("Rename \"");
+            let _ = rename_lbl.push_slice(s.win_name.as_slice());
+            let _ = rename_lbl.push_slice("\"…");
+        } else {
+            let _ = rename_lbl.push_slice("Name this window…");
+        }
+        try draw_menu_row(f, p, s.t.win_rename, rename_lbl.as_slice(), "", false);
+        try draw_menu_check_row(f, s, p, s.t.win_set_primary, "Default for external links", s.win_primary);
+    }
+    try f.end();
+    return Ok(());
+}
+
+fn render_scripts_submenu(inout s: ChromeState, f: Frame, p: Palette, x: f32, y: f32) -> Result[(), UiError] can(Alloc, Ffi) {
+    let sw = 280.0f32;
+    let sy = if y + 200.0f32 > s.height { s.height - 208.0f32 } else if y < 8.0f32 { 8.0f32 } else { y };
+    s.add_overlay(x - 4.0f32, sy - 4.0f32, sw + 8.0f32, 260.0f32);
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: x, y: sy }),
+        width: sw, align: 3u8, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+        radius: RADIUS_SURFACE, pad_x: INSET_SURFACE, pad_y: INSET_SURFACE,
+        shadow: Some(p.shadow_popover), ..default
+    });
+    for i in 0usize..s.script_commands.len() {
+        try f.hover_button_begin(s.script_commands.at[i].target, s.script_commands.at[i].label.as_slice(), UiStyle {
+            dir: 1u8, height: 38.0f32, align: 1u8, justify: 3u8, pad_x: 10.0f32, radius: RADIUS_ITEM, ..default
+        }, p.raised, p.hover);
+        try f.begin_styled(UiStyle { flex_grow: 1.0f32, clip: true, ..default });
+        try f.label_styled(s.script_commands.at[i].label.as_slice(), UiStyle { fg_rgba: p.text, font_size: 13.0f32, ellipsis: true, ..default });
+        try f.label_styled(s.script_commands.at[i].script.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 10.5f32, ellipsis: true, ..default });
+        try f.end();
+        if !s.script_commands.at[i].access_key.is_empty() {
+            try draw_kbd(f, p, s.script_commands.at[i].access_key.as_slice());
+        }
+        try f.end();
+    }
+    try f.end();
+    return Ok(());
+}

@@ -1,0 +1,236 @@
+import std.alloc.str.{StrBuf};
+import std.alloc.vec.{LinearVec};
+import std.core.storage.{Unstored};
+import std.core.registration.{Target};
+import std.codec.json_dom.{JsonDoc, JsonWriter, JSON_ARRAY};
+import rune.{Frame, Event, UiStyle, UiError};
+import rune.scene.{FontWeight};
+import theme.{palette, pad, RADIUS_SURFACE, RADIUS_ITEM, INSET_SURFACE};
+import icons.{IconBank};
+import icon_data.{ICON_FILE_TEXT, ICON_X};
+
+pub linear struct DownloadToastRow {
+    pub id: StrBuf,
+    pub name: StrBuf,
+    pub status: StrBuf,
+    pub received: u64,
+    pub total: Option[u64],
+    pub dismiss_target: Target,
+}
+impl DownloadToastRow {
+    pub fn dispose(own self) can(Alloc) {
+        let DownloadToastRow { id, name, status, received: _, total: _, dismiss_target: _ } = move self;
+        (move id).dispose();
+        (move name).dispose();
+        (move status).dispose();
+    }
+}
+
+pub linear struct AppDownloadsState {
+    pub dark: bool,
+    pub rows: LinearVec[DownloadToastRow],
+    pub icons: IconBank,
+    pub commands: StrBuf,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl AppDownloadsState {
+    pub fn new(w: f32, h: f32) -> Result[AppDownloadsState, UiError] can(Alloc) {
+        let icons = try IconBank.new();
+        return Ok(AppDownloadsState {
+            dark: true,
+            rows: LinearVec::[DownloadToastRow].new(),
+            icons: move icons,
+            commands: StrBuf.new(),
+            width: w,
+            height: h,
+        });
+    }
+
+    pub fn dispose(own self) can(Alloc) {
+        let AppDownloadsState { dark: _, rows, icons, commands, width: _, height: _ } = move self;
+        (move rows).dispose();
+        (move icons).dispose();
+        (move commands).dispose();
+    }
+
+    pub fn push_snapshot(inout self, json: Slice[u8]) can(Alloc) {
+        let doc = match JsonDoc.parse(json) { Ok(d) => move d, Err(_) => return };
+        defer (move doc).dispose();
+        let root = doc.root();
+        if let Some(t) = doc.obj_get_str(root, "theme") {
+            self.dark = !(t.len() == 5usize && t[0] == 108u8);
+        }
+        self.rows.clear();
+        if let Some(arr) = doc.obj_get(root, "rows") {
+            if doc.kind(arr) == JSON_ARRAY {
+                let n = doc.array_len(arr);
+                for i in 0usize..n {
+                    let item = doc.array_get(arr, i) ?? continue;
+                    let dismiss_target = Target.fresh(i) ?? continue;
+                    var id = StrBuf.new();
+                    var name = StrBuf.new();
+                    var status = StrBuf.new();
+                    if let Some(s) = doc.obj_get_str(item, "id") { let _ = id.push_slice(s); }
+                    if let Some(s) = doc.obj_get_str(item, "name") { let _ = name.push_slice(s); }
+                    if let Some(s) = doc.obj_get_str(item, "status") { let _ = status.push_slice(s); }
+                    let received = doc.obj_get_u64(item, "received") ?? 0u64;
+                    let total = doc.obj_get_u64(item, "total");
+                    let row = DownloadToastRow { id: move id, name: move name, status: move status, received: received, total: total, dismiss_target: dismiss_target };
+                    match self.rows.push(move row) {
+                        Ok(_) => {},
+                        Err(e) => {
+                            let Unstored { item: dropped, reason: _ } = move e;
+                            (move dropped).dispose();
+                        },
+                    }
+                }
+            }
+        }
+    }
+
+    fn emit_dismiss(inout self, id: Slice[u8]) can(Alloc) {
+        var w = JsonWriter.new();
+        w.begin_object();
+        w.field_str("type", "downloads.dismiss");
+        w.field_str("id", id);
+        w.end_object();
+        if let Ok(line) = (move w).finish() {
+            defer (move line).dispose();
+            let _ = self.commands.push_slice(line.as_slice());
+            let _ = self.commands.push_slice("\n");
+        }
+    }
+}
+
+fn format_bytes(n: u64, inout out: StrBuf) can(Alloc) {
+    if n < 1024u64 {
+        let _ = out.push_u64(n);
+        let _ = out.push_slice(" B");
+        return;
+    }
+    let kb10 = (n * 10u64) / 1024u64;
+    if kb10 < 10240u64 {
+        let _ = out.push_u64(kb10 / 10u64);
+        let _ = out.push_slice(".");
+        let _ = out.push_u64(kb10 % 10u64);
+        let _ = out.push_slice(" KB");
+        return;
+    }
+    let mb10 = (n * 10u64) / (1024u64 * 1024u64);
+    let _ = out.push_u64(mb10 / 10u64);
+    let _ = out.push_slice(".");
+    let _ = out.push_u64(mb10 % 10u64);
+    let _ = out.push_slice(" MB");
+}
+
+pub fn dispatch_app_downloads(inout s: AppDownloadsState, f: Frame, e: Event) -> Result[(), UiError] can(Alloc, Ffi, Block) {
+    match e {
+        Resize(w, h) => { s.width = w as f32; s.height = h as f32; },
+        Press(id) => {
+            for idx in 0usize..s.rows.len() {
+                if s.rows.at[idx].dismiss_target.id() == id {
+                    var copy = StrBuf.new();
+                    defer (move copy).dispose();
+                    let _ = copy.push_slice(s.rows.at[idx].id.as_slice());
+                    s.emit_dismiss(copy.as_slice());
+                    break;
+                }
+            }
+        },
+        _ => {},
+    }
+
+    let p = palette(s.dark);
+    try f.begin_styled(UiStyle {
+        width: s.width,
+        height: s.height,
+        bg_rgba: p.panel,
+        border_rgba: p.line_strong,
+        border_width: 1.0f32,
+        radius: RADIUS_SURFACE,
+        pad_x: INSET_SURFACE,
+        pad_y: INSET_SURFACE,
+        gap: 4.0f32,
+        clip: true,
+        ..default
+    });
+    for i in 0usize..s.rows.len() {
+        let row_received = s.rows.at[i].received;
+        let row_total = s.rows.at[i].total;
+        try f.begin_styled(UiStyle {
+            dir: 1u8,
+            align: 1u8,
+            height: 61.0f32,
+            padding: Some(pad(8.0f32, 8.0f32, 8.0f32, 10.0f32)),
+            gap: 8.0f32,
+            radius: RADIUS_ITEM,
+            ..default
+        });
+        try s.icons.draw(f, ICON_FILE_TEXT, 20.0f32, p.muted);
+        try f.begin_styled(UiStyle { flex_grow: 1.0f32, gap: 3.0f32, clip: true, ..default });
+        try f.label_styled(s.rows.at[i].name.as_slice(), UiStyle {
+            fg_rgba: p.text,
+            font_size: 13.0f32,
+            font_weight: Some(FontWeight.Medium),
+            ellipsis: true,
+            ..default
+        });
+        var meta = StrBuf.new();
+        defer (move meta).dispose();
+        let _ = meta.push_slice(s.rows.at[i].status.as_slice());
+        let _ = meta.push_slice(" · ");
+        format_bytes(row_received, inout meta);
+        if let Some(tot) = row_total {
+            if tot > 0u64 && row_received < tot {
+                let _ = meta.push_slice(" / ");
+                format_bytes(tot, inout meta);
+            }
+        }
+        try f.label_styled(meta.as_slice(), UiStyle {
+            fg_rgba: p.muted,
+            font_size: 11.5f32,
+            tabular_nums: true,
+            ellipsis: true,
+            ..default
+        });
+        if let Some(tot) = row_total {
+            if tot > 0u64 && row_received < tot {
+                let frac = (row_received as f32) / (tot as f32);
+                let fill_w = if frac > 1.0f32 { 1.0f32 } else if frac < 0.0f32 { 0.0f32 } else { frac };
+                let bar_w = if s.width > 100.0f32 { s.width - 100.0f32 } else { 80.0f32 };
+                try f.begin_styled(UiStyle {
+                    width: bar_w,
+                    height: 4.0f32,
+                    bg_rgba: p.raised,
+                    radius: 2.0f32,
+                    clip: true,
+                    ..default
+                });
+                try f.begin_styled(UiStyle {
+                    width: bar_w * fill_w,
+                    height: 4.0f32,
+                    bg_rgba: p.meter_fill,
+                    radius: 2.0f32,
+                    ..default
+                });
+                try f.end();
+                try f.end();
+            }
+        }
+        try f.end();
+        try f.hover_button_begin(
+            s.rows.at[i].dismiss_target,
+            "Dismiss",
+            UiStyle { width: 28.0f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8, ..default },
+            p.hover,
+            p.press
+        );
+        try s.icons.draw(f, ICON_X, 14.0f32, p.muted);
+        try f.end();
+        try f.end();
+    }
+    try f.end();
+    return Ok(());
+}

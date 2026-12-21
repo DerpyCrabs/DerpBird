@@ -1,0 +1,2075 @@
+import std.alloc.str.{StrBuf};
+import std.core.registration.{Target};
+import std.linux.time.{monotonic};
+import std.codec.json_dom.{JsonWriter};
+import rune.{Frame, Event, UiStyle, UiError};
+import rune.scene.{Point, Rect, FontWeight, CornerRadii, CursorShape};
+import theme.{
+    Palette, palette, pad, radii_top, workspace_tone,
+    NAV_HEIGHT, CLASSIC_TAB_HEIGHT, COMPACT_NAV_HEIGHT, TAB_ROW_HEIGHT, PIN_ROW_HEIGHT,
+    TAB_RAIL_INSET, TAB_CHILD_INDENT, RADIUS_SURFACE, RADIUS_ITEM, RADIUS_CONTROL, RADIUS_INPUT
+};
+import chrome_state.{
+    ChromeState, PRESET_SIDEBAR, PRESET_CLASSIC, PRESET_BOTTOM, PRESET_COMPACT,
+    PANEL_NONE, PANEL_MENU, PANEL_VSR, PANEL_PROXY, PANEL_DOWNLOADS, PANEL_WORKSPACES, PANEL_PAGE_SOURCES,
+    SUBMENU_NONE, SUBMENU_WINDOWS, SUBMENU_LAYOUT, SUBMENU_SCRIPTS,
+    str_eq, str_set, str_starts_with, extract_host, ease_out_cubic
+};
+import chrome_popovers.{render_popovers, draw_kbd};
+import chrome_dialogs.{render_dialogs};
+import icon_data.{
+    ICON_ARROW_LEFT, ICON_ARROW_RIGHT, ICON_ROTATE_CW, ICON_X, ICON_SLIDERS_HORIZONTAL,
+    ICON_DOWNLOAD, ICON_GLOBE, ICON_SPARKLES, ICON_MENU, ICON_PLUS, ICON_LAYERS,
+    ICON_CHEVRON_DOWN, ICON_CHEVRON_UP, ICON_VOLUME_2, ICON_VOLUME_X, ICON_FILE,
+    ICON_SEARCH, ICON_MINUS, ICON_SQUARE
+};
+
+struct ChromeGeom {
+    pub nav: Rect,
+    pub tabs: Rect,
+    pub content: Rect,
+    pub sidebar_w: f32,
+    pub chrome_shown: bool,
+    pub slide_t: f32,
+}
+
+fn compute_geom(s: ChromeState) -> ChromeGeom {
+    let w = s.width;
+    let h = s.height;
+    let sw = s.effective_sidebar_width();
+    let vert = s.is_vertical();
+    let compact = s.is_compact();
+    let bottom_addr = s.is_bottom_address();
+    let shown = !s.auto_hide || s.chrome_revealed || s.chrome_locked();
+    let slide_t = if !s.auto_hide { 1.0f32 } else { s.reveal_progress };
+
+    if compact {
+        let sx = if s.side_right { w - sw } else { 0.0f32 };
+        let slide_dx = if !s.auto_hide { 0.0f32 } else if s.side_right { (1.0f32 - slide_t) * sw } else { -(1.0f32 - slide_t) * sw };
+        let nav = Rect { x: sx + slide_dx, y: 0.0f32, width: sw, height: COMPACT_NAV_HEIGHT };
+        let tabs = Rect { x: sx + slide_dx, y: COMPACT_NAV_HEIGHT, width: sw, height: if h > COMPACT_NAV_HEIGHT { h - COMPACT_NAV_HEIGHT } else { 0.0f32 } };
+        let content = if s.auto_hide {
+            Rect { x: 0.0f32, y: 0.0f32, width: w, height: h }
+        } else if s.side_right {
+            Rect { x: 0.0f32, y: 0.0f32, width: if w > sw { w - sw } else { 0.0f32 }, height: h }
+        } else {
+            Rect { x: sw, y: 0.0f32, width: if w > sw { w - sw } else { 0.0f32 }, height: h }
+        };
+        return ChromeGeom { nav: nav, tabs: tabs, content: content, sidebar_w: sw, chrome_shown: shown, slide_t: slide_t };
+    }
+
+    if vert {
+        let nav_y = if bottom_addr { h - NAV_HEIGHT } else { 0.0f32 };
+        let body_y = if bottom_addr { 0.0f32 } else { NAV_HEIGHT };
+        let body_h = if h > NAV_HEIGHT { h - NAV_HEIGHT } else { 0.0f32 };
+        let sx = if s.side_right { w - sw } else { 0.0f32 };
+        let slide_dx = if !s.auto_hide { 0.0f32 } else if s.side_right { (1.0f32 - slide_t) * sw } else { -(1.0f32 - slide_t) * sw };
+        let nav = Rect { x: 0.0f32, y: nav_y, width: w, height: NAV_HEIGHT };
+        let tabs = Rect { x: sx + slide_dx, y: body_y, width: sw, height: body_h };
+        let content = if s.auto_hide {
+            Rect { x: 0.0f32, y: body_y, width: w, height: body_h }
+        } else if s.side_right {
+            Rect { x: 0.0f32, y: body_y, width: if w > sw { w - sw } else { 0.0f32 }, height: body_h }
+        } else {
+            Rect { x: sw, y: body_y, width: if w > sw { w - sw } else { 0.0f32 }, height: body_h }
+        };
+        return ChromeGeom { nav: nav, tabs: tabs, content: content, sidebar_w: sw, chrome_shown: shown, slide_t: slide_t };
+    }
+
+    // Horizontal (classic or bottom)
+    if bottom_addr {
+        let tabs_y = if s.auto_hide { -(1.0f32 - slide_t) * CLASSIC_TAB_HEIGHT } else { 0.0f32 };
+        let tabs = Rect { x: 0.0f32, y: tabs_y, width: w, height: CLASSIC_TAB_HEIGHT };
+        let nav = Rect { x: 0.0f32, y: h - NAV_HEIGHT, width: w, height: NAV_HEIGHT };
+        let cy = if s.auto_hide { 0.0f32 } else { CLASSIC_TAB_HEIGHT };
+        let ch = if h > cy + NAV_HEIGHT { h - cy - NAV_HEIGHT } else { 0.0f32 };
+        let content = Rect { x: 0.0f32, y: cy, width: w, height: ch };
+        return ChromeGeom { nav: nav, tabs: tabs, content: content, sidebar_w: sw, chrome_shown: shown, slide_t: slide_t };
+    }
+
+    if s.auto_hide {
+        let nav = Rect { x: 0.0f32, y: 0.0f32, width: w, height: NAV_HEIGHT };
+        let tabs_y = NAV_HEIGHT - (1.0f32 - slide_t) * CLASSIC_TAB_HEIGHT;
+        let tabs = Rect { x: 0.0f32, y: tabs_y, width: w, height: CLASSIC_TAB_HEIGHT };
+        let content = Rect { x: 0.0f32, y: NAV_HEIGHT, width: w, height: if h > NAV_HEIGHT { h - NAV_HEIGHT } else { 0.0f32 } };
+        return ChromeGeom { nav: nav, tabs: tabs, content: content, sidebar_w: sw, chrome_shown: shown, slide_t: slide_t };
+    }
+
+    let tabs = Rect { x: 0.0f32, y: 0.0f32, width: w, height: CLASSIC_TAB_HEIGHT };
+    let nav = Rect { x: 0.0f32, y: CLASSIC_TAB_HEIGHT, width: w, height: NAV_HEIGHT };
+    let content = Rect { x: 0.0f32, y: CLASSIC_TAB_HEIGHT + NAV_HEIGHT, width: w, height: if h > CLASSIC_TAB_HEIGHT + NAV_HEIGHT { h - CLASSIC_TAB_HEIGHT - NAV_HEIGHT } else { 0.0f32 } };
+    return ChromeGeom { nav: nav, tabs: tabs, content: content, sidebar_w: sw, chrome_shown: shown, slide_t: slide_t };
+}
+
+fn rect_contains(r: Rect, x: f32, y: f32) -> bool {
+    return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
+}
+
+fn now_ns_u64() -> u64 can(Ffi) {
+    return match monotonic() { Ok(t) => t.as_ns(), Err(_) => 0u64 };
+}
+
+fn update_animations(inout s: ChromeState, now_ns: u64) can(Alloc) {
+    s.animating_custom = false;
+    s.next_deadline_ms = -1i32;
+
+    // 1. Auto-hide reveal / hide animation + dwell / grace timers
+    if s.auto_hide {
+        let want_shown = s.chrome_revealed || s.chrome_locked();
+        let target = if want_shown { 1.0f32 } else { 0.0f32 };
+        if target != s.reveal_to {
+            s.reveal_from = s.reveal_progress;
+            s.reveal_to = target;
+            s.reveal_anim_start_ns = now_ns;
+        }
+        if s.reveal_progress != s.reveal_to {
+            let dur_ns: u64 = if s.reveal_to > 0.5f32 { 200000000u64 } else { 180000000u64 };
+            let elapsed = if now_ns > s.reveal_anim_start_ns { now_ns - s.reveal_anim_start_ns } else { 0u64 };
+            if elapsed >= dur_ns {
+                s.reveal_progress = s.reveal_to;
+            } else {
+                let t = (elapsed as f32) / (dur_ns as f32);
+                let e = ease_out_cubic(t);
+                s.reveal_progress = s.reveal_from + (s.reveal_to - s.reveal_from) * e;
+                s.animating_custom = true;
+                s.next_deadline_ms = 0i32;
+            }
+        }
+        if s.reveal_dwell_start_ns > 0u64 && !s.chrome_revealed {
+            let elapsed = if now_ns > s.reveal_dwell_start_ns { now_ns - s.reveal_dwell_start_ns } else { 0u64 };
+            if elapsed >= 110000000u64 {
+                s.chrome_revealed = true;
+                s.reveal_dwell_start_ns = 0u64;
+                s.reveal_from = s.reveal_progress;
+                s.reveal_to = 1.0f32;
+                s.reveal_anim_start_ns = now_ns;
+                s.animating_custom = true;
+                s.next_deadline_ms = 0i32;
+            } else {
+                let rem = ((110000000u64 - elapsed) / 1000000u64) as i32;
+                s.next_deadline_ms = if rem < 16i32 { 16i32 } else { rem };
+            }
+        }
+        if s.hide_grace_start_ns > 0u64 && s.chrome_revealed && !s.chrome_locked() {
+            let elapsed = if now_ns > s.hide_grace_start_ns { now_ns - s.hide_grace_start_ns } else { 0u64 };
+            if elapsed >= 300000000u64 {
+                s.chrome_revealed = false;
+                s.hide_grace_start_ns = 0u64;
+                s.reveal_from = s.reveal_progress;
+                s.reveal_to = 0.0f32;
+                s.reveal_anim_start_ns = now_ns;
+                s.animating_custom = true;
+                s.next_deadline_ms = 0i32;
+            } else {
+                let rem = ((300000000u64 - elapsed) / 1000000u64) as i32;
+                if s.next_deadline_ms < 0i32 || rem < s.next_deadline_ms { s.next_deadline_ms = rem; }
+            }
+        }
+    } else {
+        s.reveal_progress = 1.0f32;
+        s.reveal_to = 1.0f32;
+        s.reveal_dwell_start_ns = 0u64;
+        s.hide_grace_start_ns = 0u64;
+    }
+
+    // 2. Pin/Unpin FLIP animation (280ms ease-out cubic)
+    if s.pin_anim_active {
+        let elapsed = if now_ns > s.pin_anim_start_ns { now_ns - s.pin_anim_start_ns } else { 0u64 };
+        if elapsed >= 280000000u64 {
+            s.pin_anim_active = false;
+        } else {
+            s.animating_custom = true;
+            s.next_deadline_ms = 0i32;
+        }
+    }
+
+    // 3. Hover prewarm timer (40ms)
+    if !s.prewarm_tab_id.is_empty() && s.prewarm_at_ns > 0u64 {
+        if now_ns >= s.prewarm_at_ns {
+            var tid = StrBuf.new();
+            defer (move tid).dispose();
+            let _ = tid.push_slice(s.prewarm_tab_id.as_slice());
+            s.prewarm_tab_id.clear();
+            s.prewarm_at_ns = 0u64;
+            if !str_eq(tid.as_slice(), s.active_tab_id.as_slice()) {
+                // Emitted during dispatch_chrome if needed
+            }
+        } else {
+            let rem = ((s.prewarm_at_ns - now_ns) / 1000000u64) as i32;
+            if s.next_deadline_ms < 0i32 || rem < s.next_deadline_ms { s.next_deadline_ms = if rem < 16i32 { 16i32 } else { rem }; }
+        }
+    }
+}
+
+fn emit_navigate_input(inout s: ChromeState, text: Slice[u8], explicit: bool) can(Alloc) {
+    let idx = s.active_tab_index();
+    var w = JsonWriter.new();
+    w.begin_object();
+    if let Some(i) = idx {
+        w.field_str("type", "tab.navigate-input");
+        w.field_str("tabId", s.tabs.at[i].id.as_slice());
+    } else {
+        w.field_str("type", "tab.create-input");
+        w.field_bool("private", false);
+    }
+    w.field_str("url", text);
+    w.field_str("query", text);
+    w.field_bool("explicit", explicit);
+    w.end_object();
+    if let Ok(line) = (move w).finish() { defer (move line).dispose(); s.emit_raw(line.as_slice()); }
+}
+
+fn emit_suggest(inout s: ChromeState, input: Slice[u8]) can(Alloc) {
+    s.suggestion_query_id = s.suggestion_query_id + 1u64;
+    var w = JsonWriter.new();
+    w.begin_object();
+    w.field_str("type", "browser.suggest");
+    w.field_str("input", input);
+    w.field_u64("query", s.suggestion_query_id);
+    w.end_object();
+    if let Ok(line) = (move w).finish() { defer (move line).dispose(); s.emit_raw(line.as_slice()); }
+}
+
+fn emit_dialog_answer(inout s: ChromeState, accepted: bool, value: Slice[u8], block: bool) can(Alloc) {
+    if s.dlg_id.is_empty() { return; }
+    var w = JsonWriter.new();
+    w.begin_object();
+    w.field_str("type", "dialog.answer");
+    w.field_str("id", s.dlg_id.as_slice());
+    w.field_bool("accepted", accepted);
+    w.field_str("value", value);
+    w.field_bool("block", block);
+    w.end_object();
+    if let Ok(line) = (move w).finish() { defer (move line).dispose(); s.emit_raw(line.as_slice()); }
+}
+
+fn emit_bookmark_answer(inout s: ChromeState, accepted: bool, remove: bool) can(Alloc) {
+    var payload = JsonWriter.new();
+    payload.begin_object();
+    if remove {
+        payload.field_bool("remove", true);
+    } else {
+        payload.field_str("name", s.dlg_bm_name.as_slice());
+        payload.field_str("url", s.dlg_bm_url.as_slice());
+        payload.field_str("folder", s.dlg_bm_folder_id.as_slice());
+    }
+    payload.end_object();
+    if let Ok(val) = (move payload).finish() {
+        defer (move val).dispose();
+        emit_dialog_answer(inout s, accepted, val.as_slice(), false);
+    }
+}
+
+fn emit_find_query(inout s: ChromeState) can(Alloc) {
+    var tid_copy = StrBuf.new();
+    defer (move tid_copy).dispose();
+    if !s.find_tab_id.is_empty() {
+        let _ = tid_copy.push_slice(s.find_tab_id.as_slice());
+    } else if let Some(i) = s.active_tab_index() {
+        let _ = tid_copy.push_slice(s.tabs.at[i].id.as_slice());
+    } else {
+        return;
+    }
+    var w = JsonWriter.new();
+    w.begin_object();
+    w.field_str("type", "tab.find-query");
+    w.field_str("tabId", tid_copy.as_slice());
+    w.field_str("query", s.find_query.as_slice());
+    w.field_bool("caseSensitive", s.find_case_sensitive);
+    w.end_object();
+    if let Ok(line) = (move w).finish() { defer (move line).dispose(); s.emit_raw(line.as_slice()); }
+}
+
+fn emit_vsr_mode(inout s: ChromeState, mode_idx: u8) can(Alloc) {
+    let m = if mode_idx > 5u8 { 5u8 } else { mode_idx };
+    s.vsr_mode = m;
+    let mname = match m { 0u8 => "off", 1u8 => "adaptive", 2u8 => "low", 3u8 => "medium", 4u8 => "high", _ => "ultra" };
+    var w = JsonWriter.new();
+    w.begin_object();
+    w.field_str("type", "shell.set-video-super-resolution");
+    w.field_str("mode", mname);
+    w.end_object();
+    if let Ok(line) = (move w).finish() { defer (move line).dispose(); s.emit_raw(line.as_slice()); }
+}
+
+fn handle_press(inout s: ChromeState, f: Frame, id: u64) can(Alloc, Ffi) {
+    // Nav controls
+    if id == s.t.back.id() {
+        if let Some(i) = s.active_tab_index() { var tid = StrBuf.new(); defer (move tid).dispose(); let _ = tid.push_slice(s.tabs.at[i].id.as_slice()); s.emit_tab_cmd("tab.back", tid.as_slice()); }
+        return;
+    }
+    if id == s.t.forward.id() {
+        if let Some(i) = s.active_tab_index() { var tid = StrBuf.new(); defer (move tid).dispose(); let _ = tid.push_slice(s.tabs.at[i].id.as_slice()); s.emit_tab_cmd("tab.forward", tid.as_slice()); }
+        return;
+    }
+    if id == s.t.reload.id() {
+        if let Some(i) = s.active_tab_index() {
+            var tid = StrBuf.new(); defer (move tid).dispose(); let _ = tid.push_slice(s.tabs.at[i].id.as_slice());
+            s.emit_tab_cmd(if s.tabs.at[i].loading { "tab.stop" } else { "tab.reload" }, tid.as_slice());
+        }
+        return;
+    }
+    if id == s.t.site_settings.id() {
+        if let Some(i) = s.active_tab_index() { var tid = StrBuf.new(); defer (move tid).dispose(); let _ = tid.push_slice(s.tabs.at[i].id.as_slice()); s.emit_tab_cmd("tab.site-settings", tid.as_slice()); }
+        return;
+    }
+    if id == s.t.stop_sharing.id() { s.emit_simple("window.stop-sharing"); return; }
+    if id == s.t.save_password.id() {
+        s.close_popovers();
+        s.cred_open = true; s.cred_screen = 2u8; s.cred_busy = true;
+        s.emit_simple("credentials.list");
+        return;
+    }
+    if id == s.t.compact_address.id() {
+        s.close_popovers();
+        s.address_palette_open = true;
+        s.address_focused = true;
+        f.focus(s.t.palette_input);
+        let _ = f.select_all(s.t.palette_input);
+        return;
+    }
+    if id == s.t.palette_close.id() {
+        s.address_palette_open = false; s.address_focused = false; s.suggestions.clear();
+        f.blur();
+        return;
+    }
+    if id == s.t.downloads_btn.id() {
+        let was = s.panel == PANEL_DOWNLOADS;
+        s.close_popovers();
+        if !was { s.panel = PANEL_DOWNLOADS; }
+        return;
+    }
+    if id == s.t.proxy_btn.id() {
+        let was = s.panel == PANEL_PROXY;
+        s.close_popovers();
+        if !was {
+            s.panel = PANEL_PROXY;
+            s.proxy_busy = true;
+            s.emit_simple("proxy.ui-open");
+        }
+        return;
+    }
+    if id == s.t.vsr_btn.id() {
+        let was = s.panel == PANEL_VSR;
+        s.close_popovers();
+        if !was { s.panel = PANEL_VSR; }
+        return;
+    }
+    if id == s.t.menu_btn.id() {
+        let was = s.panel == PANEL_MENU;
+        s.close_popovers();
+        if !was { s.panel = PANEL_MENU; }
+        return;
+    }
+    if id == s.t.new_tab_btn.id() {
+        var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "tab.create"); w.field_bool("private", false); w.end_object();
+        if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+        return;
+    }
+    if id == s.t.workspace_btn.id() {
+        let was = s.panel == PANEL_WORKSPACES;
+        s.close_popovers();
+        if !was { s.panel = PANEL_WORKSPACES; }
+        return;
+    }
+    if id == s.t.csd_min.id() { s.emit_simple("window.minimize"); return; }
+    if id == s.t.csd_max.id() { s.emit_simple("window.maximize"); return; }
+    if id == s.t.csd_close.id() { s.emit_simple("window.close"); return; }
+    if id == s.t.err_dismiss.id() { s.error_msg.clear(); return; }
+
+    // Find bar
+    if id == s.t.find_prev.id() {
+        if let Some(i) = s.active_tab_index() { var tid = StrBuf.new(); defer (move tid).dispose(); let _ = tid.push_slice(s.tabs.at[i].id.as_slice()); s.emit_tab_cmd("tab.find-previous", tid.as_slice()); }
+        return;
+    }
+    if id == s.t.find_next.id() {
+        if let Some(i) = s.active_tab_index() { var tid = StrBuf.new(); defer (move tid).dispose(); let _ = tid.push_slice(s.tabs.at[i].id.as_slice()); s.emit_tab_cmd("tab.find-next", tid.as_slice()); }
+        return;
+    }
+    if id == s.t.find_case.id() {
+        s.find_case_sensitive = !s.find_case_sensitive;
+        emit_find_query(inout s);
+        return;
+    }
+    if id == s.t.find_close.id() {
+        if let Some(i) = s.active_tab_index() { var tid = StrBuf.new(); defer (move tid).dispose(); let _ = tid.push_slice(s.tabs.at[i].id.as_slice()); s.emit_tab_cmd("tab.find-end", tid.as_slice()); }
+        s.find_open = false;
+        return;
+    }
+
+    // Browser menu items
+    if id == s.t.m_new_window.id() { s.close_popovers(); var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "window.new"); w.field_bool("private", false); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
+    if id == s.t.m_private_window.id() { s.close_popovers(); var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "window.new"); w.field_bool("private", true); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
+    if id == s.t.m_reopen_tab.id() || id == s.t.cm_reopen_tab.id() { s.close_popovers(); s.emit_simple("tab.reopen"); return; }
+    if id == s.t.m_windows.id() || id == s.t.cm_windows.id() { s.submenu = if s.submenu == SUBMENU_WINDOWS { SUBMENU_NONE } else { SUBMENU_WINDOWS }; return; }
+    if id == s.t.m_script_cmds.id() { s.submenu = if s.submenu == SUBMENU_SCRIPTS { SUBMENU_NONE } else { SUBMENU_SCRIPTS }; return; }
+    if id == s.t.m_new_workspace.id() || id == s.t.ws_new_btn.id() {
+        s.close_popovers();
+        s.ws_editor_open = true; s.ws_edit_id.clear(); s.ws_edit_name.clear(); s.ws_edit_icon = 0u8; s.ws_edit_color = 0u8;
+        f.focus(s.t.ws_name_input);
+        return;
+    }
+    if id == s.t.m_zoom_out.id() { if let Some(i) = s.active_tab_index() { var tid = StrBuf.new(); defer (move tid).dispose(); let _ = tid.push_slice(s.tabs.at[i].id.as_slice()); s.emit_tab_cmd("tab.zoom-out", tid.as_slice()); } return; }
+    if id == s.t.m_zoom_reset.id() { if let Some(i) = s.active_tab_index() { var tid = StrBuf.new(); defer (move tid).dispose(); let _ = tid.push_slice(s.tabs.at[i].id.as_slice()); s.emit_tab_cmd("tab.zoom-reset", tid.as_slice()); } return; }
+    if id == s.t.m_zoom_in.id() { if let Some(i) = s.active_tab_index() { var tid = StrBuf.new(); defer (move tid).dispose(); let _ = tid.push_slice(s.tabs.at[i].id.as_slice()); s.emit_tab_cmd("tab.zoom-in", tid.as_slice()); } return; }
+    if id == s.t.m_find.id() { s.close_popovers(); if let Some(i) = s.active_tab_index() { var tid = StrBuf.new(); defer (move tid).dispose(); let _ = tid.push_slice(s.tabs.at[i].id.as_slice()); s.emit_tab_cmd("tab.find", tid.as_slice()); } return; }
+    if id == s.t.m_bookmark.id() { s.close_popovers(); if let Some(i) = s.active_tab_index() { var tid = StrBuf.new(); defer (move tid).dispose(); let _ = tid.push_slice(s.tabs.at[i].id.as_slice()); s.emit_tab_cmd("tab.bookmark", tid.as_slice()); } return; }
+    if id == s.t.m_inspect.id() { s.close_popovers(); if let Some(i) = s.active_tab_index() { var tid = StrBuf.new(); defer (move tid).dispose(); let _ = tid.push_slice(s.tabs.at[i].id.as_slice()); s.emit_tab_cmd("tab.inspect", tid.as_slice()); } return; }
+    if id == s.t.m_page_styles.id() || id == s.t.m_page_scripts.id() {
+        let kind = if id == s.t.m_page_styles.id() { 0u8 } else { 1u8 };
+        s.close_popovers();
+        s.panel = PANEL_PAGE_SOURCES; s.ps_kind = kind; s.ps_busy = true; s.ps_reload = false; s.ps_items.clear();
+        s.emit_simple("sources.page");
+        return;
+    }
+    if id == s.t.m_history.id() { s.close_popovers(); var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "browser.open-page"); w.field_str("page", "history"); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
+    if id == s.t.m_downloads.id() { s.close_popovers(); var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "browser.open-page"); w.field_str("page", "downloads"); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
+    if id == s.t.m_bookmarks.id() { s.close_popovers(); var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "browser.open-page"); w.field_str("page", "bookmarks"); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
+    if id == s.t.m_settings.id() { s.close_popovers(); var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "browser.open-page"); w.field_str("page", "settings"); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
+    if id == s.t.m_passwords.id() {
+        s.close_popovers();
+        s.cred_open = true; s.cred_screen = 0u8; s.cred_busy = true; s.cred_search.clear();
+        s.emit_simple("credentials.list");
+        return;
+    }
+    if id == s.t.m_close_window.id() { s.close_popovers(); s.emit_simple("window.close"); return; }
+    if id == s.t.m_quit.id() { s.close_popovers(); s.emit_simple("app.quit"); return; }
+
+    // Chrome context menu & layout submenu
+    if id == s.t.cm_new_tab.id() { s.close_popovers(); var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "tab.create"); w.field_bool("private", false); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
+    if id == s.t.cm_autohide.id() { let next = !s.auto_hide; s.close_popovers(); s.emit_layout(s.preset, s.side_right, s.address_bottom, next, false); return; }
+    if id == s.t.cm_layout.id() { s.submenu = if s.submenu == SUBMENU_LAYOUT { SUBMENU_NONE } else { SUBMENU_LAYOUT }; return; }
+    if id == s.t.lay_csd.id() { let next = !s.win_client_frame; s.close_popovers(); var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "window.client-frame"); w.field_bool("value", next); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
+    if id == s.t.lay_classic.id() { s.close_popovers(); s.emit_layout(PRESET_CLASSIC, s.side_right, false, s.auto_hide, false); return; }
+    if id == s.t.lay_sidebar.id() { s.close_popovers(); s.emit_layout(PRESET_SIDEBAR, s.side_right, s.address_bottom, s.auto_hide, false); return; }
+    if id == s.t.lay_bottom.id() { s.close_popovers(); s.emit_layout(PRESET_BOTTOM, s.side_right, true, s.auto_hide, false); return; }
+    if id == s.t.lay_compact.id() { s.close_popovers(); s.emit_layout(PRESET_COMPACT, s.side_right, false, s.auto_hide, false); return; }
+    if id == s.t.lay_left.id() { s.close_popovers(); s.emit_layout(s.preset, false, s.address_bottom, s.auto_hide, false); return; }
+    if id == s.t.lay_right.id() { s.close_popovers(); s.emit_layout(s.preset, true, s.address_bottom, s.auto_hide, false); return; }
+    if id == s.t.lay_addr_top.id() { s.close_popovers(); s.emit_layout(s.preset, s.side_right, false, s.auto_hide, false); return; }
+    if id == s.t.lay_addr_bottom.id() { s.close_popovers(); s.emit_layout(s.preset, s.side_right, true, s.auto_hide, false); return; }
+    if id == s.t.lay_set_default.id() { s.close_popovers(); s.emit_layout(s.preset, s.side_right, s.address_bottom, s.auto_hide, true); return; }
+    if id == s.t.lay_reset.id() { s.close_popovers(); s.emit_simple("shell.reset-window-layout"); return; }
+
+    // Windows submenu actions
+    if id == s.t.win_rename.id() {
+        s.close_popovers();
+        s.win_name_open = true;
+        var cur = StrBuf.new(); defer (move cur).dispose();
+        let _ = cur.push_slice(s.win_name.as_slice());
+        str_set(inout s.win_name_draft, cur.as_slice());
+        f.focus(s.t.dlg_win_name);
+        return;
+    }
+    if id == s.t.win_set_primary.id() {
+        let next = !s.win_primary;
+        s.close_popovers();
+        var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "window.set-primary"); w.field_bool("value", next); w.end_object();
+        if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+        return;
+    }
+
+    // Proxy switcher
+    if id == s.t.proxy_direct.id() { s.proxy_busy = true; var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "proxy.ui-choose"); w.field_str("profile", "direct"); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } s.close_popovers(); return; }
+    if id == s.t.proxy_system.id() { s.proxy_busy = true; var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "proxy.ui-choose"); w.field_str("profile", "system"); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } s.close_popovers(); return; }
+    if id == s.t.proxy_domain.id() { s.proxy_busy = true; var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "proxy.ui-toggle-domain"); w.field_str("host", s.proxy_site_host.as_slice()); w.field_bool("enable", !s.proxy_site_proxied); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
+    if id == s.t.proxy_failures.id() { s.proxy_failures_open = !s.proxy_failures_open; return; }
+    if id == s.t.proxy_undo.id() { s.proxy_busy = true; s.emit_simple("proxy.ui-undo"); return; }
+
+    // Page sources
+    if id == s.t.ps_reload_btn.id() {
+        s.ps_reload = false;
+        if let Some(i) = s.active_tab_index() { var tid = StrBuf.new(); defer (move tid).dispose(); let _ = tid.push_slice(s.tabs.at[i].id.as_slice()); s.emit_tab_cmd("tab.reload", tid.as_slice()); }
+        return;
+    }
+
+    // Downloads popover
+    if id == s.t.dl_clear.id() { var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "download.action"); w.field_str("action", "clear"); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
+    if id == s.t.dl_act_open.id() || id == s.t.dl_act_reveal.id() || id == s.t.dl_act_cancel.id() {
+        let act = if id == s.t.dl_act_open.id() { "open" } else if id == s.t.dl_act_reveal.id() { "reveal" } else { "cancel" };
+        var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "download.action"); w.field_str("action", act); w.field_str("id", s.dl_action_id.as_slice()); w.end_object();
+        if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+        s.dl_action_id.clear();
+        return;
+    }
+
+    // Workspace editor
+    if id == s.t.ws_icon_0.id() { s.ws_edit_icon = 0u8; return; }
+    if id == s.t.ws_icon_1.id() { s.ws_edit_icon = 1u8; return; }
+    if id == s.t.ws_icon_2.id() { s.ws_edit_icon = 2u8; return; }
+    if id == s.t.ws_icon_3.id() { s.ws_edit_icon = 3u8; return; }
+    if id == s.t.ws_color_0.id() { s.ws_edit_color = 0u8; return; }
+    if id == s.t.ws_color_1.id() { s.ws_edit_color = 1u8; return; }
+    if id == s.t.ws_color_2.id() { s.ws_edit_color = 2u8; return; }
+    if id == s.t.ws_color_3.id() { s.ws_edit_color = 3u8; return; }
+    if id == s.t.ws_save_btn.id() {
+        if !s.ws_edit_name.is_empty() {
+            let ic = match s.ws_edit_icon { 1u8 => "home", 2u8 => "code", 3u8 => "leaf", _ => "search" };
+            let col = match s.ws_edit_color { 1u8 => "peach", 2u8 => "lilac", 3u8 => "blue", _ => "sage" };
+            var w = JsonWriter.new(); w.begin_object();
+            w.field_str("type", if s.ws_edit_id.is_empty() { "workspace.create" } else { "workspace.update" });
+            if !s.ws_edit_id.is_empty() { w.field_str("id", s.ws_edit_id.as_slice()); }
+            w.field_str("name", s.ws_edit_name.as_slice());
+            w.field_str("icon", ic);
+            w.field_str("color", col);
+            w.end_object();
+            if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+            s.ws_editor_open = false;
+        }
+        return;
+    }
+
+    // Tab context menu actions
+    if s.tab_menu_open {
+        var tid = StrBuf.new(); defer (move tid).dispose();
+        let _ = tid.push_slice(s.tab_menu_tab_id.as_slice());
+        if let Some(tidx) = s.find_tab_index(tid.as_slice()) {
+            if id == s.t.tm_split_switch.id() { s.close_popovers(); s.emit_tab_cmd("split.switch", tid.as_slice()); return; }
+            if id == s.t.tm_ungroup.id() { s.close_popovers(); s.emit_tab_cmd("tab.ungroup", tid.as_slice()); return; }
+            if id == s.t.tm_duplicate.id() { s.close_popovers(); s.emit_tab_cmd("tab.duplicate", tid.as_slice()); return; }
+            if id == s.t.tm_pin.id() { let next = !s.tabs.at[tidx].pinned; s.close_popovers(); s.emit_tab_bool("tab.pin", tid.as_slice(), next); return; }
+            if id == s.t.tm_mute.id() { let next = !s.tabs.at[tidx].muted; s.close_popovers(); s.emit_tab_bool("tab.mute", tid.as_slice(), next); return; }
+            if id == s.t.tm_move_prev.id() && tidx > 0usize { s.close_popovers(); var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "tab.move"); w.field_str("tabId", tid.as_slice()); w.field_usize("index", tidx - 1usize); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
+            if id == s.t.tm_move_next.id() && tidx + 1usize < s.tabs.len() { s.close_popovers(); var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "tab.move"); w.field_str("tabId", tid.as_slice()); w.field_usize("index", tidx + 1usize); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
+            if id == s.t.tm_move_new_win.id() { s.close_popovers(); s.emit_tab_cmd("tab.move-to-window", tid.as_slice()); return; }
+            if id == s.t.tm_close_others.id() { s.close_popovers(); s.emit_tab_cmd("tab.close-others", tid.as_slice()); return; }
+            if id == s.t.tm_close_right.id() { s.close_popovers(); s.emit_tab_cmd("tab.close-right", tid.as_slice()); return; }
+            if id == s.t.tm_close.id() { s.close_popovers(); s.emit_tab_cmd("tab.close", tid.as_slice()); return; }
+            if id == s.t.tm_close_group.id() { s.close_popovers(); s.emit_tab_cmd("tab.close-group", tid.as_slice()); return; }
+        }
+    }
+
+    // Dialog buttons
+    if !s.dlg_id.is_empty() {
+        let is_bm = str_starts_with(s.dlg_kind.as_slice(), "bookmark");
+        let is_auth = str_eq(s.dlg_kind.as_slice(), "http-auth");
+        if id == s.t.dlg_block.id() { s.dlg_block = !s.dlg_block; return; }
+        if id == s.t.dlg_cancel.id() { emit_dialog_answer(inout s, false, "", false); return; }
+        if id == s.t.dlg_remove.id() { emit_bookmark_answer(inout s, true, true); return; }
+        if id == s.t.dlg_perm_once.id() { emit_dialog_answer(inout s, true, "once", false); return; }
+        if id == s.t.dlg_perm_always.id() { emit_dialog_answer(inout s, true, "always", false); return; }
+        if id == s.t.dlg_perm_block.id() { emit_dialog_answer(inout s, true, "block", false); return; }
+        if id == s.t.dlg_bm_folder.id() && s.dlg_bm_folders.len() > 1usize {
+            // Cycle folder cleanly on click
+            var cur = 0usize;
+            for fi in 0usize..s.dlg_bm_folders.len() {
+                if str_eq(s.dlg_bm_folders.at[fi].id.as_slice(), s.dlg_bm_folder_id.as_slice()) { cur = fi; break; }
+            }
+            let next = (cur + 1usize) % s.dlg_bm_folders.len();
+            var fid = StrBuf.new(); defer (move fid).dispose();
+            let _ = fid.push_slice(s.dlg_bm_folders.at[next].id.as_slice());
+            str_set(inout s.dlg_bm_folder_id, fid.as_slice());
+            return;
+        }
+        if id == s.t.dlg_accept.id() {
+            if is_bm { emit_bookmark_answer(inout s, true, false); }
+            else if is_auth {
+                var val = StrBuf.new(); defer (move val).dispose();
+                let _ = val.push_slice(s.dlg_auth_user.as_slice());
+                let _ = val.push_slice(":");
+                let _ = val.push_slice(s.dlg_auth_pass.as_slice());
+                emit_dialog_answer(inout s, true, val.as_slice(), false);
+            } else {
+                var val = StrBuf.new(); defer (move val).dispose();
+                let _ = val.push_slice(s.dlg_value.as_slice());
+                emit_dialog_answer(inout s, true, val.as_slice(), s.dlg_block);
+            }
+            return;
+        }
+        for i in 0usize..s.dlg_auth_accounts.len() {
+            if s.dlg_auth_accounts.at[i].target.id() == id {
+                var w = JsonWriter.new(); w.begin_object();
+                w.field_str("type", "dialog.auth-fill");
+                w.field_str("id", s.dlg_id.as_slice());
+                w.field_str("account", s.dlg_auth_accounts.at[i].id.as_slice());
+                w.end_object();
+                if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+                return;
+            }
+        }
+        for i in 0usize..s.dlg_processes.len() {
+            if s.dlg_processes.at[i].target.id() == id {
+                s.dlg_processes.at[i].selected = !s.dlg_processes.at[i].selected;
+                return;
+            }
+        }
+    }
+
+    // Window name dialog buttons
+    if s.win_name_open {
+        if id == s.t.dlg_cancel.id() { s.win_name_open = false; return; }
+        if id == s.t.dlg_win_remove.id() {
+            s.win_name_open = false;
+            var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "window.rename"); w.field_null("name"); w.end_object();
+            if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+            return;
+        }
+        if id == s.t.dlg_accept.id() {
+            s.win_name_open = false;
+            var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "window.rename");
+            if s.win_name_draft.is_empty() { w.field_null("name"); } else { w.field_str("name", s.win_name_draft.as_slice()); }
+            w.end_object();
+            if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+            return;
+        }
+    }
+
+    // Passwords modal buttons
+    if s.cred_open {
+        if id == s.t.cred_close.id() { s.cred_open = false; s.cred_draft_pass.clear(); return; }
+        if id == s.t.cred_back.id() { s.cred_screen = 0u8; s.cred_revealed = false; s.cred_draft_pass.clear(); return; }
+        if id == s.t.cred_add.id() {
+            s.cred_screen = 1u8; s.cred_draft_id.clear(); s.cred_draft_origin.clear(); s.cred_draft_user.clear(); s.cred_draft_pass.clear();
+            s.cred_revealed = true; s.cred_dirty = false; s.cred_status.clear();
+            return;
+        }
+        if id == s.t.cred_reveal.id() {
+            if s.cred_revealed { s.cred_revealed = false; s.cred_draft_pass.clear(); }
+            else {
+                s.cred_busy = true;
+                var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "credentials.reveal"); w.field_str("id", s.cred_draft_id.as_slice()); w.end_object();
+                if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+            }
+            return;
+        }
+        if id == s.t.cred_copy.id() {
+            var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "credentials.copy"); w.field_str("id", s.cred_draft_id.as_slice()); w.end_object();
+            if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+            str_set(inout s.cred_status, "Password copied");
+            return;
+        }
+        if id == s.t.cred_fill.id() {
+            var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "credentials.fill"); w.field_str("id", s.cred_draft_id.as_slice()); w.end_object();
+            if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+            str_set(inout s.cred_status, "Login filled");
+            return;
+        }
+        if id == s.t.cred_delete.id() {
+            s.cred_busy = true;
+            var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "credentials.delete"); w.field_str("id", s.cred_draft_id.as_slice()); w.end_object();
+            if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+            s.cred_screen = 0u8;
+            return;
+        }
+        if id == s.t.cred_save.id() {
+            s.cred_busy = true;
+            var w = JsonWriter.new(); w.begin_object();
+            w.field_str("type", if s.cred_draft_id.is_empty() { "credentials.create" } else { "credentials.update" });
+            if !s.cred_draft_id.is_empty() { w.field_str("id", s.cred_draft_id.as_slice()); }
+            w.field_str("origin", s.cred_draft_origin.as_slice());
+            w.field_str("username", s.cred_draft_user.as_slice());
+            w.field_str("password", s.cred_draft_pass.as_slice());
+            w.end_object();
+            if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+            s.cred_dirty = false; s.cred_screen = 0u8;
+            return;
+        }
+        if id == s.t.cred_cap_cancel.id() {
+            s.cred_open = false;
+            var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "credentials.capture-cancel"); w.field_str("token", s.cred_proposal_token.as_slice()); w.end_object();
+            if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+            return;
+        }
+        if id == s.t.cred_cap_never.id() {
+            s.cred_open = false;
+            var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "credentials.capture-never"); w.field_str("token", s.cred_proposal_token.as_slice()); w.end_object();
+            if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+            return;
+        }
+        if id == s.t.cred_cap_save.id() {
+            s.cred_open = false;
+            var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "credentials.capture-save"); w.field_str("token", s.cred_proposal_token.as_slice()); w.end_object();
+            if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+            return;
+        }
+        for i in 0usize..s.cred_items.len() {
+            if s.cred_items.at[i].target.id() == id {
+                var cid = StrBuf.new(); defer (move cid).dispose(); let _ = cid.push_slice(s.cred_items.at[i].id.as_slice());
+                var cor = StrBuf.new(); defer (move cor).dispose(); let _ = cor.push_slice(s.cred_items.at[i].origin.as_slice());
+                var cus = StrBuf.new(); defer (move cus).dispose(); let _ = cus.push_slice(s.cred_items.at[i].username.as_slice());
+                str_set(inout s.cred_draft_id, cid.as_slice());
+                str_set(inout s.cred_draft_origin, cor.as_slice());
+                str_set(inout s.cred_draft_user, cus.as_slice());
+                s.cred_draft_pass.clear(); s.cred_revealed = false; s.cred_dirty = false; s.cred_status.clear();
+                s.cred_screen = 1u8;
+                return;
+            }
+        }
+    }
+
+    // Dynamic list items: tabs & close buttons
+    for i in 0usize..s.tabs.len() {
+        if s.tabs.at[i].tab_target.id() == id {
+            if !s.drag_active {
+                var tid = StrBuf.new(); defer (move tid).dispose();
+                let _ = tid.push_slice(s.tabs.at[i].id.as_slice());
+                s.emit_tab_cmd("tab.activate", tid.as_slice());
+            }
+            return;
+        }
+        if s.tabs.at[i].close_target.id() == id {
+            var tid = StrBuf.new(); defer (move tid).dispose();
+            let _ = tid.push_slice(s.tabs.at[i].id.as_slice());
+            s.emit_tab_cmd("tab.close", tid.as_slice());
+            return;
+        }
+    }
+
+    // Workspaces list
+    for i in 0usize..s.workspaces.len() {
+        if s.workspaces.at[i].target.id() == id {
+            var wid = StrBuf.new(); defer (move wid).dispose();
+            let _ = wid.push_slice(s.workspaces.at[i].id.as_slice());
+            s.close_popovers();
+            var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "workspace.switch"); w.field_str("id", wid.as_slice()); w.end_object();
+            if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+            return;
+        }
+    }
+
+    // Proxy profiles & failed hosts
+    for i in 0usize..s.proxy_profiles.len() {
+        if s.proxy_profiles.at[i].target.id() == id {
+            var pname = StrBuf.new(); defer (move pname).dispose();
+            let _ = pname.push_slice(s.proxy_profiles.at[i].name.as_slice());
+            s.proxy_busy = true;
+            var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "proxy.ui-choose"); w.field_str("profile", pname.as_slice()); w.end_object();
+            if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+            s.close_popovers();
+            return;
+        }
+    }
+    for i in 0usize..s.proxy_failures.len() {
+        if s.proxy_failures.at[i].target.id() == id {
+            var fhost = StrBuf.new(); defer (move fhost).dispose();
+            let _ = fhost.push_slice(s.proxy_failures.at[i].host.as_slice());
+            let en = !s.proxy_failures.at[i].proxied;
+            s.proxy_busy = true;
+            var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "proxy.ui-toggle-domain"); w.field_str("host", fhost.as_slice()); w.field_bool("enable", en); w.end_object();
+            if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+            return;
+        }
+    }
+
+    // Page sources toggle items
+    for i in 0usize..s.ps_items.len() {
+        if s.ps_items.at[i].target.id() == id {
+            var sid = StrBuf.new(); defer (move sid).dispose();
+            let _ = sid.push_slice(s.ps_items.at[i].id.as_slice());
+            let next_en = !s.ps_items.at[i].enabled;
+            s.ps_items.at[i].enabled = next_en;
+            if s.ps_kind == 1u8 { s.ps_reload = true; }
+            var w = JsonWriter.new(); w.begin_object();
+            w.field_str("type", "sources.toggle");
+            w.field_str("kind", if s.ps_kind == 0u8 { "styles" } else { "scripts" });
+            w.field_str("id", sid.as_slice());
+            w.field_bool("enabled", next_en);
+            w.end_object();
+            if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+            return;
+        }
+    }
+
+    // Downloads row action menus
+    for i in 0usize..s.downloads.len() {
+        if s.downloads.at[i].menu_target.id() == id {
+            var did = StrBuf.new(); defer (move did).dispose();
+            let _ = did.push_slice(s.downloads.at[i].id.as_slice());
+            if str_eq(s.dl_action_id.as_slice(), did.as_slice()) { s.dl_action_id.clear(); }
+            else { str_set(inout s.dl_action_id, did.as_slice()); }
+            return;
+        }
+    }
+
+    // Address suggestions / palette options
+    for i in 0usize..s.suggestions.len() {
+        if s.suggestions.at[i].target.id() == id {
+            var txt = StrBuf.new(); defer (move txt).dispose();
+            let _ = txt.push_slice(s.suggestions.at[i].text.as_slice());
+            s.address_focused = false; s.address_palette_open = false; s.suggestions.clear();
+            f.blur();
+            emit_navigate_input(inout s, txt.as_slice(), true);
+            return;
+        }
+    }
+
+    // Autofill logins
+    for i in 0usize..s.autofill_items.len() {
+        if s.autofill_items.at[i].target.id() == id {
+            var cid = StrBuf.new(); defer (move cid).dispose();
+            let _ = cid.push_slice(s.autofill_items.at[i].id.as_slice());
+            s.autofill_open = false;
+            var w = JsonWriter.new(); w.begin_object();
+            w.field_str("type", "credentials.autofill");
+            w.field_str("token", s.autofill_token.as_slice());
+            w.field_str("id", cid.as_slice());
+            w.end_object();
+            if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+            return;
+        }
+    }
+
+    // Windows submenu items
+    for i in 0usize..s.open_windows.len() {
+        if s.open_windows.at[i].target.id() == id {
+            var wid = StrBuf.new(); defer (move wid).dispose();
+            let _ = wid.push_slice(s.open_windows.at[i].id.as_slice());
+            s.close_popovers();
+            var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "window.focus"); w.field_str("windowId", wid.as_slice()); w.end_object();
+            if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+            return;
+        }
+    }
+    for i in 0usize..s.closed_named_windows.len() {
+        if s.closed_named_windows.at[i].target.id() == id {
+            var wid = StrBuf.new(); defer (move wid).dispose();
+            let _ = wid.push_slice(s.closed_named_windows.at[i].id.as_slice());
+            s.close_popovers();
+            var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "window.reopen"); w.field_str("windowId", wid.as_slice()); w.end_object();
+            if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+            return;
+        }
+    }
+    for i in 0usize..s.recent_closed_windows.len() {
+        if s.recent_closed_windows.at[i].target.id() == id {
+            var wid = StrBuf.new(); defer (move wid).dispose();
+            let _ = wid.push_slice(s.recent_closed_windows.at[i].id.as_slice());
+            s.close_popovers();
+            var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "window.reopen"); w.field_str("windowId", wid.as_slice()); w.end_object();
+            if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+            return;
+        }
+    }
+
+    // Script commands submenu
+    for i in 0usize..s.script_commands.len() {
+        if s.script_commands.at[i].target.id() == id {
+            if let Some(ti) = s.active_tab_index() {
+                var tid = StrBuf.new(); defer (move tid).dispose(); let _ = tid.push_slice(s.tabs.at[ti].id.as_slice());
+                var scid = StrBuf.new(); defer (move scid).dispose(); let _ = scid.push_slice(s.script_commands.at[i].id.as_slice());
+                if s.script_commands.at[i].auto_close { s.close_popovers(); }
+                var w = JsonWriter.new(); w.begin_object();
+                w.field_str("type", "script.command"); w.field_str("tabId", tid.as_slice()); w.field_str("id", scid.as_slice());
+                w.begin_field_object("event"); w.field_bool("keyboard", false); w.field_str("key", ""); w.field_bool("ctrlKey", false); w.field_bool("altKey", false); w.field_bool("shiftKey", false); w.field_bool("metaKey", false); w.end_object();
+                w.end_object();
+                if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+            }
+            return;
+        }
+    }
+}
+
+fn handle_vsr_pointer(inout s: ChromeState, f: Frame, x: f32) can(Alloc) {
+    let b = f.bounds(s.t.vsr_slider) ?? return;
+    if b.width <= 28.0f32 { return; }
+    let ratio = (x - b.x - 14.0f32) / (b.width - 28.0f32);
+    let clamped = if ratio < 0.0f32 { 0.0f32 } else if ratio > 1.0f32 { 1.0f32 } else { ratio };
+    let idx = ((clamped * 5.0f32) + 0.5f32) as u8;
+    if idx != s.vsr_mode { emit_vsr_mode(inout s, idx); }
+}
+
+pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), UiError] can(Alloc, Ffi, Block) {
+    let now_ns = now_ns_u64();
+
+    // Handle external focus requests pushed from Qt (e.g. Ctrl+L / Ctrl+F)
+    if s.want_select_all_address {
+        s.want_select_all_address = false;
+        let tgt = if s.is_compact() { s.t.palette_input } else { s.t.address_input };
+        f.focus(tgt);
+        let _ = f.select_all(tgt);
+    }
+    if s.want_select_all_find {
+        s.want_select_all_find = false;
+        f.focus(s.t.find_input);
+        let _ = f.select_all(s.t.find_input);
+    }
+    if s.want_focus_address {
+        s.want_focus_address = false;
+        s.close_popovers();
+        if s.is_compact() {
+            s.address_palette_open = true;
+            s.address_focused = true;
+            f.focus(s.t.palette_input);
+            if f.select_all(s.t.palette_input) != Ok(()) {
+                s.want_select_all_address = true;
+            }
+        } else {
+            s.address_focused = true;
+            f.focus(s.t.address_input);
+            if f.select_all(s.t.address_input) != Ok(()) {
+                s.want_select_all_address = true;
+            }
+        }
+    }
+    if s.want_focus_find {
+        s.want_focus_find = false;
+        s.address_focused = false;
+        s.address_palette_open = false;
+        s.suggestions.clear();
+        f.focus(s.t.find_input);
+        if f.select_all(s.t.find_input) != Ok(()) {
+            s.want_select_all_find = true;
+        }
+    }
+
+    let g_before = compute_geom(s);
+
+    match e {
+        Resize(w, h) => {
+            s.width = w as f32;
+            s.height = h as f32;
+        },
+        Input(inp) => {
+            if inp.id == s.t.address_input.id() || inp.id == s.t.palette_input.id() {
+                str_set(inout s.address_text, inp.value);
+                s.address_dirty = true;
+                s.address_focused = true;
+                emit_suggest(inout s, inp.value);
+            } else if inp.id == s.t.find_input.id() {
+                str_set(inout s.find_query, inp.value);
+                emit_find_query(inout s);
+            } else if inp.id == s.t.ws_name_input.id() {
+                str_set(inout s.ws_edit_name, inp.value);
+            } else if inp.id == s.t.dlg_input.id() {
+                str_set(inout s.dlg_value, inp.value);
+            } else if inp.id == s.t.dlg_bm_name.id() {
+                str_set(inout s.dlg_bm_name, inp.value);
+            } else if inp.id == s.t.dlg_bm_url.id() {
+                str_set(inout s.dlg_bm_url, inp.value);
+            } else if inp.id == s.t.dlg_auth_user.id() {
+                str_set(inout s.dlg_auth_user, inp.value);
+            } else if inp.id == s.t.dlg_auth_pass.id() {
+                str_set(inout s.dlg_auth_pass, inp.value);
+            } else if inp.id == s.t.dlg_win_name.id() {
+                str_set(inout s.win_name_draft, inp.value);
+            } else if inp.id == s.t.cred_search.id() {
+                str_set(inout s.cred_search, inp.value);
+            } else if inp.id == s.t.cred_origin.id() {
+                str_set(inout s.cred_draft_origin, inp.value); s.cred_dirty = true;
+            } else if inp.id == s.t.cred_user.id() {
+                str_set(inout s.cred_draft_user, inp.value); s.cred_dirty = true;
+            } else if inp.id == s.t.cred_pass.id() {
+                str_set(inout s.cred_draft_pass, inp.value); s.cred_dirty = true;
+            }
+        },
+        Submit(id) => {
+            if id == s.t.address_input.id() || id == s.t.palette_input.id() {
+                var target_txt = StrBuf.new();
+                defer (move target_txt).dispose();
+                if s.suggestion_sel >= 0i32 && (s.suggestion_sel as usize) < s.suggestions.len() {
+                    let _ = target_txt.push_slice(s.suggestions.at[s.suggestion_sel as usize].text.as_slice());
+                } else {
+                    let _ = target_txt.push_slice(s.address_text.as_slice());
+                }
+                s.address_focused = false;
+                s.address_palette_open = false;
+                s.suggestions.clear();
+                f.blur();
+                emit_navigate_input(inout s, target_txt.as_slice(), false);
+            } else if id == s.t.find_input.id() {
+                if let Some(i) = s.active_tab_index() {
+                    var tid = StrBuf.new(); defer (move tid).dispose(); let _ = tid.push_slice(s.tabs.at[i].id.as_slice());
+                    s.emit_tab_cmd("tab.find-next", tid.as_slice());
+                }
+            } else if id == s.t.ws_name_input.id() {
+                handle_press(inout s, f, s.t.ws_save_btn.id());
+            } else if id == s.t.dlg_input.id() || id == s.t.dlg_bm_name.id() || id == s.t.dlg_bm_url.id() || id == s.t.dlg_auth_user.id() || id == s.t.dlg_auth_pass.id() || id == s.t.dlg_win_name.id() {
+                handle_press(inout s, f, s.t.dlg_accept.id());
+            }
+        },
+        Press(id) => {
+            handle_press(inout s, f, id);
+        },
+        Hover(hit_id, hx, hy) => {
+            s.pointer_x = hx; s.pointer_y = hy; s.pointer_inside = true;
+
+            // Hover submenu opening in chrome menu & browser menu
+            if s.chrome_menu_open {
+                if hit_id == s.t.cm_layout.id() { s.submenu = SUBMENU_LAYOUT; }
+                else if hit_id == s.t.cm_windows.id() { s.submenu = SUBMENU_WINDOWS; }
+            } else if s.panel == PANEL_MENU {
+                if hit_id == s.t.m_windows.id() { s.submenu = SUBMENU_WINDOWS; }
+                else if hit_id == s.t.m_script_cmds.id() { s.submenu = SUBMENU_SCRIPTS; }
+            }
+
+            // VSR drag
+            if s.vsr_dragging {
+                handle_vsr_pointer(inout s, f, hx);
+            }
+
+            // Sidebar resize drag
+            if s.resizing_sidebar {
+                let raw_w = if s.side_right { s.width - hx } else { hx };
+                let min_w = if s.is_compact() { 256.0f32 } else { 120.0f32 };
+                let clamped = if raw_w < min_w { min_w } else if raw_w > 600.0f32 { 600.0f32 } else { raw_w };
+                s.sidebar_width = clamped;
+            }
+
+            // Split divider drag
+            if s.resizing_split {
+                if let Some(ai) = s.active_tab_index() {
+                    if let Some(si) = s.split_index_for(s.tabs.at[ai].id.as_slice()) {
+                        let c = g_before.content;
+                        let r = if s.splits.at[si].vertical {
+                            if c.height > 1.0f32 { (hy - c.y) / c.height } else { 0.5f32 }
+                        } else {
+                            if c.width > 1.0f32 { (hx - c.x) / c.width } else { 0.5f32 }
+                        };
+                        let clamped = if r < 0.2f32 { 0.2f32 } else if r > 0.8f32 { 0.8f32 } else { r };
+                        s.splits.at[si].ratio = clamped;
+                    }
+                }
+            }
+
+            // Tab drag tracking
+            if !s.drag_candidate_id.is_empty() {
+                let dx = hx - s.drag_start_x;
+                let dy = hy - s.drag_start_y;
+                if !s.drag_active && (dx * dx + dy * dy) > 36.0f32 {
+                    s.drag_active = true;
+                }
+                if s.drag_active {
+                    s.drag_drop_target_id.clear();
+                    s.drag_drop_mode = 0u8;
+                    s.drag_split_edge = 0u8;
+                    // Check tabs hit for reorder/grouping
+                    for i in 0usize..s.tabs.len() {
+                        let r = s.tabs.at[i].rect;
+                        if rect_contains(r, hx, hy) && !str_eq(s.tabs.at[i].id.as_slice(), s.drag_candidate_id.as_slice()) {
+                            var target_id = StrBuf.new(); defer (move target_id).dispose();
+                            let _ = target_id.push_slice(s.tabs.at[i].id.as_slice());
+                            str_set(inout s.drag_drop_target_id, target_id.as_slice());
+                            let frac = if s.is_vertical() { (hy - r.y) / r.height } else { (hx - r.x) / r.width };
+                            s.drag_drop_mode = if frac < 0.28f32 { 1u8 } else if frac > 0.72f32 { 3u8 } else { 2u8 };
+                            break;
+                        }
+                    }
+                    // Check content edges for split-view drop
+                    if s.drag_drop_mode == 0u8 && rect_contains(g_before.content, hx, hy) {
+                        let c = g_before.content;
+                        let rx = (hx - c.x) / c.width;
+                        let ry = (hy - c.y) / c.height;
+                        if rx < 0.22f32 { s.drag_split_edge = 1u8; }
+                        else if rx > 0.78f32 { s.drag_split_edge = 2u8; }
+                        else if ry < 0.22f32 { s.drag_split_edge = 3u8; }
+                        else if ry > 0.78f32 { s.drag_split_edge = 4u8; }
+                        else { s.drag_split_edge = 5u8; } // detach
+                    }
+                }
+            }
+
+            // Auto-hide edge trigger & hide grace
+            if s.auto_hide {
+                let on_edge = if s.is_vertical() {
+                    if s.side_right { hx >= s.width - 4.0f32 } else { hx <= 4.0f32 }
+                } else {
+                    hy <= (if s.is_bottom_address() { 4.0f32 } else { NAV_HEIGHT + 4.0f32 }) && hy >= (if s.is_bottom_address() { 0.0f32 } else { NAV_HEIGHT - 2.0f32 })
+                };
+                let in_chrome = rect_contains(g_before.tabs, hx, hy) || (s.is_compact() && rect_contains(g_before.nav, hx, hy));
+                if on_edge && !s.chrome_revealed {
+                    s.hide_grace_start_ns = 0u64;
+                    if s.reveal_dwell_start_ns == 0u64 { s.reveal_dwell_start_ns = now_ns; }
+                } else if s.chrome_revealed && (in_chrome || on_edge) {
+                    s.hide_grace_start_ns = 0u64;
+                } else {
+                    s.reveal_dwell_start_ns = 0u64;
+                    if s.chrome_revealed && s.hide_grace_start_ns == 0u64 && !s.chrome_locked() {
+                        s.hide_grace_start_ns = now_ns;
+                    }
+                }
+            }
+        },
+        Event.PointerLeave => {
+            s.pointer_inside = false;
+            if s.auto_hide && s.chrome_revealed && !s.chrome_locked() && s.hide_grace_start_ns == 0u64 {
+                s.hide_grace_start_ns = now_ns;
+            }
+        },
+        PointerDown(hit_id, btn, px, py) => {
+            s.pointer_x = px; s.pointer_y = py;
+            if btn == 0u32 {
+                // VSR slider click/drag
+                if hit_id == s.t.vsr_slider.id() {
+                    s.vsr_dragging = true;
+                    handle_vsr_pointer(inout s, f, px);
+                }
+                // Sidebar resize grip
+                else if hit_id == s.t.sidebar_resize.id() {
+                    s.resizing_sidebar = true;
+                }
+                // Split divider
+                else if hit_id == s.t.split_divider.id() {
+                    s.resizing_split = true;
+                }
+                // CSD drag grip
+                else if hit_id == s.t.csd_grip.id() {
+                    s.emit_simple("window.move");
+                }
+                // Address focus tracking
+                else if hit_id == s.t.address_input.id() || hit_id == s.t.palette_input.id() {
+                    s.address_focused = true;
+                }
+                else {
+                    if hit_id != s.t.address_input.id() && hit_id != s.t.palette_input.id() {
+                        s.address_focused = false;
+                    }
+                    // Check if clicking outside active popover/menu/palette -> dismiss!
+                    if (s.panel != PANEL_NONE || s.tab_menu_open || s.chrome_menu_open || s.ws_editor_open || s.address_palette_open) && hit_id == 0u64 {
+                        s.close_popovers();
+                        s.address_palette_open = false;
+                        s.address_focused = false;
+                        s.suggestions.clear();
+                        f.blur();
+                    }
+                    // Check if starting tab drag
+                    for i in 0usize..s.tabs.len() {
+                        if s.tabs.at[i].tab_target.id() == hit_id {
+                            var tid = StrBuf.new(); defer (move tid).dispose();
+                            let _ = tid.push_slice(s.tabs.at[i].id.as_slice());
+                            str_set(inout s.drag_candidate_id, tid.as_slice());
+                            s.drag_start_x = px; s.drag_start_y = py; s.drag_active = false;
+                            break;
+                        }
+                    }
+                }
+            } else if btn == 2u32 {
+                // Middle-click tab -> close tab (Rune MouseButton.Middle == 2)
+                for i in 0usize..s.tabs.len() {
+                    if s.tabs.at[i].tab_target.id() == hit_id || rect_contains(s.tabs.at[i].rect, px, py) {
+                        var tid = StrBuf.new(); defer (move tid).dispose();
+                        let _ = tid.push_slice(s.tabs.at[i].id.as_slice());
+                        s.emit_tab_cmd("tab.close", tid.as_slice());
+                        break;
+                    }
+                }
+            } else if btn == 1u32 {
+                // Right-click -> tab context menu or chrome context menu (Rune MouseButton.Right == 1)
+                var opened_tab = false;
+                for i in 0usize..s.tabs.len() {
+                    if rect_contains(s.tabs.at[i].rect, px, py) {
+                        var tid = StrBuf.new(); defer (move tid).dispose();
+                        let _ = tid.push_slice(s.tabs.at[i].id.as_slice());
+                        s.close_popovers();
+                        s.tab_menu_open = true;
+                        str_set(inout s.tab_menu_tab_id, tid.as_slice());
+                        s.tab_menu_x = px; s.tab_menu_y = py;
+                        opened_tab = true;
+                        break;
+                    }
+                }
+                if !opened_tab && (rect_contains(g_before.tabs, px, py) || rect_contains(g_before.nav, px, py)) {
+                    s.close_popovers();
+                    s.chrome_menu_open = true;
+                    s.chrome_menu_x = px; s.chrome_menu_y = py;
+                }
+            }
+        },
+        PointerUp(_, btn, _, _) => {
+            if btn == 0u32 {
+                if s.vsr_dragging { s.vsr_dragging = false; }
+                if s.resizing_sidebar {
+                    s.resizing_sidebar = false;
+                    var w = JsonWriter.new(); w.begin_object();
+                    w.field_str("type", "shell.set-sidebar-width");
+                    w.field_i64("width", (s.sidebar_width + 0.5f32) as i64);
+                    w.field_str("scope", "window");
+                    w.end_object();
+                    if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+                }
+                if s.resizing_split {
+                    s.resizing_split = false;
+                    if let Some(ai) = s.active_tab_index() {
+                        let split_opt = s.split_index_for_tab(ai);
+                        if let Some(si) = split_opt {
+                            var w = JsonWriter.new(); w.begin_object();
+                            w.field_str("type", "split.resize");
+                            w.field_str("tabId", s.splits.at[si].first_tab_id.as_slice());
+                            w.field_f64("ratio", s.splits.at[si].ratio as f64);
+                            w.end_object();
+                            if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+                        }
+                    }
+                }
+                if s.drag_active && !s.drag_candidate_id.is_empty() {
+                    if s.drag_drop_mode != 0u8 && !s.drag_drop_target_id.is_empty() {
+                        let pl = if s.drag_drop_mode == 1u8 { "before" } else if s.drag_drop_mode == 3u8 { "after" } else { "inside" };
+                        var w = JsonWriter.new(); w.begin_object();
+                        w.field_str("type", "tab.tree-move");
+                        w.field_str("tabId", s.drag_candidate_id.as_slice());
+                        w.field_str("targetId", s.drag_drop_target_id.as_slice());
+                        w.field_str("placement", pl);
+                        w.end_object();
+                        if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+                    } else if s.drag_split_edge >= 1u8 && s.drag_split_edge <= 4u8 {
+                        if let Some(ai) = s.active_tab_index() {
+                            if !str_eq(s.tabs.at[ai].id.as_slice(), s.drag_candidate_id.as_slice()) {
+                                let edge = match s.drag_split_edge { 1u8 => "left", 2u8 => "right", 3u8 => "top", _ => "bottom" };
+                                var w = JsonWriter.new(); w.begin_object();
+                                w.field_str("type", "tab.split");
+                                w.field_str("tabId", s.drag_candidate_id.as_slice());
+                                w.field_str("targetId", s.tabs.at[ai].id.as_slice());
+                                w.field_str("edge", edge);
+                                w.end_object();
+                                if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+                            }
+                        }
+                    } else if s.drag_split_edge == 5u8 && s.tabs.len() > 1usize {
+                        var tid = StrBuf.new(); defer (move tid).dispose(); let _ = tid.push_slice(s.drag_candidate_id.as_slice());
+                        s.emit_tab_cmd("tab.move-to-window", tid.as_slice());
+                    }
+                }
+                s.drag_candidate_id.clear();
+                s.drag_active = false;
+                s.drag_drop_target_id.clear();
+                s.drag_drop_mode = 0u8;
+                s.drag_split_edge = 0u8;
+            }
+        },
+        KeyDown(sym, mods) => {
+            let ctrl = (mods & 2u32) != 0u32;
+            let shift = (mods & 1u32) != 0u32;
+            if sym == 65307u32 { // Escape
+                if s.drag_active {
+                    s.drag_active = false; s.drag_candidate_id.clear(); s.drag_drop_mode = 0u8; s.drag_split_edge = 0u8;
+                    f.consume_key();
+                } else if !s.dlg_id.is_empty() {
+                    emit_dialog_answer(inout s, false, "", false);
+                    f.consume_key();
+                } else if s.win_name_open {
+                    s.win_name_open = false; f.consume_key();
+                } else if s.cred_open {
+                    if s.cred_screen == 1u8 { s.cred_screen = 0u8; } else { s.cred_open = false; }
+                    f.consume_key();
+                } else if s.panel != PANEL_NONE || s.tab_menu_open || s.chrome_menu_open || s.ws_editor_open {
+                    s.close_popovers(); f.consume_key();
+                } else if s.address_palette_open || s.address_focused {
+                    s.address_palette_open = false; s.address_focused = false; s.suggestions.clear(); f.blur(); f.consume_key();
+                } else if s.find_open {
+                    handle_press(inout s, f, s.t.find_close.id()); f.consume_key();
+                }
+            } else if (sym == 65293u32 || sym == 65421u32) && !s.dlg_id.is_empty() && !str_eq(s.dlg_kind.as_slice(), "permission") {
+                handle_press(inout s, f, s.t.dlg_accept.id()); f.consume_key();
+            } else if (sym == 65364u32 || sym == 65362u32) && (s.address_focused || s.address_palette_open) && s.suggestions.len() > 0usize {
+                let n = s.suggestions.len() as i32;
+                let step = if sym == 65364u32 { 1i32 } else { -1i32 };
+                s.suggestion_sel = (s.suggestion_sel + step + n) % n;
+                f.consume_key();
+            } else if ctrl && (sym == 108u32 || sym == 76u32) { // Ctrl+L
+                s.want_focus_address = true; f.consume_key();
+            } else if ctrl && (sym == 116u32 || sym == 84u32) { // Ctrl+T / Ctrl+Shift+T
+                if shift { s.emit_simple("tab.reopen"); }
+                else { handle_press(inout s, f, s.t.new_tab_btn.id()); }
+                f.consume_key();
+            } else if ctrl && (sym == 102u32 || sym == 70u32) { // Ctrl+F
+                handle_press(inout s, f, s.t.m_find.id()); f.consume_key();
+            } else if ctrl && (sym == 100u32 || sym == 68u32) { // Ctrl+D
+                handle_press(inout s, f, s.t.m_bookmark.id()); f.consume_key();
+            } else if sym == 65481u32 { // F12
+                handle_press(inout s, f, s.t.m_inspect.id()); f.consume_key();
+            }
+        },
+        _ => {},
+    }
+
+    // Advance custom animations
+    update_animations(inout s, now_ns);
+
+    // Compute final geometry & report viewport / overlays
+    let g = compute_geom(s);
+    s.viewport = g.content;
+    s.reset_overlays();
+
+    // Auto-hide overlays: either revealed sidebar/tabs over content, or 2px edge trigger strip
+    if s.auto_hide {
+        if g.slide_t > 0.01f32 {
+            if s.is_compact() {
+                s.add_overlay(g.nav.x, 0.0f32, g.sidebar_w, s.height);
+            } else {
+                s.add_overlay(g.tabs.x, g.tabs.y, g.tabs.width, g.tabs.height);
+            }
+        } else {
+            if s.is_vertical() {
+                let ex = if s.side_right { s.width - 3.0f32 } else { 0.0f32 };
+                s.add_overlay(ex, g.content.y, 3.0f32, g.content.height);
+            } else {
+                let ey = if s.is_bottom_address() { 0.0f32 } else { NAV_HEIGHT };
+                s.add_overlay(0.0f32, ey, s.width, 3.0f32);
+            }
+        }
+    }
+
+    let p = palette(s.dark);
+    let show_new_tab_bg = s.is_active_new_tab();
+
+    // Root transparent container (only chrome regions are opaque; content viewport is alpha=0 so WebContentView shows through!)
+    try f.begin_styled(UiStyle {
+        width: s.width,
+        height: s.height,
+        bg_rgba: 0u32,
+        clip: true,
+        ..default
+    });
+
+    // If active tab is new tab page, paint background behind it
+    if show_new_tab_bg {
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: g.content.x, y: g.content.y }),
+            width: g.content.width,
+            height: g.content.height,
+            bg_rgba: p.new_tab_bg,
+            ..default
+        });
+        try f.end();
+    }
+
+    // 1px border between sidebar and content
+    if s.is_vertical() && !s.auto_hide {
+        let bx = if s.side_right { g.content.x + g.content.width - 1.0f32 } else { g.content.x };
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: bx, y: g.content.y }),
+            width: 1.0f32, height: g.content.height, bg_rgba: p.line, ..default
+        });
+        try f.end();
+    }
+
+    // Render Navigation Bar (unless auto-hidden compact)
+    if !s.is_compact() || g.slide_t > 0.01f32 {
+        try render_nav_bar(inout s, f, p, g);
+    }
+
+    // Render Tab Strip (vertical sidebar or horizontal classic/bottom)
+    if !s.auto_hide || g.slide_t > 0.01f32 {
+        if s.is_vertical() {
+            try render_vertical_tabs(inout s, f, p, g, now_ns);
+        } else {
+            try render_horizontal_tabs(inout s, f, p, g, now_ns);
+        }
+    }
+
+    // Sidebar resize handle
+    if s.is_vertical() && (!s.auto_hide || g.slide_t > 0.5f32) {
+        let rx = if s.side_right { g.tabs.x } else { g.tabs.x + g.tabs.width - 5.0f32 };
+        let ry = if s.is_compact() { 0.0f32 } else { g.tabs.y };
+        let rh = if s.is_compact() { s.height } else { g.tabs.height };
+        try f.hover_button_begin(s.t.sidebar_resize, "Resize sidebar", UiStyle {
+            absolute: Some(Point { x: rx, y: ry }),
+            width: 5.0f32, height: rh,
+            bg_rgba: if s.resizing_sidebar { p.focus_ring } else { 0u32 },
+            ..default
+        }, p.focus_ring, p.focus_ring);
+        try f.end();
+    }
+
+    // Split divider inside content area
+    if let Some(ai) = s.active_tab_index() {
+        let split_opt = s.split_index_for_tab(ai);
+        if let Some(si) = split_opt {
+            let ratio = s.splits.at[si].ratio;
+            let vert_split = s.splits.at[si].vertical;
+            if vert_split {
+                let dy = g.content.y + (g.content.height - 6.0f32) * ratio;
+                s.add_overlay(g.content.x, dy, g.content.width, 6.0f32);
+                try f.hover_button_begin(s.t.split_divider, "Resize split", UiStyle {
+                    absolute: Some(Point { x: g.content.x, y: dy }),
+                    width: g.content.width, height: 6.0f32, bg_rgba: p.bg, ..default
+                }, p.accent, p.accent);
+                try f.end();
+            } else {
+                let dx = g.content.x + (g.content.width - 6.0f32) * ratio;
+                s.add_overlay(dx, g.content.y, 6.0f32, g.content.height);
+                try f.hover_button_begin(s.t.split_divider, "Resize split", UiStyle {
+                    absolute: Some(Point { x: dx, y: g.content.y }),
+                    width: 6.0f32, height: g.content.height, bg_rgba: p.bg, ..default
+                }, p.accent, p.accent);
+                try f.end();
+            }
+        }
+    }
+
+    // Tab drag visual preview (split edge highlight + floating pill)
+    if s.drag_active {
+        if s.drag_split_edge >= 1u8 && s.drag_split_edge <= 4u8 {
+            let c = g.content;
+            let rx = if s.drag_split_edge == 2u8 { c.x + c.width * 0.5f32 } else { c.x };
+            let ry = if s.drag_split_edge == 4u8 { c.y + c.height * 0.5f32 } else { c.y };
+            let rw = if s.drag_split_edge == 1u8 || s.drag_split_edge == 2u8 { c.width * 0.5f32 } else { c.width };
+            let rh = if s.drag_split_edge == 3u8 || s.drag_split_edge == 4u8 { c.height * 0.5f32 } else { c.height };
+            s.add_overlay(rx, ry, rw, rh);
+            try f.begin_styled(UiStyle {
+                absolute: Some(Point { x: rx, y: ry }), width: rw, height: rh,
+                bg_rgba: p.accent_soft, border_rgba: p.accent, border_width: 1.0f32, ..default
+            });
+            try f.end();
+        }
+        if let Some(di) = s.find_tab_index(s.drag_candidate_id.as_slice()) {
+            let gx = s.pointer_x - 72.0f32;
+            let gy = s.pointer_y - 16.0f32;
+            s.add_overlay(gx - 2.0f32, gy - 2.0f32, 168.0f32, 36.0f32);
+            try f.begin_styled(UiStyle {
+                absolute: Some(Point { x: gx, y: gy }),
+                width: 164.0f32, height: 32.0f32, dir: 1u8, align: 1u8, gap: 8.0f32, pad_x: 10.0f32,
+                bg_rgba: p.raised, border_rgba: p.line_strong, border_width: 1.0f32, radius: RADIUS_ITEM,
+                shadow: Some(p.shadow_popover), ..default
+            });
+            let drawn = try s.icons.draw_dynamic(f, s.tabs.at[di].favicon_key, 16.0f32, 2.0f32);
+            if !drawn { try s.icons.draw(f, ICON_FILE, 16.0f32, p.muted); }
+            try f.label_styled(s.tabs.at[di].title.as_slice(), UiStyle { fg_rgba: p.text, font_size: 13.0f32, ellipsis: true, ..default });
+            try f.end();
+        }
+    }
+
+    // Find in page floating bar
+    if s.find_open {
+        try render_find_bar(inout s, f, p, g.content);
+    }
+
+    // Popovers, menus, address suggestions, compact palette, autofill
+    try render_popovers(inout s, f, p, g.nav.y, g.nav.height);
+
+    // Modals: ShellDialog, HTTP Auth, WindowName, Passwords, Error toast
+    try render_dialogs(inout s, f, p);
+
+    try f.end(); // root
+    return Ok(());
+}
+
+fn render_nav_bar(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeom) -> Result[(), UiError] can(Alloc, Ffi) {
+    let compact = s.is_compact();
+    let horiz = !s.is_vertical();
+    let active_opt = s.active_tab_index();
+    let can_back = if let Some(i) = active_opt { s.tabs.at[i].can_go_back } else { false };
+    let can_fwd = if let Some(i) = active_opt { s.tabs.at[i].can_go_forward } else { false };
+    let is_loading = if let Some(i) = active_opt { s.tabs.at[i].loading } else { false };
+    let is_priv = if let Some(i) = active_opt { s.tabs.at[i].private_tab } else { false };
+    let is_http = if let Some(i) = active_opt {
+        str_starts_with(s.tabs.at[i].url.as_slice(), "http://") || str_starts_with(s.tabs.at[i].url.as_slice(), "https://")
+    } else { false };
+    let nav_bg = if horiz { p.tab_surface } else { p.bg };
+
+    if compact {
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: g.nav.x, y: g.nav.y }),
+            width: g.nav.width, height: g.nav.height,
+            bg_rgba: p.bg,
+            padding: Some(pad(6.0f32, 6.0f32, 4.0f32, 6.0f32)),
+            gap: 6.0f32,
+            ..default
+        });
+        // Row 1: back, fwd, reload + spacer + downloads?, proxy, vsr, menu
+        try f.begin_styled(UiStyle { dir: 1u8, height: 28.0f32, align: 1u8, gap: 3.0f32, ..default });
+        try draw_nav_icon_btn(f, s, p, s.t.back, "Back", ICON_ARROW_LEFT, !can_back, false, false);
+        try draw_nav_icon_btn(f, s, p, s.t.forward, "Forward", ICON_ARROW_RIGHT, !can_fwd, false, false);
+        try draw_nav_icon_btn(f, s, p, s.t.reload, if is_loading { "Stop" } else { "Reload" }, if is_loading { ICON_X } else { ICON_ROTATE_CW }, active_opt == None, false, false);
+        try f.spacer(1.0f32);
+        if s.downloads.len() > 0usize {
+            try draw_nav_icon_btn(f, s, p, s.t.downloads_btn, "Downloads", ICON_DOWNLOAD, false, s.panel == PANEL_DOWNLOADS, false);
+        }
+        let custom_proxy = !s.proxy_profile.is_empty() && !str_eq(s.proxy_profile.as_slice(), "direct") && !str_eq(s.proxy_profile.as_slice(), "system");
+        try draw_nav_icon_btn(f, s, p, s.t.proxy_btn, "Proxy switcher", ICON_GLOBE, is_priv, s.panel == PANEL_PROXY, custom_proxy);
+        try draw_nav_icon_btn(f, s, p, s.t.vsr_btn, "Video Super Resolution", ICON_SPARKLES, false, s.panel == PANEL_VSR, s.vsr_active && s.vsr_mode != 0u8);
+        try draw_nav_icon_btn(f, s, p, s.t.menu_btn, "Menu", ICON_MENU, false, s.panel == PANEL_MENU, false);
+        try f.end();
+
+        // Row 2: compact address trigger
+        var host_lbl = StrBuf.new();
+        defer (move host_lbl).dispose();
+        if let Some(i) = active_opt {
+            if !s.tabs.at[i].url.is_empty() && !str_eq(s.tabs.at[i].url.as_slice(), "about:blank") && !str_eq(s.tabs.at[i].url.as_slice(), "about:newtab") {
+                extract_host(s.tabs.at[i].url.as_slice(), inout host_lbl);
+            }
+        }
+        if host_lbl.is_empty() { let _ = host_lbl.push_slice("Search or enter address"); }
+        try f.hover_button_begin(s.t.compact_address, "Open address palette", UiStyle {
+            dir: 1u8, height: 32.0f32, align: 1u8, gap: 8.0f32,
+            padding: Some(pad(0.0f32, 8.0f32, 0.0f32, 10.0f32)),
+            bg_rgba: p.panel, border_rgba: p.line, border_width: 1.0f32, radius: RADIUS_ITEM, ..default
+        }, p.raised, p.hover);
+        try s.icons.draw(f, ICON_GLOBE, 15.0f32, p.muted);
+        try f.label_styled(host_lbl.as_slice(), UiStyle { fg_rgba: p.text, font_size: 12.5f32, font_weight: Some(FontWeight.Medium), flex_grow: 1.0f32, ellipsis: true, ..default });
+        try draw_kbd(f, p, "Ctrl L");
+        try f.end();
+        try f.end();
+        return Ok(());
+    }
+
+    // Standard full-width Navigation Bar (40px)
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: g.nav.x, y: g.nav.y }),
+        width: g.nav.width, height: g.nav.height,
+        dir: 1u8, align: 1u8, gap: 4.0f32,
+        padding: Some(pad(5.0f32, 8.0f32, 5.0f32, 8.0f32)),
+        bg_rgba: nav_bg,
+        ..default
+    });
+    try draw_nav_icon_btn(f, s, p, s.t.back, "Back", ICON_ARROW_LEFT, !can_back, false, false);
+    try draw_nav_icon_btn(f, s, p, s.t.forward, "Forward", ICON_ARROW_RIGHT, !can_fwd, false, false);
+    try draw_nav_icon_btn(f, s, p, s.t.reload, if is_loading { "Stop" } else { "Reload" }, if is_loading { ICON_X } else { ICON_ROTATE_CW }, active_opt == None, false, false);
+
+    // Address capsule
+    let addr_bg = if horiz { p.bg } else { p.panel };
+    try f.begin_styled(UiStyle {
+        flex_grow: 1.0f32, height: 30.0f32, dir: 1u8, align: 1u8, gap: 2.0f32,
+        padding: Some(pad(0.0f32, 6.0f32, 0.0f32, 3.0f32)),
+        bg_rgba: addr_bg,
+        border_rgba: if s.address_focused { p.accent } else { p.line_strong },
+        border_width: 1.0f32,
+        radius: 9.0f32,
+        ..default
+    });
+    if is_http {
+        try f.hover_button_begin(s.t.site_settings, "Site settings", UiStyle {
+            width: 26.0f32, height: 26.0f32, radius: RADIUS_CONTROL, align: 1u8, justify: 1u8, ..default
+        }, p.raised, p.hover);
+        try s.icons.draw(f, ICON_SLIDERS_HORIZONTAL, 15.0f32, p.muted);
+        try f.end();
+    } else {
+        try f.disabled_button_begin(s.t.site_settings, "Site settings", UiStyle {
+            width: 26.0f32, height: 26.0f32, radius: RADIUS_CONTROL, align: 1u8, justify: 1u8, ..default
+        });
+        try s.icons.draw(f, ICON_SLIDERS_HORIZONTAL, 15.0f32, p.subtle);
+        try f.end();
+    }
+    try f.named_input(s.t.address_input, "Address or search", s.address_text.as_slice(), "Search or enter address", None, UiStyle {
+        flex_grow: 1.0f32, height: 28.0f32, padding: Some(pad(6.0f32, 4.0f32, 0.0f32, 4.0f32)),
+        fg_rgba: p.text, placeholder_rgba: Some(p.subtle), font_size: 13.0f32, ..default
+    });
+    try f.end(); // address capsule
+
+    if s.win_sharing {
+        try f.hover_button_begin(s.t.stop_sharing, "Stop sharing", UiStyle {
+            dir: 1u8, height: 28.0f32, pad_x: 10.0f32, gap: 6.0f32, radius: 14.0f32, bg_rgba: 0xad354affu32, align: 1u8, ..default
+        }, 0xc33c52ffu32, 0x992e40ffu32);
+        try s.icons.draw(f, ICON_SQUARE, 10.0f32, 0xffffffffu32);
+        try f.label_styled("Stop sharing", UiStyle { fg_rgba: 0xffffffffu32, font_size: 12.0f32, font_weight: Some(FontWeight.SemiBold), ..default });
+        try f.end();
+    }
+
+    if s.has_cred_proposal {
+        try f.hover_button_begin(s.t.save_password, "Save password?", UiStyle {
+            height: 28.0f32, pad_x: 8.0f32, radius: 7.0f32, align: 1u8, justify: 1u8, ..default
+        }, p.raised, p.hover);
+        try f.label_styled("Save password?", UiStyle { fg_rgba: p.text, font_size: 12.0f32, ..default });
+        try f.end();
+    }
+
+    if s.downloads.len() > 0usize {
+        var dl_active = false;
+        for i in 0usize..s.downloads.len() {
+            if str_eq(s.downloads.at[i].status.as_slice(), "Downloading") { dl_active = true; break; }
+        }
+        try draw_nav_icon_btn(f, s, p, s.t.downloads_btn, "Downloads", ICON_DOWNLOAD, false, s.panel == PANEL_DOWNLOADS, dl_active);
+    }
+
+    let custom_proxy = !s.proxy_profile.is_empty() && !str_eq(s.proxy_profile.as_slice(), "direct") && !str_eq(s.proxy_profile.as_slice(), "system");
+    try draw_nav_icon_btn(f, s, p, s.t.proxy_btn, "Proxy switcher", ICON_GLOBE, is_priv, s.panel == PANEL_PROXY, custom_proxy);
+    try draw_nav_icon_btn(f, s, p, s.t.vsr_btn, "Video Super Resolution", ICON_SPARKLES, false, s.panel == PANEL_VSR, s.vsr_active && s.vsr_mode != 0u8);
+    try draw_nav_icon_btn(f, s, p, s.t.menu_btn, "Menu", ICON_MENU, false, s.panel == PANEL_MENU, false);
+    try f.end();
+
+    // 1px nav hairline
+    let line_y = if s.is_bottom_address() { g.nav.y } else { g.nav.y + g.nav.height - 1.0f32 };
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: g.nav.x, y: line_y }),
+        width: g.nav.width, height: 1.0f32, bg_rgba: p.line, ..default
+    });
+    try f.end();
+    return Ok(());
+}
+
+fn draw_nav_icon_btn(f: Frame, s: ChromeState, p: Palette, tgt: Target, name: Slice[u8], icon_id: usize, disabled: bool, active: bool, dot: bool) -> Result[(), UiError] can(Alloc, Ffi) {
+    if disabled {
+        try f.disabled_button_begin(tgt, name, UiStyle {
+            width: 28.0f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8, ..default
+        });
+        try s.icons.draw(f, icon_id, 17.0f32, (p.muted & 0xffffff00u32) | 0x57u32);
+        try f.end();
+        return Ok(());
+    }
+    try f.hover_button_begin(tgt, name, UiStyle {
+        width: 28.0f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8,
+        bg_rgba: if active { p.hover } else { 0u32 }, ..default
+    }, p.raised, p.hover);
+    try s.icons.draw(f, icon_id, 17.0f32, if active { p.text } else { p.muted });
+    if dot {
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: 20.0f32, y: 20.0f32 }),
+            width: 5.0f32, height: 5.0f32, radius: 3.0f32, bg_rgba: p.accent, ..default
+        });
+        try f.end();
+    }
+    try f.end();
+    return Ok(());
+}
+
+fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeom, now_ns: u64) -> Result[(), UiError] can(Alloc, Ffi) {
+    let sw = g.tabs.width;
+    let tx = g.tabs.x;
+    let ty = g.tabs.y;
+    let th = g.tabs.height;
+
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: tx, y: ty }),
+        width: sw, height: th,
+        bg_rgba: p.bg,
+        shadow: if s.auto_hide { Some(p.shadow_popover) } else { None },
+        clip: true,
+        ..default
+    });
+
+    // Optional CSD controls when clientFrame enabled and not compact
+    var cur_y = ty;
+    if s.win_client_frame && !s.is_compact() && s.is_bottom_address() {
+        try render_csd_strip(f, s, p);
+        cur_y = cur_y + 32.0f32;
+    }
+
+    // Count pinned tabs
+    var pin_count = 0usize;
+    for i in 0usize..s.tabs.len() {
+        if s.tabs.at[i].pinned { pin_count = pin_count + 1usize; }
+    }
+
+    // Scrollable tab list region
+    let ws_h = if s.workspaces.len() > 0usize { 45.0f32 } else { 0.0f32 };
+    let list_h = if th > ws_h { th - ws_h } else { 0.0f32 };
+    try f.scroll_begin(s.t.tab_list_scroll, UiStyle {
+        flex_grow: 1.0f32,
+        height: list_h,
+        padding: Some(pad(2.0f32, 0.0f32, 4.0f32, 0.0f32)),
+        gap: 2.0f32,
+        overlay_scrollbar: true,
+        scrollbar_rgba: Some(if p.dark { 0xffffff29u32 } else { 0x0000002eu32 }),
+        ..default
+    });
+    cur_y = cur_y + 2.0f32;
+
+    // Pinned tabs balanced grid
+    if pin_count > 0usize {
+        let inner_w = if sw > 12.0f32 { sw - 12.0f32 } else { 32.0f32 };
+        let cap_f = (inner_w + 6.0f32) / 34.0f32;
+        var cap = cap_f as usize;
+        if cap < 1usize { cap = 1usize; }
+        if cap > 6usize { cap = 6usize; }
+        let rows = (pin_count + cap - 1usize) / cap;
+        let cols = (pin_count + rows - 1usize) / rows;
+        let pin_w = (inner_w - ((cols - 1usize) as f32) * 6.0f32) / (cols as f32);
+
+        try f.begin_styled(UiStyle {
+            padding: Some(pad(4.0f32, TAB_RAIL_INSET, 8.0f32, TAB_RAIL_INSET)),
+            gap: 6.0f32,
+            ..default
+        });
+        cur_y = cur_y + 4.0f32;
+        var p_idx = 0usize;
+        for row in 0usize..rows {
+            let row_cnt = (pin_count / rows) + (if row < (pin_count % rows) { 1usize } else { 0usize });
+            try f.begin_styled(UiStyle { dir: 1u8, gap: 6.0f32, height: PIN_ROW_HEIGHT, ..default });
+            var col_i = 0usize;
+            for i in 0usize..s.tabs.len() {
+                if !s.tabs.at[i].pinned { continue; }
+                if p_idx >= row * ((pin_count + rows - 1usize) / rows) && col_i < row_cnt {
+                    // Check exact pinned index
+                }
+                // Linear pass matching row slice
+                p_idx = p_idx + 1usize;
+            }
+            // Simpler exact row slice:
+            var seen = 0usize;
+            var row_start = 0usize;
+            for r0 in 0usize..row { row_start = row_start + (pin_count / rows) + (if r0 < (pin_count % rows) { 1usize } else { 0usize }); }
+            for i in 0usize..s.tabs.len() {
+                if !s.tabs.at[i].pinned { continue; }
+                if seen >= row_start && seen < row_start + row_cnt {
+                    let c_idx = seen - row_start;
+                    let active = str_eq(s.tabs.at[i].id.as_slice(), s.active_tab_id.as_slice());
+                    let r_w = (inner_w - ((row_cnt - 1usize) as f32) * 6.0f32) / (row_cnt as f32);
+                    s.tabs.at[i].rect = Rect {
+                        x: tx + TAB_RAIL_INSET + (c_idx as f32) * (r_w + 6.0f32),
+                        y: cur_y,
+                        width: r_w,
+                        height: PIN_ROW_HEIGHT
+                    };
+                    try f.hover_button_begin(s.tabs.at[i].tab_target, s.tabs.at[i].title.as_slice(), UiStyle {
+                        width: r_w, height: PIN_ROW_HEIGHT, radius: RADIUS_ITEM, align: 1u8, justify: 1u8,
+                        bg_rgba: if active { p.hover } else { p.panel }, ..default
+                    }, p.raised, p.hover);
+                    let drawn = try s.icons.draw_dynamic(f, s.tabs.at[i].favicon_key, 16.0f32, 2.0f32);
+                    if !drawn { try s.icons.draw(f, ICON_FILE, 16.0f32, p.muted); }
+                    try f.end();
+                }
+                seen = seen + 1usize;
+            }
+            try f.end(); // pin row
+            cur_y = cur_y + PIN_ROW_HEIGHT + 6.0f32;
+        }
+        try f.end(); // pinned container
+        // Pinned bottom divider
+        try f.begin_styled(UiStyle {
+            padding: Some(pad(0.0f32, TAB_RAIL_INSET, 8.0f32, TAB_RAIL_INSET)), ..default
+        });
+        try f.begin_styled(UiStyle { height: 1.0f32, bg_rgba: p.line, ..default }); try f.end();
+        try f.end();
+        cur_y = cur_y + 11.0f32;
+    }
+
+    // Regular & Split & Tree tabs
+    var i = 0usize;
+    while i < s.tabs.len() {
+        if s.tabs.at[i].pinned { i = i + 1usize; continue; }
+
+        // Check if this tab is the first member of a split pair (render unified split-tab card)
+        var rendered_split = false;
+        let split_opt = s.split_index_for_tab(i);
+        if let Some(si) = split_opt {
+            let is_first = str_eq(s.splits.at[si].first_tab_id.as_slice(), s.tabs.at[i].id.as_slice());
+            if is_first {
+                let second_opt = s.find_tab_index(s.splits.at[si].second_tab_id.as_slice());
+                if let Some(j) = second_opt {
+                    rendered_split = true;
+                    let card_w = sw - TAB_RAIL_INSET * 2.0f32;
+                    try f.begin_styled(UiStyle {
+                        padding: Some(pad(0.0f32, TAB_RAIL_INSET, 0.0f32, TAB_RAIL_INSET)), ..default
+                    });
+                    try f.begin_styled(UiStyle {
+                        width: card_w, bg_rgba: p.panel, border_rgba: p.line, border_width: 1.0f32,
+                        radius: 9.0f32, clip: true, ..default
+                    });
+                    s.tabs.at[i].rect = Rect { x: tx + TAB_RAIL_INSET, y: cur_y, width: card_w, height: TAB_ROW_HEIGHT };
+                    try render_vertical_tab_row(inout s, f, p, i, card_w, true);
+                    try f.begin_styled(UiStyle { height: 1.0f32, bg_rgba: p.line, ..default }); try f.end();
+                    s.tabs.at[j].rect = Rect { x: tx + TAB_RAIL_INSET, y: cur_y + TAB_ROW_HEIGHT + 1.0f32, width: card_w, height: TAB_ROW_HEIGHT };
+                    try render_vertical_tab_row(inout s, f, p, j, card_w, true);
+                    try f.end();
+                    try f.end();
+                    cur_y = cur_y + TAB_ROW_HEIGHT * 2.0f32 + 5.0f32;
+                }
+            } else {
+                // Second member already rendered inside its split card
+                i = i + 1usize;
+                continue;
+            }
+        }
+
+        if !rendered_split {
+            let is_child = !s.tabs.at[i].parent_id.is_empty();
+            let left_pad = TAB_RAIL_INSET + (if is_child { TAB_CHILD_INDENT } else { 0.0f32 });
+            let row_w = if sw > left_pad + TAB_RAIL_INSET { sw - left_pad - TAB_RAIL_INSET } else { 40.0f32 };
+            s.tabs.at[i].rect = Rect { x: tx + left_pad, y: cur_y, width: row_w, height: TAB_ROW_HEIGHT };
+
+            try f.begin_styled(UiStyle {
+                padding: Some(pad(0.0f32, TAB_RAIL_INSET, 0.0f32, left_pad)),
+                height: TAB_ROW_HEIGHT,
+                ..default
+            });
+            // Crisp tree branch L/T connector lines for child tabs
+            if is_child {
+                let is_end = s.is_group_end(i);
+                let bx = left_pad - 7.0f32;
+                try f.begin_styled(UiStyle {
+                    absolute: Some(Point { x: bx, y: -4.0f32 }),
+                    width: 1.0f32, height: if is_end { 20.0f32 } else { TAB_ROW_HEIGHT + 8.0f32 },
+                    bg_rgba: p.line_strong, ..default
+                });
+                try f.end();
+                try f.begin_styled(UiStyle {
+                    absolute: Some(Point { x: bx, y: 16.0f32 }),
+                    width: 7.0f32, height: 1.0f32, bg_rgba: p.line_strong, ..default
+                });
+                try f.end();
+            }
+            try render_vertical_tab_row(inout s, f, p, i, row_w, false);
+            try f.end();
+            cur_y = cur_y + TAB_ROW_HEIGHT + 2.0f32;
+        }
+        i = i + 1usize;
+    }
+
+    // "+ New tab" button
+    try f.begin_styled(UiStyle { padding: Some(pad(4.0f32, TAB_RAIL_INSET, 4.0f32, TAB_RAIL_INSET)), ..default });
+    try f.hover_button_begin(s.t.new_tab_btn, "New tab", UiStyle {
+        dir: 1u8, height: TAB_ROW_HEIGHT, align: 1u8, gap: 8.0f32, pad_x: 8.0f32, radius: RADIUS_ITEM, ..default
+    }, p.tab_hover, p.hover);
+    try s.icons.draw(f, ICON_PLUS, 16.0f32, p.muted);
+    try f.label_styled("New tab", UiStyle { fg_rgba: p.muted, font_size: 13.0f32, ..default });
+    try f.end();
+    try f.end();
+
+    try f.scroll_end(); // tab_list_scroll
+
+    // Bottom workspace switcher bar
+    if s.workspaces.len() > 0usize {
+        var ws_idx: usize = 0usize;
+        for wi in 0usize..s.workspaces.len() {
+            if str_eq(s.workspaces.at[wi].id.as_slice(), s.active_workspace_id.as_slice()) {
+                ws_idx = wi;
+                break;
+            }
+        }
+        let ws_col = workspace_tone(s.workspaces.at[ws_idx].color.as_slice());
+        try f.begin_styled(UiStyle { height: 1.0f32, bg_rgba: p.line, ..default }); try f.end();
+        try f.begin_styled(UiStyle { padding: Some(pad(6.0f32, TAB_RAIL_INSET, 6.0f32, TAB_RAIL_INSET)), ..default });
+        try f.hover_button_begin(s.t.workspace_btn, s.workspaces.at[ws_idx].name.as_slice(), UiStyle {
+            dir: 1u8, height: 32.0f32, align: 1u8, gap: 8.0f32, pad_x: 9.0f32, radius: RADIUS_ITEM,
+            bg_rgba: if s.panel == PANEL_WORKSPACES { p.raised } else { 0u32 }, ..default
+        }, p.raised, p.hover);
+        try s.icons.draw(f, ICON_LAYERS, 16.0f32, ws_col);
+        try f.label_styled(s.workspaces.at[ws_idx].name.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 13.0f32, font_weight: Some(FontWeight.Medium), flex_grow: 1.0f32, ellipsis: true, ..default });
+        try s.icons.draw(f, ICON_CHEVRON_DOWN, 14.0f32, p.muted);
+        try f.end();
+        try f.end();
+    }
+
+    try f.end(); // sidebar container
+    return Ok(());
+}
+
+fn render_vertical_tab_row(inout s: ChromeState, f: Frame, p: Palette, idx: usize, row_w: f32, in_split: bool) -> Result[(), UiError] can(Alloc, Ffi) {
+    let active = str_eq(s.tabs.at[idx].id.as_slice(), s.active_tab_id.as_slice());
+    let is_drop = s.drag_active && str_eq(s.tabs.at[idx].id.as_slice(), s.drag_drop_target_id.as_slice());
+    let bg = if is_drop && s.drag_drop_mode == 2u8 { p.accent_soft } else if active { p.raised } else { 0u32 };
+    let fg = if active { p.text } else { p.muted };
+
+    try f.hover_group_begin(UiStyle {
+        dir: 1u8, width: row_w, height: TAB_ROW_HEIGHT, align: 1u8,
+        radius: if in_split { 0.0f32 } else { RADIUS_ITEM },
+        bg_rgba: bg,
+        border_rgba: if is_drop && s.drag_drop_mode == 2u8 { p.accent } else { 0u32 },
+        border_width: if is_drop && s.drag_drop_mode == 2u8 { 1.5f32 } else { 0.0f32 },
+        ..default
+    }, if active { p.raised } else { p.tab_hover });
+
+    // Drop line before/after
+    if is_drop && (s.drag_drop_mode == 1u8 || s.drag_drop_mode == 3u8) {
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: 4.0f32, y: if s.drag_drop_mode == 1u8 { 0.0f32 } else { TAB_ROW_HEIGHT - 2.0f32 } }),
+            width: row_w - 8.0f32, height: 2.0f32, bg_rgba: p.accent, ..default
+        });
+        try f.end();
+    }
+
+    try f.button_begin(s.tabs.at[idx].tab_target, s.tabs.at[idx].title.as_slice(), UiStyle {
+        dir: 1u8, flex_grow: 1.0f32, height: TAB_ROW_HEIGHT, align: 1u8, gap: 8.0f32,
+        padding: Some(pad(0.0f32, 4.0f32, 0.0f32, 8.0f32)), clip: true, ..default
+    });
+    let drawn = try s.icons.draw_dynamic(f, s.tabs.at[idx].favicon_key, 16.0f32, 2.0f32);
+    if !drawn { try s.icons.draw(f, ICON_FILE, 16.0f32, p.muted); }
+    if s.tabs.at[idx].title.is_empty() {
+        try f.label_styled("New tab", UiStyle { fg_rgba: fg, font_size: 13.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
+    } else {
+        try f.label_styled(s.tabs.at[idx].title.as_slice(), UiStyle { fg_rgba: fg, font_size: 13.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
+    }
+    if s.tabs.at[idx].muted {
+        try s.icons.draw(f, ICON_VOLUME_X, 13.0f32, p.muted);
+    } else if s.tabs.at[idx].audible {
+        try s.icons.draw(f, ICON_VOLUME_2, 13.0f32, p.muted);
+    }
+    try f.end();
+
+    try f.hover_button_begin(s.tabs.at[idx].close_target, "Close tab", UiStyle {
+        width: 22.0f32, height: 22.0f32, radius: 5.0f32, align: 1u8, justify: 1u8, ..default
+    }, p.close_hover, p.hover);
+    try s.icons.draw(f, ICON_X, 13.0f32, (p.muted & 0xffffff00u32) | 0xb3u32);
+    try f.end();
+    // 4px trailing margin
+    try f.begin_styled(UiStyle { width: 4.0f32, ..default }); try f.end();
+    try f.end();
+    return Ok(());
+}
+
+fn render_horizontal_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeom, now_ns: u64) -> Result[(), UiError] can(Alloc, Ffi) {
+    let w = g.tabs.width;
+    let h = CLASSIC_TAB_HEIGHT;
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: g.tabs.x, y: g.tabs.y }),
+        width: w, height: h,
+        dir: 1u8, align: 1u8, gap: 4.0f32,
+        padding: Some(pad(0.0f32, 4.0f32, 0.0f32, 12.0f32)),
+        bg_rgba: p.tab_bg,
+        clip: true,
+        ..default
+    });
+
+    // Calculate regular tab width (max 200px, min 112px)
+    var pin_count = 0usize;
+    var reg_count = 0usize;
+    for i in 0usize..s.tabs.len() {
+        if s.tabs.at[i].pinned { pin_count = pin_count + 1usize; } else { reg_count = reg_count + 1usize; }
+    }
+    let reserved = (pin_count as f32) * 44.0f32 + 44.0f32 + (if s.workspaces.len() > 0usize { 120.0f32 } else { 0.0f32 }) + (if s.win_client_frame { 96.0f32 } else { 0.0f32 });
+    let avail = if w > reserved + 16.0f32 { w - reserved - 16.0f32 } else { 200.0f32 };
+    let raw_tw = if reg_count > 0usize { (avail - ((reg_count - 1usize) as f32) * 4.0f32) / (reg_count as f32) } else { 200.0f32 };
+    let tab_w = if raw_tw > 200.0f32 { 200.0f32 } else if raw_tw < 112.0f32 { 112.0f32 } else { raw_tw };
+
+    var cur_x = g.tabs.x + 12.0f32;
+    // Pinned tabs first
+    for i in 0usize..s.tabs.len() {
+        if !s.tabs.at[i].pinned { continue; }
+        let active = str_eq(s.tabs.at[i].id.as_slice(), s.active_tab_id.as_slice());
+        s.tabs.at[i].rect = Rect { x: cur_x, y: g.tabs.y, width: 40.0f32, height: h };
+        try f.hover_button_begin(s.tabs.at[i].tab_target, s.tabs.at[i].title.as_slice(), UiStyle {
+            width: 40.0f32, height: h, align: 1u8, justify: 1u8,
+            radii: Some(radii_top(12.0f32)),
+            bg_rgba: if active { p.tab_surface } else { 0u32 },
+            ..default
+        }, if active { p.tab_surface } else { p.tab_hover }, p.hover);
+        let drawn = try s.icons.draw_dynamic(f, s.tabs.at[i].favicon_key, 16.0f32, 2.0f32);
+        if !drawn { try s.icons.draw(f, ICON_FILE, 16.0f32, p.muted); }
+        try f.end();
+        cur_x = cur_x + 44.0f32;
+    }
+
+    // Regular tabs
+    for i in 0usize..s.tabs.len() {
+        if s.tabs.at[i].pinned { continue; }
+        let active = str_eq(s.tabs.at[i].id.as_slice(), s.active_tab_id.as_slice());
+        s.tabs.at[i].rect = Rect { x: cur_x, y: g.tabs.y, width: tab_w, height: h };
+        try f.hover_group_begin(UiStyle {
+            dir: 1u8, width: tab_w, height: h, align: 1u8,
+            radii: Some(radii_top(12.0f32)),
+            bg_rgba: if active { p.tab_surface } else { 0u32 },
+            border_rgba: if active { p.tab_line } else { 0u32 },
+            border_width: if active { 1.0f32 } else { 0.0f32 },
+            ..default
+        }, if active { p.tab_surface } else { p.tab_hover });
+
+        try f.button_begin(s.tabs.at[i].tab_target, s.tabs.at[i].title.as_slice(), UiStyle {
+            dir: 1u8, flex_grow: 1.0f32, height: h, align: 1u8, gap: 8.0f32,
+            padding: Some(pad(0.0f32, 4.0f32, 0.0f32, 10.0f32)), clip: true, ..default
+        });
+        let drawn = try s.icons.draw_dynamic(f, s.tabs.at[i].favicon_key, 16.0f32, 2.0f32);
+        if !drawn { try s.icons.draw(f, ICON_FILE, 16.0f32, p.muted); }
+        if s.tabs.at[i].title.is_empty() {
+            try f.label_styled("New tab", UiStyle { fg_rgba: if active { p.text } else { p.muted }, font_size: 13.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
+        } else {
+            try f.label_styled(s.tabs.at[i].title.as_slice(), UiStyle { fg_rgba: if active { p.text } else { p.muted }, font_size: 13.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
+        }
+        if s.tabs.at[i].muted { try s.icons.draw(f, ICON_VOLUME_X, 13.0f32, p.muted); }
+        else if s.tabs.at[i].audible { try s.icons.draw(f, ICON_VOLUME_2, 13.0f32, p.muted); }
+        try f.end();
+
+        try f.hover_button_begin(s.tabs.at[i].close_target, "Close tab", UiStyle {
+            width: 22.0f32, height: 22.0f32, radius: 5.0f32, align: 1u8, justify: 1u8, ..default
+        }, p.close_hover, p.hover);
+        try s.icons.draw(f, ICON_X, 13.0f32, (p.muted & 0xffffff00u32) | 0xb3u32);
+        try f.end();
+        try f.begin_styled(UiStyle { width: 6.0f32, ..default }); try f.end();
+        try f.end();
+        cur_x = cur_x + tab_w + 4.0f32;
+    }
+
+    // '+' new tab button
+    try f.hover_button_begin(s.t.new_tab_btn, "New tab", UiStyle {
+        width: 28.0f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8, ..default
+    }, p.raised, p.hover);
+    try s.icons.draw(f, ICON_PLUS, 16.0f32, p.muted);
+    try f.end();
+
+    try f.spacer(1.0f32);
+
+    // Right-aligned workspace switcher
+    if s.workspaces.len() > 0usize {
+        var ws_idx: usize = 0usize;
+        for wi in 0usize..s.workspaces.len() {
+            if str_eq(s.workspaces.at[wi].id.as_slice(), s.active_workspace_id.as_slice()) {
+                ws_idx = wi;
+                break;
+            }
+        }
+        let ws_col = workspace_tone(s.workspaces.at[ws_idx].color.as_slice());
+        try f.begin_styled(UiStyle { width: 1.0f32, height: 14.0f32, bg_rgba: p.tab_line, ..default }); try f.end();
+        try f.hover_button_begin(s.t.workspace_btn, s.workspaces.at[ws_idx].name.as_slice(), UiStyle {
+            dir: 1u8, height: 30.0f32, align: 1u8, gap: 8.0f32, pad_x: 9.0f32, radius: RADIUS_ITEM, ..default
+        }, p.raised, p.hover);
+        try s.icons.draw(f, ICON_LAYERS, 16.0f32, ws_col);
+        try f.label_styled(s.workspaces.at[ws_idx].name.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 13.0f32, font_weight: Some(FontWeight.Medium), ..default });
+        try s.icons.draw(f, ICON_CHEVRON_DOWN, 14.0f32, p.muted);
+        try f.end();
+    }
+
+    if s.win_client_frame {
+        try render_csd_strip(f, s, p);
+    }
+
+    try f.end();
+    return Ok(());
+}
+
+fn render_csd_strip(f: Frame, s: ChromeState, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, gap: 8.0f32, padding: Some(pad(0.0f32, 8.0f32, 0.0f32, 4.0f32)), height: 32.0f32, ..default });
+    let btn_bg = (p.text & 0xffffff00u32) | 0x1cu32;
+    let btn_hv = (p.text & 0xffffff00u32) | 0x35u32;
+    try f.hover_button_begin(s.t.csd_min, "Minimize", UiStyle { width: 20.0f32, height: 20.0f32, radius: 10.0f32, bg_rgba: btn_bg, align: 1u8, justify: 1u8, ..default }, btn_hv, p.press);
+    try s.icons.draw(f, ICON_MINUS, 11.0f32, p.text);
+    try f.end();
+    try f.hover_button_begin(s.t.csd_max, "Maximize", UiStyle { width: 20.0f32, height: 20.0f32, radius: 10.0f32, bg_rgba: btn_bg, align: 1u8, justify: 1u8, ..default }, btn_hv, p.press);
+    try s.icons.draw(f, ICON_SQUARE, 9.0f32, p.text);
+    try f.end();
+    try f.hover_button_begin(s.t.csd_close, "Close", UiStyle { width: 20.0f32, height: 20.0f32, radius: 10.0f32, bg_rgba: btn_bg, align: 1u8, justify: 1u8, ..default }, 0xbe3545ffu32, 0x9c2836ffu32);
+    try s.icons.draw(f, ICON_X, 11.0f32, p.text);
+    try f.end();
+    try f.end();
+    return Ok(());
+}
+
+fn render_find_bar(inout s: ChromeState, f: Frame, p: Palette, content: Rect) -> Result[(), UiError] can(Alloc, Ffi) {
+    let fw = if content.width > 438.0f32 { 410.0f32 } else if content.width > 60.0f32 { content.width - 28.0f32 } else { 200.0f32 };
+    let fx = content.x + content.width - fw - 14.0f32;
+    let fy = content.y + 10.0f32;
+    s.add_overlay(fx - 4.0f32, fy - 4.0f32, fw + 8.0f32, 50.0f32);
+
+    let no_matches = !s.find_query.is_empty() && s.find_total_matches == Some(0u32);
+    var cnt = StrBuf.new();
+    defer (move cnt).dispose();
+    if !s.find_query.is_empty() {
+        if let Some(tot) = s.find_total_matches {
+            if tot == 0u32 { let _ = cnt.push_slice("No matches"); }
+            else {
+                let _ = cnt.push_u64((s.find_current_match + 1u32) as u64);
+                let _ = cnt.push_slice(" / ");
+                let _ = cnt.push_u64(tot as u64);
+            }
+        }
+    }
+
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: fx, y: fy }),
+        width: fw, height: 42.0f32, dir: 1u8, align: 1u8, gap: 3.0f32,
+        padding: Some(pad(5.0f32, 6.0f32, 5.0f32, 6.0f32)),
+        bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32, radius: 12.0f32,
+        shadow: Some(p.shadow_popover), ..default
+    });
+    try f.begin_styled(UiStyle {
+        flex_grow: 1.0f32, height: 30.0f32, dir: 1u8, align: 1u8, gap: 7.0f32, pad_x: 9.0f32,
+        bg_rgba: p.bg, border_rgba: if no_matches { p.error } else { p.accent }, border_width: 1.0f32, radius: 7.0f32, ..default
+    });
+    try s.icons.draw(f, ICON_SEARCH, 14.0f32, p.subtle);
+    try f.named_input(s.t.find_input, "Find in page", s.find_query.as_slice(), "Find in page", None, UiStyle {
+        flex_grow: 1.0f32, height: 28.0f32, padding: Some(pad(6.0f32, 0.0f32, 0.0f32, 0.0f32)),
+        fg_rgba: p.text, placeholder_rgba: Some(p.subtle), font_size: 13.0f32, ..default
+    });
+    if !cnt.is_empty() {
+        try f.label_styled(cnt.as_slice(), UiStyle {
+            fg_rgba: if no_matches { p.error } else { p.subtle }, font_size: 12.0f32, tabular_nums: true, ..default
+        });
+    }
+    try f.end();
+
+    try f.hover_button_begin(s.t.find_prev, "Previous match", UiStyle { width: 28.0f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8, ..default }, p.raised, p.hover);
+    try s.icons.draw(f, ICON_CHEVRON_UP, 15.0f32, p.muted);
+    try f.end();
+    try f.hover_button_begin(s.t.find_next, "Next match", UiStyle { width: 28.0f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8, ..default }, p.raised, p.hover);
+    try s.icons.draw(f, ICON_CHEVRON_DOWN, 15.0f32, p.muted);
+    try f.end();
+    try f.hover_button_begin(s.t.find_case, "Match case", UiStyle {
+        width: 28.0f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8,
+        bg_rgba: if s.find_case_sensitive { p.accent_soft } else { 0u32 }, ..default
+    }, p.raised, p.hover);
+    try f.label_styled("Aa", UiStyle { fg_rgba: if s.find_case_sensitive { p.accent_text } else { p.muted }, font_size: 12.0f32, font_weight: Some(FontWeight.SemiBold), ..default });
+    try f.end();
+    try f.begin_styled(UiStyle { width: 1.0f32, height: 16.0f32, bg_rgba: p.line, ..default }); try f.end();
+    try f.hover_button_begin(s.t.find_close, "Close find", UiStyle { width: 28.0f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8, ..default }, p.raised, p.hover);
+    try s.icons.draw(f, ICON_X, 14.0f32, p.muted);
+    try f.end();
+    try f.end();
+    return Ok(());
+}

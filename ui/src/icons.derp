@@ -1,0 +1,140 @@
+import std.alloc.vec.{Vec, LinearVec};
+import std.core.storage.{Unstored};
+import rune.{Frame, UiStyle, UiError, ImageHandle};
+import icon_data.{ICON_SIZE, ICON_STRIDE, ICON_COUNT, ICON_ALPHA_ATLAS};
+
+pub linear struct ImageSlot {
+    pub key: u64,
+    pub handle: ImageHandle,
+}
+impl ImageSlot {
+    pub fn dispose(own self) can(Alloc) {
+        let ImageSlot { key: _, handle } = move self;
+        (move handle).dispose();
+    }
+}
+
+pub linear struct IconBank {
+    icons: LinearVec[ImageHandle],
+    dynamic: LinearVec[ImageSlot],
+}
+
+impl IconBank {
+    pub fn new() -> Result[IconBank, UiError] can(Alloc) {
+        var icons = LinearVec::[ImageHandle].new();
+        errdefer (move icons).dispose();
+        let px_per_icon = ICON_STRIDE;
+        let stride = (ICON_SIZE as usize) * 4usize;
+        for idx in 0usize..ICON_COUNT {
+            var rgba = try Vec::[u8].filled(px_per_icon * 4usize, 0u8) else |e| return Err(UiError.Native);
+            let src_base = idx * px_per_icon;
+            let dst = rgba.as_mut_slice();
+            for p in 0usize..px_per_icon {
+                let a = ICON_ALPHA_ATLAS[src_base + p];
+                if a != 0u8 {
+                    let o = p * 4usize;
+                    dst[o] = 255u8;
+                    dst[o + 1usize] = 255u8;
+                    dst[o + 2usize] = 255u8;
+                    dst[o + 3usize] = a;
+                }
+            }
+            let handle = ImageHandle.new(ICON_SIZE, ICON_SIZE, stride, move rgba)
+                ?? return Err(UiError.Native);
+            match icons.push(move handle) {
+                Ok(_) => {},
+                Err(e) => {
+                    let Unstored { item, reason: _ } = move e;
+                    (move item).dispose();
+                    return Err(UiError.Native);
+                },
+            }
+        }
+        return Ok(IconBank { icons: move icons, dynamic: LinearVec::[ImageSlot].new() });
+    }
+
+    pub fn dispose(own self) can(Alloc) {
+        let IconBank { icons, dynamic } = move self;
+        (move icons).dispose();
+        (move dynamic).dispose();
+    }
+
+    pub fn draw(self, f: Frame, id: usize, size: f32, tint: u32) -> Result[(), UiError] can(Alloc, Ffi) {
+        if id >= self.icons.len() { return Ok(()); }
+        let h = self.icons.at[id].clone() ?? return Err(UiError.Native);
+        defer (move h).dispose();
+        return f.image_handle(h, 0u8, UiStyle {
+            width: size,
+            height: size,
+            image_tint: Some(tint),
+            image_contain: true,
+            ..default
+        });
+    }
+
+    pub fn set_dynamic(inout self, key: u64, w: u32, h: u32, rgba: Slice[u8]) -> Result[(), UiError] can(Alloc) {
+        let stride = (w as usize) * 4usize;
+        if w == 0u32 || h == 0u32 || rgba.len() < stride * (h as usize) {
+            return Err(UiError.Invalid);
+        }
+        var copy = try Vec::[u8].filled(stride * (h as usize), 0u8) else |e| return Err(UiError.Native);
+        let dst = copy.as_mut_slice();
+        for i in 0usize..dst.len() { dst[i] = rgba[i]; }
+        let handle = ImageHandle.new(w, h, stride, move copy) ?? return Err(UiError.Invalid);
+        for i in 0usize..self.dynamic.len() {
+            if self.dynamic.at[i].key == key {
+                if let Some(old) = self.dynamic.swap_remove(i) {
+                    (move old).dispose();
+                }
+                break;
+            }
+        }
+        match self.dynamic.push(ImageSlot { key: key, handle: move handle }) {
+            Ok(_) => {},
+            Err(e) => {
+                let Unstored { item, reason: _ } = move e;
+                (move item).dispose();
+                return Err(UiError.Native);
+            },
+        }
+        return Ok(());
+    }
+
+    pub fn remove_dynamic(inout self, key: u64) can(Alloc) {
+        for i in 0usize..self.dynamic.len() {
+            if self.dynamic.at[i].key == key {
+                if let Some(old) = self.dynamic.swap_remove(i) {
+                    (move old).dispose();
+                }
+                return;
+            }
+        }
+    }
+
+    pub fn has_dynamic(self, key: u64) -> bool {
+        if key == 0u64 { return false; }
+        for i in 0usize..self.dynamic.len() {
+            if self.dynamic.at[i].key == key { return true; }
+        }
+        return false;
+    }
+
+    pub fn draw_dynamic(self, f: Frame, key: u64, size: f32, radius: f32) -> Result[bool, UiError] can(Alloc, Ffi) {
+        if key == 0u64 { return Ok(false); }
+        for i in 0usize..self.dynamic.len() {
+            if self.dynamic.at[i].key == key {
+                let h = self.dynamic.at[i].handle.clone() ?? return Err(UiError.Native);
+                defer (move h).dispose();
+                try f.image_handle(h, 0u8, UiStyle {
+                    width: size,
+                    height: size,
+                    radius: radius,
+                    image_contain: true,
+                    ..default
+                });
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+}

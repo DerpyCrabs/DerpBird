@@ -2,14 +2,15 @@
 
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
-#include <LibURL/Parser.h>
+#include <QEvent>
+#include <QPointer>
 #include <UI/Qt/BrowserWindow.h>
+#include <UI/Qt/DerpBirdRuneWidget.h>
 #include <UI/Qt/RemoteDownloads.h>
 #include <UI/Qt/Tab.h>
 #include <UI/Qt/TabBar.h>
-#include <UI/Qt/WebContentView.h>
-#include <QEvent>
 #include <UI/Qt/Theme.h>
+#include <UI/Qt/WebContentView.h>
 
 namespace Ladybird {
 
@@ -27,6 +28,11 @@ public:
         });
     }
 
+    ~DerpBirdAppDownloads() override
+    {
+        detach_overlay();
+    }
+
 private:
     void download_added(RemoteDownloads::Download const& file) override
     {
@@ -35,34 +41,19 @@ private:
             return;
         m_visible.append(file.id);
         if (!m_surface) {
-            WebContentViewInitialState initial;
-            initial.is_private = m_window.is_private();
-            initial.display_id = m_window.display_id();
-            initial.maximum_frames_per_second = m_window.refresh_rate();
-            m_surface = new WebContentView(&m_host, {}, initial);
+            m_surface = new DerpBirdRuneWidget(DerpBirdRuneWidget::KIND_APP_DOWNLOADS, &m_host);
             m_surface->setFocusPolicy(Qt::ClickFocus);
-            m_surface->set_transparent_background(true);
-            m_surface->show_in_page_host_of_its_own();
-            m_surface->on_derpbird_request = [this](JsonValue const& data, auto done) {
-                auto type = data.as_object().get_string("type"sv);
-                if (type == "devtools.bootstrap"sv) {
-                    done(JsonValue("app-downloads"_string));
-                } else if (type == "downloads.ready"sv) {
-                    m_ready = true;
-                    done(JsonValue {});
-                    publish();
-                } else if (type == "downloads.dismiss"sv) {
-                    auto id = data.as_object().get_string("id"sv);
+            m_surface->setAttribute(Qt::WA_TranslucentBackground, true);
+            m_surface->on_command = [this](JsonObject const& data) {
+                auto type = data.get_string("type"sv);
+                if (type == "downloads.dismiss"sv) {
+                    auto id = data.get_string("id"sv);
                     if (id.has_value()) {
                         if (auto number = id->to_number<u64>(); number.has_value())
                             dismiss(*number);
                     }
-                    done(JsonValue {});
-                } else {
-                    done(Error::from_string_literal("Unknown download notification command"));
                 }
             };
-            m_surface->load(URL::Parser::basic_parse("about:derpbird"sv).release_value());
         }
         layout();
         publish();
@@ -86,7 +77,7 @@ private:
 
     void publish()
     {
-        if (!m_ready)
+        if (!m_surface)
             return;
         JsonArray rows;
         using Status = WebView::FileDownloader::DownloadStatus;
@@ -112,7 +103,8 @@ private:
         JsonObject state;
         state.set("rows"sv, move(rows));
         state.set("theme"sv, Theme::is_dark() ? "dark"sv : "light"sv);
-        m_surface->send_derpbird_shell_message("derpbird.snapshot"_string, move(state));
+        auto serialized = state.serialized();
+        m_surface->push_json_now(9u, serialized);
     }
 
     bool eventFilter(QObject* object, QEvent* event) override
@@ -122,12 +114,19 @@ private:
         return false;
     }
 
+    void detach_overlay()
+    {
+        if (m_overlay_view && m_surface)
+            m_overlay_view->remove_floating_surface(*m_surface);
+        m_overlay_view = nullptr;
+    }
+
     void layout()
     {
         if (!m_surface)
             return;
         if (m_visible.is_empty()) {
-            m_surface->set_compositing_above(nullptr);
+            detach_overlay();
             m_surface->hide();
             return;
         }
@@ -135,16 +134,22 @@ private:
         int height = qBound(1, static_cast<int>(m_visible.size()) * 76, qMax(1, m_host.height() - 16));
         m_surface->setGeometry(qMax(0, m_host.width() - width - 8), 8, width, height);
         auto* tab = m_window.current_tab();
-        m_surface->set_compositing_above(tab && tab->is_loaded() ? &tab->view() : nullptr);
+        auto* view = tab && tab->is_loaded() ? &tab->view() : nullptr;
+        if (view != m_overlay_view) {
+            detach_overlay();
+            m_overlay_view = view;
+            if (m_overlay_view)
+                m_overlay_view->add_floating_surface(*m_surface);
+        }
         m_surface->show();
         m_surface->raise();
     }
 
     BrowserWindow& m_window;
     QWidget& m_host;
-    WebContentView* m_surface { nullptr };
+    DerpBirdRuneWidget* m_surface { nullptr };
+    QPointer<WebContentView> m_overlay_view;
     Vector<u64> m_visible;
-    bool m_ready { false };
 };
 
 }

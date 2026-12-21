@@ -1,0 +1,475 @@
+import std.alloc.str.{StrBuf};
+import std.core.registration.{Target};
+import rune.{Frame, UiStyle, UiError};
+import rune.scene.{Point, FontWeight};
+import theme.{Palette, pad, RADIUS_SURFACE, RADIUS_ITEM, RADIUS_CONTROL, RADIUS_INPUT, parse_hex_color};
+import chrome_state.{ChromeState, str_eq, str_starts_with, str_contains_ci, format_bytes_short};
+import icon_data.{ICON_X, ICON_ARROW_LEFT, ICON_CHEVRON_DOWN, ICON_CHECK};
+
+fn draw_button(f: Frame, p: Palette, tgt: Target, label: Slice[u8], variant: u8, disabled: bool) -> Result[(), UiError] can(Alloc, Ffi) {
+    // variant: 0=default, 1=primary, 2=ghost
+    let bg = if variant == 1u8 { p.primary_btn_bg } else if variant == 2u8 { 0u32 } else { p.raised };
+    let hv = if variant == 1u8 { p.primary_btn_hover } else { p.hover };
+    let fg = if disabled { p.subtle } else if variant == 1u8 { p.primary_btn_fg } else { p.text };
+    let border = if variant == 0u8 { p.line_strong } else { 0u32 };
+    if disabled {
+        try f.disabled_button_begin(tgt, label, UiStyle {
+            height: 32.0f32, pad_x: 13.0f32, radius: 7.0f32, bg_rgba: bg,
+            border_rgba: border, border_width: if variant == 0u8 { 1.0f32 } else { 0.0f32 },
+            align: 1u8, justify: 1u8, ..default
+        });
+    } else {
+        try f.hover_button_begin(tgt, label, UiStyle {
+            height: 32.0f32, pad_x: 13.0f32, radius: 7.0f32, bg_rgba: bg,
+            border_rgba: border, border_width: if variant == 0u8 { 1.0f32 } else { 0.0f32 },
+            align: 1u8, justify: 1u8, ..default
+        }, hv, p.press);
+    }
+    try f.label_styled(label, UiStyle {
+        fg_rgba: fg, font_size: 13.0f32,
+        font_weight: Some(if variant == 1u8 { FontWeight.SemiBold } else { FontWeight.Medium }), ..default
+    });
+    try f.end();
+    return Ok(());
+}
+
+pub fn render_dialogs(inout s: ChromeState, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    // 1. Native Shell Dialog (alert, confirm, prompt, leave, window-close, permission, bookmark, color, date/time, processes, http-auth, external, downloads)
+    if !s.dlg_id.is_empty() {
+        s.capture_input = true;
+        s.add_overlay(0.0f32, 0.0f32, s.width, s.height);
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: 0.0f32, y: 0.0f32 }),
+            width: s.width, height: s.height, bg_rgba: p.backdrop, ..default
+        });
+        try f.end();
+
+        let kind = s.dlg_kind.as_slice();
+        if str_eq(kind, "http-auth") {
+            try render_http_auth(inout s, f, p);
+            return Ok(());
+        }
+
+        let is_bm = str_starts_with(kind, "bookmark");
+        let is_proc = str_eq(kind, "processes");
+        let is_perm = str_eq(kind, "permission");
+        let is_color = str_eq(kind, "color");
+        let is_prompt = str_eq(kind, "prompt");
+        let is_date = str_eq(kind, "date") || str_eq(kind, "datetime-local") || str_eq(kind, "time") || str_eq(kind, "week") || str_eq(kind, "month");
+        let is_closing = str_eq(kind, "window-close");
+        let is_leaving = str_eq(kind, "leave");
+
+        let dw = if is_proc { 680.0f32 } else if is_bm { 440.0f32 } else { 400.0f32 };
+        let eff_w = if s.width > dw + 32.0f32 { dw } else { s.width - 32.0f32 };
+        let est_h = if is_proc { 420.0f32 } else if is_bm { 246.0f32 } else if is_perm { 260.0f32 } else if is_color { 240.0f32 } else { 152.0f32 };
+        let dx = (s.width - eff_w) * 0.5f32;
+        let dy = if s.height > est_h + 32.0f32 { (s.height - est_h) * 0.5f32 } else { 16.0f32 };
+
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: dx, y: dy }),
+            width: eff_w, align: 3u8, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+            radius: RADIUS_SURFACE, pad_x: 18.0f32, pad_y: 16.0f32, gap: 10.0f32,
+            shadow: Some(p.shadow_dialog), ..default
+        });
+
+        // Heading
+        let heading = if is_closing { "Close this window?" } else if is_leaving { "Leave this page?" } else { s.dlg_title.as_slice() };
+        try f.label_styled(heading, UiStyle { fg_rgba: p.text, font_size: 16.0f32, font_weight: Some(FontWeight.SemiBold), ..default });
+
+        if is_closing || is_leaving {
+            try f.label_styled(s.dlg_title.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 13.0f32, ..default });
+        }
+        if !s.dlg_message.is_empty() {
+            try f.label_styled(s.dlg_message.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 13.0f32, line_height: 20.0f32, ..default });
+        }
+
+        // Bookmark editor fields
+        if is_bm {
+            try f.begin_styled(UiStyle { align: 3u8, gap: 8.0f32, padding: Some(pad(2.0f32, 0.0f32, 2.0f32, 0.0f32)), ..default });
+            // Name
+            try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, gap: 12.0f32, ..default });
+            try f.label_styled("Name", UiStyle { width: 46.0f32, fg_rgba: p.muted, font_size: 13.0f32, ..default });
+            try f.named_input(s.t.dlg_bm_name, "Bookmark name", s.dlg_bm_name.as_slice(), "Name", None, UiStyle {
+                flex_grow: 1.0f32, height: 32.0f32, padding: Some(pad(7.0f32, 10.0f32, 0.0f32, 10.0f32)), bg_rgba: p.bg, fg_rgba: p.text,
+                border_rgba: p.control_edge, border_width: 1.0f32, focus_rgba: Some(p.accent), radius: RADIUS_INPUT, font_size: 13.0f32, ..default
+            });
+            try f.end();
+            // URL
+            try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, gap: 12.0f32, ..default });
+            try f.label_styled("URL", UiStyle { width: 46.0f32, fg_rgba: p.muted, font_size: 13.0f32, ..default });
+            try f.named_input(s.t.dlg_bm_url, "Bookmark URL", s.dlg_bm_url.as_slice(), "https://", None, UiStyle {
+                flex_grow: 1.0f32, height: 32.0f32, padding: Some(pad(7.0f32, 10.0f32, 0.0f32, 10.0f32)), bg_rgba: p.bg, fg_rgba: p.text,
+                border_rgba: p.control_edge, border_width: 1.0f32, focus_rgba: Some(p.accent), radius: RADIUS_INPUT, font_size: 13.0f32, ..default
+            });
+            try f.end();
+            // Folder selector
+            if s.dlg_bm_folders.len() > 0usize {
+                var cur_fidx: usize = 0usize;
+                for fi in 0usize..s.dlg_bm_folders.len() {
+                    if str_eq(s.dlg_bm_folders.at[fi].id.as_slice(), s.dlg_bm_folder_id.as_slice()) {
+                        cur_fidx = fi;
+                        break;
+                    }
+                }
+                try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, gap: 12.0f32, ..default });
+                try f.label_styled("Folder", UiStyle { width: 46.0f32, fg_rgba: p.muted, font_size: 13.0f32, ..default });
+                try f.hover_button_begin(s.t.dlg_bm_folder, "Bookmark folder", UiStyle {
+                    flex_grow: 1.0f32, height: 32.0f32, dir: 1u8, align: 1u8, justify: 3u8, pad_x: 10.0f32,
+                    bg_rgba: p.bg, border_rgba: p.control_edge, border_width: 1.0f32, radius: RADIUS_INPUT, ..default
+                }, p.raised, p.hover);
+                try f.label_styled(s.dlg_bm_folders.at[cur_fidx].name.as_slice(), UiStyle { fg_rgba: p.text, font_size: 13.0f32, ellipsis: true, ..default });
+                try s.icons.draw(f, ICON_CHEVRON_DOWN, 14.0f32, p.muted);
+                try f.end();
+                try f.end();
+            }
+            try f.end();
+        }
+
+        // Color swatch + hex input
+        if is_color {
+            let preview_col = parse_hex_color(s.dlg_value.as_slice(), 0x68b9ffffu32);
+            try f.begin_styled(UiStyle {
+                height: 44.0f32, radius: 7.0f32, bg_rgba: preview_col,
+                border_rgba: p.line, border_width: 1.0f32, ..default
+            });
+            try f.end();
+        }
+
+        // Prompt / Color / Date input
+        if is_prompt || is_color || is_date {
+            try f.named_input(s.t.dlg_input, "Response", s.dlg_value.as_slice(), if is_color { "#68b9ff" } else { "" }, None, UiStyle {
+                height: 36.0f32, padding: Some(pad(9.0f32, 10.0f32, 0.0f32, 10.0f32)), bg_rgba: p.bg, fg_rgba: p.text,
+                border_rgba: p.control_edge, border_width: 1.0f32, focus_rgba: Some(p.accent), radius: RADIUS_INPUT, font_size: 13.0f32, ..default
+            });
+        }
+
+        // Process table
+        if is_proc {
+            try f.begin_styled(UiStyle {
+                align: 3u8, bg_rgba: p.bg, border_rgba: p.line, border_width: 1.0f32, radius: 10.0f32,
+                max_height: Some(280.0f32), clip: true, ..default
+            });
+            try f.begin_styled(UiStyle { dir: 1u8, height: 32.0f32, align: 1u8, pad_x: 12.0f32, ..default });
+            try f.label_styled("Task", UiStyle { flex_grow: 1.0f32, fg_rgba: p.muted, font_size: 11.5f32, font_weight: Some(FontWeight.SemiBold), ..default });
+            try f.label_styled("PID", UiStyle { width: 68.0f32, fg_rgba: p.muted, font_size: 11.5f32, font_weight: Some(FontWeight.SemiBold), ..default });
+            try f.label_styled("Memory", UiStyle { width: 84.0f32, fg_rgba: p.muted, font_size: 11.5f32, font_weight: Some(FontWeight.SemiBold), ..default });
+            try f.end();
+            try f.begin_styled(UiStyle { height: 1.0f32, bg_rgba: p.line, ..default }); try f.end();
+            for pi in 0usize..s.dlg_processes.len() {
+                var pid_s = StrBuf.new();
+                defer (move pid_s).dispose();
+                let _ = pid_s.push_i64(s.dlg_processes.at[pi].pid);
+                var mem_s = StrBuf.new();
+                defer (move mem_s).dispose();
+                format_bytes_short(s.dlg_processes.at[pi].bytes, inout mem_s);
+                try f.hover_button_begin(s.dlg_processes.at[pi].target, s.dlg_processes.at[pi].name.as_slice(), UiStyle {
+                    dir: 1u8, height: 34.0f32, align: 1u8, pad_x: 12.0f32,
+                    bg_rgba: if s.dlg_processes.at[pi].selected { p.accent_soft } else { 0u32 }, ..default
+                }, p.tab_hover, p.hover);
+                try f.label_styled(s.dlg_processes.at[pi].name.as_slice(), UiStyle { flex_grow: 1.0f32, fg_rgba: p.text, font_size: 13.0f32, ellipsis: true, ..default });
+                try f.label_styled(pid_s.as_slice(), UiStyle { width: 68.0f32, fg_rgba: p.muted, font_size: 12.0f32, tabular_nums: true, ..default });
+                try f.label_styled(mem_s.as_slice(), UiStyle { width: 84.0f32, fg_rgba: p.muted, font_size: 12.0f32, tabular_nums: true, ..default });
+                try f.end();
+            }
+            try f.end();
+        }
+
+        // Permission choices
+        if is_perm {
+            try f.begin_styled(UiStyle {
+                bg_rgba: p.bg, border_rgba: p.line, border_width: 1.0f32, radius: 12.0f32,
+                pad_x: 5.0f32, pad_y: 5.0f32, gap: 2.0f32, ..default
+            });
+            if s.dlg_once {
+                try f.hover_button_begin(s.t.dlg_perm_once, "Allow this time", UiStyle {
+                    height: 36.0f32, pad_x: 12.0f32, radius: RADIUS_ITEM, align: 1u8, ..default
+                }, p.raised, p.hover);
+                try f.label_styled("Allow this time", UiStyle { fg_rgba: p.text, font_size: 13.0f32, font_weight: Some(FontWeight.Medium), ..default });
+                try f.end();
+            }
+            let allow_lbl = if s.dlg_action.is_empty() { "Always allow" } else { s.dlg_action.as_slice() };
+            try f.hover_button_begin(s.t.dlg_perm_always, allow_lbl, UiStyle {
+                height: 36.0f32, pad_x: 12.0f32, radius: RADIUS_ITEM, align: 1u8, ..default
+            }, p.raised, p.hover);
+            try f.label_styled(allow_lbl, UiStyle { fg_rgba: p.text, font_size: 13.0f32, font_weight: Some(FontWeight.Medium), ..default });
+            try f.end();
+            try f.hover_button_begin(s.t.dlg_perm_block, "Never allow", UiStyle {
+                height: 36.0f32, pad_x: 12.0f32, radius: RADIUS_ITEM, align: 1u8, ..default
+            }, p.raised, p.hover);
+            try f.label_styled("Never allow", UiStyle { fg_rgba: p.text, font_size: 13.0f32, font_weight: Some(FontWeight.Medium), ..default });
+            try f.end();
+            try f.end();
+        }
+
+        // Offer block checkbox
+        if s.dlg_offer_block {
+            try f.checkbox(s.t.dlg_block, "Block further dialogs from this page", s.dlg_block, UiStyle {
+                fg_rgba: p.text, font_size: 13.0f32, ..default
+            });
+        }
+
+        // Footer buttons
+        try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, gap: 8.0f32, padding: Some(pad(10.0f32, 0.0f32, 0.0f32, 0.0f32)), ..default });
+        if s.dlg_removable {
+            try draw_button(f, p, s.t.dlg_remove, "Remove", 2u8, false);
+        }
+        try f.spacer(1.0f32);
+        if !str_eq(kind, "alert") && !is_proc {
+            let cancel_lbl = if is_closing || is_leaving { "Keep editing" } else { "Cancel" };
+            try draw_button(f, p, s.t.dlg_cancel, cancel_lbl, 0u8, false);
+        }
+        if !is_perm {
+            let acc_lbl = if !s.dlg_action.is_empty() { s.dlg_action.as_slice() }
+                else if is_proc { "Done" }
+                else if is_closing { "Close window" }
+                else if is_leaving { "Leave page" }
+                else { "OK" };
+            try draw_button(f, p, s.t.dlg_accept, acc_lbl, 1u8, false);
+        }
+        try f.end();
+        try f.end();
+        return Ok(());
+    }
+
+    // 2. Window Name Dialog
+    if s.win_name_open {
+        s.capture_input = true;
+        s.add_overlay(0.0f32, 0.0f32, s.width, s.height);
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: 0.0f32, y: 0.0f32 }), width: s.width, height: s.height, bg_rgba: p.backdrop, ..default
+        });
+        try f.end();
+        let ww = 360.0f32;
+        let wx = (s.width - ww) * 0.5f32;
+        let wy = (s.height - 190.0f32) * 0.5f32;
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: wx, y: wy }),
+            width: ww, align: 3u8, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+            radius: 12.0f32, pad_x: 18.0f32, pad_y: 18.0f32, gap: 12.0f32,
+            shadow: Some(p.shadow_dialog), ..default
+        });
+        try f.label_styled(if s.win_name.is_empty() { "Name this window" } else { "Rename window" }, UiStyle {
+            fg_rgba: p.text, font_size: 15.0f32, font_weight: Some(FontWeight.SemiBold), ..default
+        });
+        try f.label_styled("Used for WM rules (org.derpbird.window.<name>) and --window <name>.", UiStyle {
+            fg_rgba: p.muted, font_size: 12.0f32, line_height: 17.0f32, ..default
+        });
+        try f.named_input(s.t.dlg_win_name, "Window name", s.win_name_draft.as_slice(), "e.g. main, left, right", Some(32usize), UiStyle {
+            height: 34.0f32, pad_x: 10.0f32, bg_rgba: p.bg, fg_rgba: p.text, placeholder_rgba: Some(p.subtle),
+            border_rgba: p.line_strong, border_width: 1.0f32, focus_rgba: Some(p.accent), radius: 8.0f32, font_size: 13.0f32, ..default
+        });
+        try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, gap: 8.0f32, justify: 2u8, ..default });
+        try draw_button(f, p, s.t.dlg_cancel, "Cancel", 2u8, false);
+        if !s.win_name.is_empty() {
+            try draw_button(f, p, s.t.dlg_win_remove, "Remove name", 2u8, false);
+        }
+        try draw_button(f, p, s.t.dlg_accept, "Save", 1u8, false);
+        try f.end();
+        try f.end();
+        return Ok(());
+    }
+
+    // 3. Passwords Manager Modal (CredentialManager)
+    if s.cred_open {
+        s.capture_input = true;
+        s.add_overlay(0.0f32, 0.0f32, s.width, s.height);
+        try render_passwords_modal(inout s, f, p);
+        return Ok(());
+    }
+
+    // 4. Error toast
+    if !s.error_msg.is_empty() {
+        let ew = 420.0f32;
+        let ex = (s.width - ew) * 0.5f32;
+        let ey = s.height - 64.0f32;
+        s.add_overlay(ex - 4.0f32, ey - 4.0f32, ew + 8.0f32, 52.0f32);
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: ex, y: ey }),
+            width: ew, dir: 1u8, align: 1u8, justify: 3u8, gap: 16.0f32,
+            padding: Some(pad(10.0f32, 14.0f32, 10.0f32, 16.0f32)),
+            bg_rgba: p.panel, border_rgba: p.error, border_width: 1.0f32, radius: 10.0f32,
+            shadow: Some(p.shadow_popover), ..default
+        });
+        try f.label_styled(s.error_msg.as_slice(), UiStyle { fg_rgba: p.text, font_size: 12.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
+        try f.hover_button_begin(s.t.err_dismiss, "Dismiss", UiStyle {
+            width: 24.0f32, height: 24.0f32, radius: RADIUS_CONTROL, align: 1u8, justify: 1u8, ..default
+        }, p.raised, p.hover);
+        try s.icons.draw(f, ICON_X, 14.0f32, p.muted);
+        try f.end();
+        try f.end();
+    }
+
+    return Ok(());
+}
+
+fn render_http_auth(inout s: ChromeState, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    let aw = 360.0f32;
+    let ax = (s.width - aw) * 0.5f32;
+    let ay = (s.height - 280.0f32) * 0.5f32;
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: ax, y: ay }),
+        width: aw, align: 3u8, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+        radius: 12.0f32, pad_x: 18.0f32, pad_y: 18.0f32, gap: 10.0f32,
+        shadow: Some(p.shadow_dialog), ..default
+    });
+    try f.label_styled("Sign in to website", UiStyle { fg_rgba: p.text, font_size: 15.0f32, font_weight: Some(FontWeight.SemiBold), ..default });
+    try f.label_styled(s.dlg_title.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 13.0f32, ..default });
+    if str_starts_with(s.dlg_title.as_slice(), "http://") {
+        try f.label_styled("This connection is not encrypted.", UiStyle { fg_rgba: p.error, font_size: 12.5f32, ..default });
+    }
+    if !s.dlg_message.is_empty() {
+        try f.label_styled(s.dlg_message.as_slice(), UiStyle { fg_rgba: p.error, font_size: 12.5f32, ..default });
+    }
+    for i in 0usize..s.dlg_auth_accounts.len() {
+        var lbl = StrBuf.new();
+        defer (move lbl).dispose();
+        let _ = lbl.push_slice("Sign in as ");
+        if s.dlg_auth_accounts.at[i].username.is_empty() { let _ = lbl.push_slice("unnamed login"); }
+        else { let _ = lbl.push_slice(s.dlg_auth_accounts.at[i].username.as_slice()); }
+        try draw_button(f, p, s.dlg_auth_accounts.at[i].target, lbl.as_slice(), 0u8, false);
+    }
+    try f.label_styled("Username", UiStyle { fg_rgba: p.muted, font_size: 12.5f32, ..default });
+    try f.named_input(s.t.dlg_auth_user, "Username", s.dlg_auth_user.as_slice(), "", None, UiStyle {
+        height: 34.0f32, pad_x: 10.0f32, bg_rgba: p.bg, fg_rgba: p.text,
+        border_rgba: p.line_strong, border_width: 1.0f32, focus_rgba: Some(p.accent), radius: 8.0f32, font_size: 13.0f32, ..default
+    });
+    try f.label_styled("Password", UiStyle { fg_rgba: p.muted, font_size: 12.5f32, ..default });
+    try f.password_input(s.t.dlg_auth_pass, "Password", s.dlg_auth_pass.as_slice(), false, UiStyle {
+        height: 34.0f32, pad_x: 10.0f32, bg_rgba: p.bg, fg_rgba: p.text,
+        border_rgba: p.line_strong, border_width: 1.0f32, focus_rgba: Some(p.accent), radius: 8.0f32, font_size: 13.0f32, ..default
+    });
+    try f.begin_styled(UiStyle { dir: 1u8, gap: 8.0f32, justify: 2u8, padding: Some(pad(6.0f32, 0.0f32, 0.0f32, 0.0f32)), ..default });
+    try draw_button(f, p, s.t.dlg_cancel, "Cancel", 2u8, false);
+    try draw_button(f, p, s.t.dlg_accept, "Sign in", 1u8, false);
+    try f.end();
+    try f.end();
+    return Ok(());
+}
+
+fn render_passwords_modal(inout s: ChromeState, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: 0.0f32, y: 0.0f32 }), width: s.width, height: s.height, bg_rgba: p.backdrop, ..default
+    });
+    try f.end();
+
+    let pw = if s.width > 472.0f32 { 440.0f32 } else { s.width - 32.0f32 };
+    let est_h = if s.cred_screen == 1u8 { 370.0f32 } else if s.cred_screen == 2u8 { 220.0f32 } else if s.cred_items.len() == 0usize { 150.0f32 } else { 320.0f32 };
+    let px = (s.width - pw) * 0.5f32;
+    let py = if s.height > est_h + 32.0f32 { (s.height - est_h) * 0.5f32 } else { 16.0f32 };
+
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: px, y: py }),
+        width: pw, max_height: Some(s.height - 48.0f32), align: 3u8,
+        bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+        radius: RADIUS_SURFACE, pad_x: 20.0f32, pad_y: 18.0f32, gap: 12.0f32,
+        shadow: Some(p.shadow_dialog), ..default
+    });
+
+    // Header
+    try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, gap: 8.0f32, ..default });
+    if s.cred_screen == 1u8 {
+        try f.hover_button_begin(s.t.cred_back, "Back", UiStyle {
+            width: 28.0f32, height: 28.0f32, radius: RADIUS_CONTROL, align: 1u8, justify: 1u8, ..default
+        }, p.raised, p.hover);
+        try s.icons.draw(f, ICON_ARROW_LEFT, 16.0f32, p.muted);
+        try f.end();
+    }
+    let heading = if s.cred_screen == 2u8 { "Save this login?" }
+        else if s.cred_screen == 1u8 { if s.cred_draft_id.is_empty() { "Add password" } else { "Edit password" } }
+        else { "Passwords" };
+    try f.label_styled(heading, UiStyle { fg_rgba: p.text, font_size: 16.0f32, font_weight: Some(FontWeight.SemiBold), flex_grow: 1.0f32, ..default });
+    if s.cred_screen == 0u8 {
+        try draw_button(f, p, s.t.cred_add, "Add password", 1u8, s.cred_busy);
+    }
+    try f.hover_button_begin(s.t.cred_close, "Close", UiStyle {
+        width: 28.0f32, height: 28.0f32, radius: RADIUS_CONTROL, align: 1u8, justify: 1u8, ..default
+    }, p.raised, p.hover);
+    try s.icons.draw(f, ICON_X, 15.0f32, p.muted);
+    try f.end();
+    try f.end();
+
+    try f.begin_styled(UiStyle { height: 1.0f32, bg_rgba: p.line, ..default }); try f.end();
+
+    if !s.cred_error.is_empty() {
+        try f.label_styled(s.cred_error.as_slice(), UiStyle { fg_rgba: p.error, font_size: 12.5f32, ..default });
+    }
+
+    if s.cred_screen == 0u8 {
+        // Library view
+        try f.named_input(s.t.cred_search, "Search passwords", s.cred_search.as_slice(), "Search passwords", None, UiStyle {
+            height: 34.0f32, pad_x: 10.0f32, bg_rgba: p.bg, fg_rgba: p.text, placeholder_rgba: Some(p.subtle),
+            border_rgba: p.control_edge, border_width: 1.0f32, focus_rgba: Some(p.accent), radius: RADIUS_INPUT, font_size: 13.0f32, ..default
+        });
+        var shown = 0usize;
+        let q = s.cred_search.as_slice();
+        for i in 0usize..s.cred_items.len() {
+            if !q.is_empty() && !str_contains_ci(s.cred_items.at[i].origin.as_slice(), q) && !str_contains_ci(s.cred_items.at[i].username.as_slice(), q) {
+                continue;
+            }
+            if shown >= 50usize { break; }
+            shown = shown + 1usize;
+            try f.hover_button_begin(s.cred_items.at[i].target, s.cred_items.at[i].origin.as_slice(), UiStyle {
+                pad_x: 10.0f32, pad_y: 8.0f32, radius: RADIUS_ITEM, gap: 2.0f32, ..default
+            }, p.raised, p.hover);
+            try f.label_styled(s.cred_items.at[i].origin.as_slice(), UiStyle { fg_rgba: p.text, font_size: 13.0f32, font_weight: Some(FontWeight.Medium), ellipsis: true, ..default });
+            if s.cred_items.at[i].username.is_empty() {
+                try f.label_styled("No username", UiStyle { fg_rgba: p.muted, font_size: 12.0f32, ellipsis: true, ..default });
+            } else {
+                try f.label_styled(s.cred_items.at[i].username.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 12.0f32, ellipsis: true, ..default });
+            }
+            try f.end();
+        }
+        if shown == 0usize {
+            try f.label_styled("No passwords found.", UiStyle { fg_rgba: p.muted, font_size: 13.0f32, ..default });
+        }
+    } else if s.cred_screen == 1u8 {
+        // Edit / Add screen
+        try f.label_styled("Site", UiStyle { fg_rgba: p.muted, font_size: 12.5f32, ..default });
+        try f.named_input(s.t.cred_origin, "Site", s.cred_draft_origin.as_slice(), "https://example.com", None, UiStyle {
+            height: 34.0f32, pad_x: 10.0f32, bg_rgba: p.bg, fg_rgba: p.text, placeholder_rgba: Some(p.subtle),
+            border_rgba: p.control_edge, border_width: 1.0f32, focus_rgba: Some(p.accent), radius: RADIUS_INPUT, font_size: 13.0f32, ..default
+        });
+        try f.label_styled("Username", UiStyle { fg_rgba: p.muted, font_size: 12.5f32, ..default });
+        try f.named_input(s.t.cred_user, "Username", s.cred_draft_user.as_slice(), "username", None, UiStyle {
+            height: 34.0f32, pad_x: 10.0f32, bg_rgba: p.bg, fg_rgba: p.text, placeholder_rgba: Some(p.subtle),
+            border_rgba: p.control_edge, border_width: 1.0f32, focus_rgba: Some(p.accent), radius: RADIUS_INPUT, font_size: 13.0f32, ..default
+        });
+        try f.label_styled("Password", UiStyle { fg_rgba: p.muted, font_size: 12.5f32, ..default });
+        if s.cred_revealed {
+            try f.named_input(s.t.cred_pass, "Password", s.cred_draft_pass.as_slice(), "", None, UiStyle {
+                height: 34.0f32, pad_x: 10.0f32, bg_rgba: p.bg, fg_rgba: p.text,
+                border_rgba: p.control_edge, border_width: 1.0f32, focus_rgba: Some(p.accent), radius: RADIUS_INPUT, font_size: 13.0f32, ..default
+            });
+        } else {
+            try f.password_input(s.t.cred_pass, "Password", s.cred_draft_pass.as_slice(), false, UiStyle {
+                height: 34.0f32, pad_x: 10.0f32, bg_rgba: p.bg, fg_rgba: p.text,
+                border_rgba: p.control_edge, border_width: 1.0f32, focus_rgba: Some(p.accent), radius: RADIUS_INPUT, font_size: 13.0f32, ..default
+            });
+        }
+        if !s.cred_status.is_empty() {
+            try f.label_styled(s.cred_status.as_slice(), UiStyle { fg_rgba: p.accent_text, font_size: 12.0f32, ..default });
+        }
+        try f.begin_styled(UiStyle { dir: 1u8, gap: 6.0f32, align: 1u8, ..default });
+        if !s.cred_draft_id.is_empty() {
+            try draw_button(f, p, s.t.cred_reveal, if s.cred_revealed { "Hide" } else { "Show" }, 0u8, s.cred_busy);
+            try draw_button(f, p, s.t.cred_copy, "Copy", 0u8, s.cred_busy);
+            try draw_button(f, p, s.t.cred_fill, "Fill", 0u8, s.cred_busy);
+            try draw_button(f, p, s.t.cred_delete, "Delete", 2u8, s.cred_busy);
+        }
+        try f.spacer(1.0f32);
+        try draw_button(f, p, s.t.cred_save, "Save", 1u8, s.cred_busy || !s.cred_dirty);
+        try f.end();
+    } else {
+        // Capture proposal screen
+        try f.label_styled(s.cred_proposal_origin.as_slice(), UiStyle { fg_rgba: p.text, font_size: 13.0f32, font_weight: Some(FontWeight.Medium), ..default });
+        let u = if s.cred_proposal_user.is_empty() { "No username" } else { s.cred_proposal_user.as_slice() };
+        try f.label_styled(u, UiStyle { fg_rgba: p.muted, font_size: 13.0f32, ..default });
+        try f.begin_styled(UiStyle { dir: 1u8, gap: 8.0f32, justify: 2u8, padding: Some(pad(8.0f32, 0.0f32, 0.0f32, 0.0f32)), ..default });
+        try draw_button(f, p, s.t.cred_cap_never, "Never", 2u8, s.cred_busy);
+        try draw_button(f, p, s.t.cred_cap_cancel, "Not now", 0u8, s.cred_busy);
+        try draw_button(f, p, s.t.cred_cap_save, "Save", 1u8, s.cred_busy);
+        try f.end();
+    }
+    try f.end();
+    return Ok(());
+}

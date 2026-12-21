@@ -1,0 +1,13 @@
+diff --git a/UI/Qt/CMakeLists.txt b/UI/Qt/CMakeLists.txt
+index 9ef4e35..34a7b2b 100644
+--- a/UI/Qt/CMakeLists.txt
++++ b/UI/Qt/CMakeLists.txt
+@@ -330,6 +330,8 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+     find_package(PkgConfig REQUIRED)
+     pkg_check_modules(DERPBIRD_SECRET REQUIRED IMPORTED_TARGET libsecret-1>=0.19)
+     target_link_libraries(ladybird_impl PRIVATE PkgConfig::DERPBIRD_SECRET)
++    pkg_check_modules(DERPBIRD_RUNE REQUIRED IMPORTED_TARGET pixman-1 fribidi libunibreak libutf8proc wayland-cursor fontconfig freetype2 harfbuzz libpng)
++    target_link_libraries(ladybird_impl PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/libderpbird_ui.a" PkgConfig::DERPBIRD_RUNE)
+ endif()
+ 
+ if (LINUX AND TARGET TestUIQt)

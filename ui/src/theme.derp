@@ -1,0 +1,243 @@
+import rune.scene.{ColorRgba, Point, ShadowSpec, CornerRadii, Edges};
+
+// DerpBird matte obsidian & light design tokens (0xRRGGBBAA sRGB).
+pub struct Palette {
+    pub dark: bool,
+    // Core tonal ladder
+    pub bg: u32,
+    pub panel: u32,
+    pub raised: u32,
+    pub hover: u32,
+    pub press: u32,
+    pub new_tab_bg: u32,
+
+    // Foreground
+    pub text: u32,
+    pub muted: u32,
+    pub subtle: u32,
+
+    // Hairlines & control edges
+    pub line: u32,
+    pub line_strong: u32,
+    pub control_edge: u32,
+    pub control_edge_hover: u32,
+
+    // Accent
+    pub accent: u32,
+    pub accent_hover: u32,
+    pub accent_press: u32,
+    pub accent_soft: u32,
+    pub accent_text: u32,
+    pub accent_ink: u32,
+    pub switch_on: u32,
+    pub meter_fill: u32,
+
+    // Status
+    pub warn: u32,
+    pub warn_soft: u32,
+    pub error: u32,
+    pub error_soft: u32,
+    pub info: u32,
+    pub focus_ring: u32,
+
+    // Subtle row hovers & overlays
+    pub tab_hover: u32,
+    pub close_hover: u32,
+    pub row_stripe: u32,
+    pub backdrop: u32,
+    pub tab_bg: u32,
+    pub tab_surface: u32,
+    pub tab_line: u32,
+
+    // Primary button (light theme uses #29292d)
+    pub primary_btn_bg: u32,
+    pub primary_btn_hover: u32,
+    pub primary_btn_fg: u32,
+
+    // Shadows
+    pub shadow_popover: ShadowSpec,
+    pub shadow_dialog: ShadowSpec,
+}
+
+pub fn dark_palette() -> Palette {
+    return Palette {
+        dark: true,
+        bg: 0x1c1c1fffu32,
+        panel: 0x252529ffu32,
+        raised: 0x303036ffu32,
+        hover: 0x3a3a41ffu32,
+        press: 0x44444dffu32,
+        new_tab_bg: 0x1c1c1fffu32,
+
+        text: 0xf1f1f4ffu32,
+        muted: 0xb4b4bdffu32,
+        subtle: 0x8b8b95ffu32,
+
+        line: 0xffffff1au32,        // 10%
+        line_strong: 0xffffff29u32, // 16%
+        control_edge: 0xffffff33u32, // 20%
+        control_edge_hover: 0xffffff52u32, // 32%
+
+        accent: 0x68b9ffffu32,
+        accent_hover: 0x7ec4ffffu32,
+        accent_press: 0x53a6f0ffu32,
+        accent_soft: 0x68b9ff29u32, // 16%
+        accent_text: 0xb7deffffu32,
+        accent_ink: 0x101720ffu32,
+        switch_on: 0x4a78a3ffu32,
+        meter_fill: 0x8bb8dfffu32,
+
+        warn: 0xebb875ffu32,
+        warn_soft: 0xebb87529u32,
+        error: 0xf28b8bffu32,
+        error_soft: 0xf28b8b2eu32,
+        info: 0x68b9ffffu32,
+        focus_ring: 0x68b9ff75u32,
+
+        tab_hover: 0xffffff0bu32,   // 4.5%
+        close_hover: 0xffffff1au32, // 10%
+        row_stripe: 0xffffff04u32,  // 1.5%
+        backdrop: 0x08090ba8u32,    // 66%
+        tab_bg: 0x1c1c1fffu32,
+        tab_surface: 0x252529ffu32,
+        tab_line: 0xffffff29u32,
+
+        primary_btn_bg: 0x68b9ffffu32,
+        primary_btn_hover: 0x7ec4ffffu32,
+        primary_btn_fg: 0x101720ffu32,
+
+        shadow_popover: ShadowSpec {
+            offset: Point { x: 0.0f32, y: 12.0f32 },
+            blur: 22.0f32,
+            spread: 0.0f32,
+            inset: false,
+            color: ColorRgba.from_srgb(0x00000068u32),
+        },
+        shadow_dialog: ShadowSpec {
+            offset: Point { x: 0.0f32, y: 18.0f32 },
+            blur: 32.0f32,
+            spread: 0.0f32,
+            inset: false,
+            color: ColorRgba.from_srgb(0x0000007cu32),
+        }
+    };
+}
+
+pub fn light_palette() -> Palette {
+    return Palette {
+        dark: false,
+        bg: 0xfafafaffu32,
+        panel: 0xffffffffu32,
+        raised: 0xf2f2f4ffu32,
+        hover: 0xe7e7ebffu32,
+        press: 0xdcdce2ffu32,
+        new_tab_bg: 0xe3e4e6ffu32,
+
+        text: 0x202024ffu32,
+        muted: 0x606069ffu32,
+        subtle: 0x787882ffu32,
+
+        line: 0xd6d6dcffu32,
+        line_strong: 0xc4c4ccffu32,
+        control_edge: 0x777780ffu32,
+        control_edge_hover: 0x52525cffu32,
+
+        accent: 0x0069b5ffu32,
+        accent_hover: 0x005899ffu32,
+        accent_press: 0x004980ffu32,
+        accent_soft: 0x0069b51fu32,
+        accent_text: 0x005596ffu32,
+        accent_ink: 0xffffffffu32,
+        switch_on: 0x0069b5ffu32,
+        meter_fill: 0x0069b5ffu32,
+
+        warn: 0xb4690effu32,
+        warn_soft: 0xb4690e1fu32,
+        error: 0xb42323ffu32,
+        error_soft: 0xb423231fu32,
+        info: 0x0069b5ffu32,
+        focus_ring: 0x0069b575u32,
+
+        tab_hover: 0x0000000bu32,
+        close_hover: 0x00000014u32,
+        row_stripe: 0x00000005u32,
+        backdrop: 0x08090b99u32,
+        tab_bg: 0xe7e7ebffu32,
+        tab_surface: 0xffffffffu32,
+        tab_line: 0xd6d6dcffu32,
+
+        primary_btn_bg: 0x29292dffu32,
+        primary_btn_hover: 0x3a3a41ffu32,
+        primary_btn_fg: 0xffffffffu32,
+
+        shadow_popover: ShadowSpec {
+            offset: Point { x: 0.0f32, y: 10.0f32 },
+            blur: 28.0f32,
+            spread: 0.0f32,
+            inset: false,
+            color: ColorRgba.from_srgb(0x00000029u32),
+        },
+        shadow_dialog: ShadowSpec {
+            offset: Point { x: 0.0f32, y: 16.0f32 },
+            blur: 44.0f32,
+            spread: 0.0f32,
+            inset: false,
+            color: ColorRgba.from_srgb(0x00000038u32),
+        }
+    };
+}
+
+pub fn palette(dark: bool) -> Palette {
+    return if dark { dark_palette() } else { light_palette() };
+}
+
+pub fn workspace_tone(color: Slice[u8]) -> u32 {
+    if color.len() == 5usize && color[0] == 112u8 { return 0xdbb39effu32; } // peach
+    if color.len() == 5usize && color[0] == 108u8 { return 0xbcb1dcffu32; } // lilac
+    if color.len() == 4usize && color[0] == 98u8  { return 0x9bbbd7ffu32; } // blue
+    return 0xabc8b9ffu32; // sage
+}
+
+pub fn workspace_tone_bg(color: Slice[u8]) -> u32 {
+    return (workspace_tone(color) & 0xffffff00u32) | 0x1cu32;
+}
+
+pub fn parse_hex_color(s: Slice[u8], fallback: u32) -> u32 {
+    if s.len() != 7usize || s[0] != 35u8 { return fallback; }
+    var val: u32 = 0u32;
+    for i in 1usize..7usize {
+        let c = s[i];
+        let d: u32 = if c >= 48u8 && c <= 57u8 { (c - 48u8) as u32 }
+            else if c >= 97u8 && c <= 102u8 { (c - 87u8) as u32 }
+            else if c >= 65u8 && c <= 70u8 { (c - 55u8) as u32 }
+            else { return fallback; };
+        val = (val << 4u32) | d;
+    }
+    return (val << 8u32) | 0xffu32;
+}
+
+// Geometry constants matching DerpBird CSS.
+pub const NAV_HEIGHT: f32 = 40.0f32;
+pub const CLASSIC_TAB_HEIGHT: f32 = 38.0f32;
+pub const COMPACT_NAV_HEIGHT: f32 = 76.0f32;
+pub const TAB_ROW_HEIGHT: f32 = 32.0f32;
+pub const PIN_ROW_HEIGHT: f32 = 34.0f32;
+pub const TAB_RAIL_INSET: f32 = 6.0f32;
+pub const TAB_CHILD_INDENT: f32 = 18.0f32;
+pub const RADIUS_SURFACE: f32 = 14.0f32;
+pub const INSET_SURFACE: f32 = 6.0f32;
+pub const RADIUS_ITEM: f32 = 8.0f32;
+pub const RADIUS_CONTROL: f32 = 6.0f32;
+pub const RADIUS_INPUT: f32 = 8.0f32;
+
+pub fn pad(top: f32, right: f32, bottom: f32, left: f32) -> Edges {
+    return Edges { top: top, right: right, bottom: bottom, left: left };
+}
+
+pub fn radii_top(r: f32) -> CornerRadii {
+    return CornerRadii { top_left: r, top_right: r, bottom_right: 0.0f32, bottom_left: 0.0f32 };
+}
+
+pub fn radii_all(r: f32) -> CornerRadii {
+    return CornerRadii { top_left: r, top_right: r, bottom_right: r, bottom_left: r };
+}

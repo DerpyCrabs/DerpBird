@@ -1,0 +1,2674 @@
+import std.alloc.str.{StrBuf};
+import std.alloc.vec.{Vec, LinearVec};
+import std.core.storage.{Unstored};
+import std.core.registration.{Target};
+import std.codec.json_dom.{
+    JsonDoc, JsonWriter,
+    JSON_NULL, JSON_BOOL, JSON_INT, JSON_STR, JSON_ARRAY, JSON_OBJECT, JSON_FLOAT
+};
+import rune.{Frame, Event, UiStyle, UiError};
+import rune.scene.{Point, FontWeight, TextSpan};
+import theme.{Palette, palette, pad, radii_top, RADIUS_CONTROL, INSET_SURFACE};
+import icons.{IconBank};
+import icon_data.{
+    ICON_APP_WINDOW, ICON_ARROW_DOWN, ICON_ARROW_LEFT_RIGHT, ICON_ARROW_UP, ICON_BAN,
+    ICON_CHEVRON_DOWN, ICON_CHEVRON_LEFT, ICON_CHEVRON_RIGHT, ICON_CIRCLE_ALERT,
+    ICON_CORNER_DOWN_LEFT, ICON_ELLIPSIS_VERTICAL, ICON_FILE_CODE, ICON_FILE_TEXT,
+    ICON_IMAGE, ICON_INFO, ICON_PANEL_BOTTOM, ICON_PANEL_LEFT, ICON_PANEL_RIGHT,
+    ICON_SEARCH, ICON_SQUARE_MOUSE_POINTER, ICON_TRIANGLE_ALERT, ICON_TYPE, ICON_X
+};
+import chrome_state.{str_eq, str_set};
+
+pub const PUSH_DT_PACKET: u32 = 0u32;
+pub const PUSH_DT_THEME: u32 = 1u32;
+pub const PUSH_DT_SOURCE: u32 = 2u32;
+pub const PUSH_DT_RESPONSE: u32 = 3u32;
+pub const PUSH_DT_EVAL: u32 = 4u32;
+pub const PUSH_DT_PREVIEW: u32 = 5u32;
+
+pub const PANEL_ELEMENTS: u8 = 0u8;
+pub const PANEL_CONSOLE: u8 = 1u8;
+pub const PANEL_SOURCES: u8 = 2u8;
+pub const PANEL_NETWORK: u8 = 3u8;
+
+pub const DETAIL_HEADERS: u8 = 0u8;
+pub const DETAIL_PAYLOAD: u8 = 1u8;
+pub const DETAIL_PREVIEW: u8 = 2u8;
+pub const DETAIL_RESPONSE: u8 = 3u8;
+pub const DETAIL_TIMING: u8 = 4u8;
+
+pub const DOCK_RIGHT: u8 = 0u8;
+pub const DOCK_LEFT: u8 = 1u8;
+pub const DOCK_BOTTOM: u8 = 2u8;
+pub const DOCK_WINDOW: u8 = 3u8;
+
+pub const LEVEL_INFO: u8 = 0u8;
+pub const LEVEL_WARNING: u8 = 1u8;
+pub const LEVEL_ERROR: u8 = 2u8;
+pub const LEVEL_RESULT: u8 = 3u8;
+
+const KEY_ESCAPE: u32 = 65307u32;
+const KEY_UP: u32 = 65362u32;
+const KEY_DOWN: u32 = 65364u32;
+const KEY_F_LOWER: u32 = 102u32;
+const KEY_F_UPPER: u32 = 70u32;
+
+const SLOT_DOM_BASE: usize = 10000usize;
+const SLOT_SRC_BASE: usize = 40000usize;
+const SLOT_TYPE_BASE: usize = 50000usize;
+const SLOT_DTAB_BASE: usize = 51000usize;
+const SLOT_REQ_BASE: usize = 60000usize;
+const SLOT_JSON_BASE: usize = 100000usize;
+
+fn mk_t(slot: usize) -> Result[Target, UiError] {
+    return match Target.fresh(slot) { Some(t) => Ok(t), None => Err(UiError.Native) };
+}
+
+fn opt_t(slot: usize) -> Option[Target] {
+    return Target.fresh(slot);
+}
+
+fn push_u64_dec(inout out: StrBuf, v: u64) can(Alloc) {
+    if v == 0u64 {
+        let _ = out.push_byte(48u8);
+        return;
+    }
+    var buf: [u8; 24] = [0u8; 24];
+    var n: usize = 0usize;
+    var x = v;
+    while x > 0u64 && n < 24usize {
+        buf[n] = (48u64 + (x % 10u64)) as u8;
+        x = x / 10u64;
+        n = n + 1usize;
+    }
+    while n > 0usize {
+        n = n - 1usize;
+        let _ = out.push_byte(buf[n]);
+    }
+}
+
+fn push_i64_dec(inout out: StrBuf, v: i64) can(Alloc) {
+    if v < 0i64 {
+        let _ = out.push_byte(45u8);
+        push_u64_dec(inout out, (0i64 - v) as u64);
+    } else {
+        push_u64_dec(inout out, v as u64);
+    }
+}
+
+pub linear struct KeyVal {
+    pub key: StrBuf,
+    pub val: StrBuf,
+}
+impl KeyVal {
+    pub fn dispose(own self) can(Alloc) {
+        let KeyVal { key, val } = move self;
+        (move key).dispose();
+        (move val).dispose();
+    }
+}
+
+pub linear struct DomRow {
+    pub id: StrBuf,
+    pub depth: u32,
+    pub text: StrBuf,
+}
+impl DomRow {
+    pub fn dispose(own self) can(Alloc) {
+        let DomRow { id, depth: _, text } = move self;
+        (move id).dispose();
+        (move text).dispose();
+    }
+}
+
+pub linear struct SourceItem {
+    pub id: StrBuf,
+    pub name: StrBuf,
+    pub text: StrBuf,
+}
+impl SourceItem {
+    pub fn dispose(own self) can(Alloc) {
+        let SourceItem { id, name, text } = move self;
+        (move id).dispose();
+        (move name).dispose();
+        (move text).dispose();
+    }
+}
+
+pub linear struct ConsoleMsg {
+    pub level: u8,
+    pub text: StrBuf,
+    pub source: StrBuf,
+}
+impl ConsoleMsg {
+    pub fn dispose(own self) can(Alloc) {
+        let ConsoleMsg { level: _, text, source } = move self;
+        (move text).dispose();
+        (move source).dispose();
+    }
+}
+
+pub linear struct RequestItem {
+    pub id: StrBuf,
+    pub url: StrBuf,
+    pub method: StrBuf,
+    pub rtype: StrBuf,
+    pub initiator: StrBuf,
+    pub payload: StrBuf,
+    pub content_type: StrBuf,
+    pub status: i64,
+    pub bytes: i64,
+    pub captured_bytes: i64,
+    pub start: f64,
+    pub duration: f64,
+    pub complete: bool,
+    pub failed: bool,
+    pub headers: LinearVec[KeyVal],
+    pub req_headers: LinearVec[KeyVal],
+}
+impl RequestItem {
+    pub fn dispose(own self) can(Alloc) {
+        let RequestItem {
+            id, url, method, rtype, initiator, payload, content_type,
+            status: _, bytes: _, captured_bytes: _, start: _, duration: _,
+            complete: _, failed: _, headers, req_headers
+        } = move self;
+        (move id).dispose();
+        (move url).dispose();
+        (move method).dispose();
+        (move rtype).dispose();
+        (move initiator).dispose();
+        (move payload).dispose();
+        (move content_type).dispose();
+        (move headers).dispose();
+        (move req_headers).dispose();
+    }
+}
+
+pub linear struct JsonRow {
+    pub id: i64,
+    pub parent: i64,
+    pub depth: u32,
+    pub key: StrBuf,
+    pub value: StrBuf,
+    pub branch: bool,
+    pub is_string: bool,
+    pub expanded: bool,
+    pub end_idx: usize,
+}
+impl JsonRow {
+    pub fn dispose(own self) can(Alloc) {
+        let JsonRow { id: _, parent: _, depth: _, key, value, branch: _, is_string: _, expanded: _, end_idx: _ } = move self;
+        (move key).dispose();
+        (move value).dispose();
+    }
+}
+
+pub linear struct LineItem {
+    pub text: StrBuf,
+}
+impl LineItem {
+    pub fn dispose(own self) can(Alloc) {
+        let LineItem { text } = move self;
+        (move text).dispose();
+    }
+}
+
+pub struct DtTargets {
+    pub pick: Target,
+    pub tab_elements: Target,
+    pub tab_console: Target,
+    pub tab_sources: Target,
+    pub tab_network: Target,
+    pub dock_btn: Target,
+    pub dock_window: Target,
+    pub dock_left: Target,
+    pub dock_bottom: Target,
+    pub dock_right: Target,
+    pub close_btn: Target,
+
+    pub dom_scroll: Target,
+    pub styles_scroll: Target,
+
+    pub console_clear: Target,
+    pub console_filter: Target,
+    pub console_scroll: Target,
+    pub console_expr: Target,
+    pub console_run: Target,
+
+    pub sources_list_scroll: Target,
+    pub source_query: Target,
+    pub source_code_scroll: Target,
+
+    pub net_clear: Target,
+    pub net_filter: Target,
+    pub net_filter_clear: Target,
+    pub net_sort_status: Target,
+    pub net_sort_bytes: Target,
+    pub net_sort_duration: Target,
+    pub net_requests_scroll: Target,
+    pub detail_close: Target,
+    pub detail_scroll: Target,
+    pub detail_find: Target,
+    pub detail_case: Target,
+    pub detail_prev: Target,
+    pub detail_next: Target,
+    pub detail_preview_scroll: Target,
+}
+
+fn make_dt_targets() -> Result[DtTargets, UiError] {
+    return Ok(DtTargets {
+        pick: try mk_t(1usize),
+        tab_elements: try mk_t(2usize),
+        tab_console: try mk_t(3usize),
+        tab_sources: try mk_t(4usize),
+        tab_network: try mk_t(5usize),
+        dock_btn: try mk_t(6usize),
+        dock_window: try mk_t(7usize),
+        dock_left: try mk_t(8usize),
+        dock_bottom: try mk_t(9usize),
+        dock_right: try mk_t(10usize),
+        close_btn: try mk_t(11usize),
+
+        dom_scroll: try mk_t(12usize),
+        styles_scroll: try mk_t(13usize),
+
+        console_clear: try mk_t(14usize),
+        console_filter: try mk_t(15usize),
+        console_scroll: try mk_t(16usize),
+        console_expr: try mk_t(17usize),
+        console_run: try mk_t(18usize),
+
+        sources_list_scroll: try mk_t(19usize),
+        source_query: try mk_t(20usize),
+        source_code_scroll: try mk_t(21usize),
+
+        net_clear: try mk_t(22usize),
+        net_filter: try mk_t(23usize),
+        net_filter_clear: try mk_t(24usize),
+        net_sort_status: try mk_t(25usize),
+        net_sort_bytes: try mk_t(26usize),
+        net_sort_duration: try mk_t(27usize),
+        net_requests_scroll: try mk_t(28usize),
+        detail_close: try mk_t(29usize),
+        detail_scroll: try mk_t(30usize),
+        detail_find: try mk_t(31usize),
+        detail_case: try mk_t(32usize),
+        detail_prev: try mk_t(33usize),
+        detail_next: try mk_t(34usize),
+        detail_preview_scroll: try mk_t(35usize),
+    });
+}
+
+pub linear struct DevToolsState {
+    pub width: f32,
+    pub height: f32,
+    pub dark: bool,
+    pub icons: IconBank,
+    pub t: DtTargets,
+    pub commands: StrBuf,
+
+    pub panel: u8,
+    pub dock: u8,
+    pub has_dock: bool,
+    pub picking: bool,
+    pub dock_menu_open: bool,
+    pub error_msg: StrBuf,
+
+    pub elements: LinearVec[DomRow],
+    pub selected_elem_idx: usize,
+    pub selected_node_id: StrBuf,
+    pub selected_styles: LinearVec[KeyVal],
+
+    pub messages: LinearVec[ConsoleMsg],
+    pub console_filter: StrBuf,
+    pub console_expr: StrBuf,
+    pub evaluating: bool,
+
+    pub sources: LinearVec[SourceItem],
+    pub selected_source_idx: usize,
+    pub source_query: StrBuf,
+    pub source_loading: bool,
+    pub source_error: StrBuf,
+    pub source_lines: LinearVec[LineItem],
+
+    pub requests: LinearVec[RequestItem],
+    pub filtered_indices: Vec[usize],
+    pub net_filter: StrBuf,
+    pub net_type: u8,
+    pub net_sort: u8,
+    pub net_desc: bool,
+    pub total_time: f64,
+    pub transferred: i64,
+    pub paged_preview_enabled: bool,
+
+    pub has_selected_req: bool,
+    pub selected_req_id: StrBuf,
+    pub detail_tab: u8,
+    pub resp_loading: bool,
+    pub resp_error: StrBuf,
+    pub resp_body: StrBuf,
+    pub resp_bytes: i64,
+    pub resp_is_image: bool,
+    pub resp_img_key: u64,
+    pub resp_img_w: u32,
+    pub resp_img_h: u32,
+    pub resp_img_mime: StrBuf,
+    pub resp_json: LinearVec[JsonRow],
+    pub resp_raw: LinearVec[LineItem],
+    pub resp_query: StrBuf,
+    pub resp_sensitive: bool,
+    pub resp_matches: Vec[usize],
+    pub resp_match_idx: usize,
+
+    pub want_focus_search: bool,
+}
+
+impl DevToolsState {
+    pub fn new(width: f32, height: f32) -> Result[DevToolsState, UiError] can(Alloc) {
+        let t = try make_dt_targets();
+        let icons = try IconBank.new();
+        return Ok(DevToolsState {
+            width: width,
+            height: height,
+            dark: true,
+            icons: move icons,
+            t: t,
+            commands: StrBuf.new(),
+            panel: PANEL_ELEMENTS,
+            dock: DOCK_RIGHT,
+            has_dock: true,
+            picking: false,
+            dock_menu_open: false,
+            error_msg: StrBuf.new(),
+
+            elements: LinearVec::[DomRow].new(),
+            selected_elem_idx: 0usize,
+            selected_node_id: StrBuf.new(),
+            selected_styles: LinearVec::[KeyVal].new(),
+
+            messages: LinearVec::[ConsoleMsg].new(),
+            console_filter: StrBuf.new(),
+            console_expr: StrBuf.new(),
+            evaluating: false,
+
+            sources: LinearVec::[SourceItem].new(),
+            selected_source_idx: 0usize,
+            source_query: StrBuf.new(),
+            source_loading: false,
+            source_error: StrBuf.new(),
+            source_lines: LinearVec::[LineItem].new(),
+
+            requests: LinearVec::[RequestItem].new(),
+            filtered_indices: Vec::[usize].new(),
+            net_filter: StrBuf.new(),
+            net_type: 0u8,
+            net_sort: 0u8,
+            net_desc: false,
+            total_time: 1.0f64,
+            transferred: 0i64,
+            paged_preview_enabled: false,
+
+            has_selected_req: false,
+            selected_req_id: StrBuf.new(),
+            detail_tab: DETAIL_PREVIEW,
+            resp_loading: false,
+            resp_error: StrBuf.new(),
+            resp_body: StrBuf.new(),
+            resp_bytes: 0i64,
+            resp_is_image: false,
+            resp_img_key: 0u64,
+            resp_img_w: 0u32,
+            resp_img_h: 0u32,
+            resp_img_mime: StrBuf.new(),
+            resp_json: LinearVec::[JsonRow].new(),
+            resp_raw: LinearVec::[LineItem].new(),
+            resp_query: StrBuf.new(),
+            resp_sensitive: false,
+            resp_matches: Vec::[usize].new(),
+            resp_match_idx: 0usize,
+
+            want_focus_search: false,
+        });
+    }
+
+    pub fn dispose(own self) can(Alloc) {
+        let DevToolsState {
+            width: _, height: _, dark: _, icons, t: _, commands,
+            panel: _, dock: _, has_dock: _, picking: _, dock_menu_open: _, error_msg,
+            elements, selected_elem_idx: _, selected_node_id, selected_styles,
+            messages, console_filter, console_expr, evaluating: _,
+            sources, selected_source_idx: _, source_query, source_loading: _, source_error, source_lines,
+            requests, filtered_indices, net_filter, net_type: _, net_sort: _, net_desc: _,
+            total_time: _, transferred: _, paged_preview_enabled: _,
+            has_selected_req: _, selected_req_id, detail_tab: _, resp_loading: _, resp_error,
+            resp_body, resp_bytes: _, resp_is_image: _, resp_img_key: _, resp_img_w: _, resp_img_h: _,
+            resp_img_mime, resp_json, resp_raw, resp_query, resp_sensitive: _, resp_matches, resp_match_idx: _,
+            want_focus_search: _
+        } = move self;
+        (move icons).dispose();
+        (move commands).dispose();
+        (move error_msg).dispose();
+        (move elements).dispose();
+        (move selected_node_id).dispose();
+        (move selected_styles).dispose();
+        (move messages).dispose();
+        (move console_filter).dispose();
+        (move console_expr).dispose();
+        (move sources).dispose();
+        (move source_query).dispose();
+        (move source_error).dispose();
+        (move source_lines).dispose();
+        (move requests).dispose();
+        (move filtered_indices).dispose();
+        (move net_filter).dispose();
+        (move selected_req_id).dispose();
+        (move resp_error).dispose();
+        (move resp_body).dispose();
+        (move resp_img_mime).dispose();
+        (move resp_json).dispose();
+        (move resp_raw).dispose();
+        (move resp_query).dispose();
+        (move resp_matches).dispose();
+    }
+
+    pub fn emit_simple(inout self, ty: Slice[u8]) can(Alloc) {
+        var w = JsonWriter.new();
+        w.begin_object();
+        w.field_str("type", ty);
+        w.end_object();
+        if let Ok(line) = (move w).finish() {
+            defer (move line).dispose();
+            let _ = self.commands.push_slice(line.as_slice());
+            let _ = self.commands.push_byte(10u8);
+        }
+    }
+
+    pub fn emit_kv(inout self, ty: Slice[u8], key: Slice[u8], val: Slice[u8]) can(Alloc) {
+        var w = JsonWriter.new();
+        w.begin_object();
+        w.field_str("type", ty);
+        w.field_str(key, val);
+        w.end_object();
+        if let Ok(line) = (move w).finish() {
+            defer (move line).dispose();
+            let _ = self.commands.push_slice(line.as_slice());
+            let _ = self.commands.push_byte(10u8);
+        }
+    }
+
+    pub fn apply_theme(inout self, json: Slice[u8]) can(Alloc) {
+        let doc = match JsonDoc.parse(json) { Ok(d) => move d, Err(_) => return };
+        defer (move doc).dispose();
+        if let Some(d) = doc.obj_get_bool(doc.root(), "dark") {
+            self.dark = d;
+        }
+    }
+
+    pub fn apply_packet(inout self, json: Slice[u8]) can(Alloc) {
+        let doc = match JsonDoc.parse(json) { Ok(d) => move d, Err(_) => return };
+        defer (move doc).dispose();
+        let root = doc.root();
+
+        if let Some(d) = doc.obj_get_bool(root, "dark") { self.dark = d; }
+        if let Some(p) = doc.obj_get_bool(root, "picking") { self.picking = p; }
+        if let Some(pp) = doc.obj_get_bool(root, "pagedPreview") { self.paged_preview_enabled = pp; }
+        if let Some(ds) = doc.obj_get_str(root, "dock") {
+            self.has_dock = true;
+            if str_eq(ds, "left") { self.dock = DOCK_LEFT; }
+            else if str_eq(ds, "bottom") { self.dock = DOCK_BOTTOM; }
+            else if str_eq(ds, "window") { self.dock = DOCK_WINDOW; }
+            else { self.dock = DOCK_RIGHT; }
+        }
+        if let Some(err) = doc.obj_get_str(root, "error") {
+            str_set(inout self.error_msg, err);
+        }
+        let reveal = doc.obj_get_bool(root, "revealElement") ?? false;
+
+        if let Some(dom_node) = doc.obj_get(root, "dom") {
+            if doc.kind(dom_node) == JSON_OBJECT {
+                self.elements.clear();
+                flatten_dom_node(doc, dom_node, 0u32, inout self.elements);
+                self.sync_selected_elem_idx();
+            }
+        }
+
+        if let Some(muts_node) = doc.obj_get(root, "domMutations") {
+            if doc.kind(muts_node) == JSON_ARRAY {
+                self.apply_dom_mutations(doc, muts_node);
+                self.sync_selected_elem_idx();
+            }
+        }
+
+        if let Some(nid_node) = doc.obj_get(root, "nodeId") {
+            var nid = StrBuf.new();
+            defer (move nid).dispose();
+            node_to_str(doc, nid_node, inout nid);
+            str_set(inout self.selected_node_id, nid.as_slice());
+            self.sync_selected_elem_idx();
+            if reveal {
+                self.panel = PANEL_ELEMENTS;
+                self.emit_kv("devtools.panel", "panel", "Elements");
+            }
+        }
+
+        if let Some(st_node) = doc.obj_get(root, "styles") {
+            if doc.kind(st_node) == JSON_OBJECT {
+                self.selected_styles.clear();
+                collect_kv_object(doc, st_node, inout self.selected_styles);
+            }
+        }
+
+        if let Some(src_node) = doc.obj_get(root, "sources") {
+            if doc.kind(src_node) == JSON_ARRAY {
+                var prev_id = StrBuf.new();
+                defer (move prev_id).dispose();
+                if self.selected_source_idx < self.sources.len() {
+                    str_set(inout prev_id, self.sources.at[self.selected_source_idx].id.as_slice());
+                }
+                self.sources.clear();
+                let n = doc.array_len(src_node);
+                for i in 0usize..n {
+                    let it = doc.array_get(src_node, i) ?? continue;
+                    var id = StrBuf.new();
+                    var name = StrBuf.new();
+                    var text = StrBuf.new();
+                    if let Some(s) = doc.obj_get_str(it, "id") { let _ = id.push_slice(s); }
+                    if let Some(s) = doc.obj_get_str(it, "name") { let _ = name.push_slice(s); }
+                    if let Some(s) = doc.obj_get_str(it, "text") { let _ = text.push_slice(s); }
+                    let si = SourceItem { id: move id, name: move name, text: move text };
+                    match self.sources.push(move si) {
+                        Ok(_) => {},
+                        Err(e) => { let Unstored { item, reason: _ } = move e; (move item).dispose(); }
+                    }
+                }
+                var new_idx: usize = 0usize;
+                if !prev_id.is_empty() {
+                    for i in 0usize..self.sources.len() {
+                        if str_eq(self.sources.at[i].id.as_slice(), prev_id.as_slice()) {
+                            new_idx = i;
+                            break;
+                        }
+                    }
+                }
+                self.selected_source_idx = new_idx;
+                self.rebuild_source_lines();
+                if self.panel == PANEL_SOURCES && self.selected_source_idx < self.sources.len() {
+                    self.request_source(self.selected_source_idx);
+                }
+            }
+        }
+
+        if let Some(msg_node) = doc.obj_get(root, "messages") {
+            if doc.kind(msg_node) == JSON_ARRAY {
+                let n = doc.array_len(msg_node);
+                for i in 0usize..n {
+                    let it = doc.array_get(msg_node, i) ?? continue;
+                    let ls = doc.obj_get_str(it, "level") ?? "info";
+                    let level = if str_eq(ls, "error") { LEVEL_ERROR }
+                        else if str_eq(ls, "warning") { LEVEL_WARNING }
+                        else if str_eq(ls, "result") { LEVEL_RESULT }
+                        else { LEVEL_INFO };
+                    let txt = doc.obj_get_str(it, "text") ?? "";
+                    let src = doc.obj_get_str(it, "source") ?? "";
+                    self.push_console_msg(level, txt, src);
+                }
+            }
+        }
+
+        if let Some(req_node) = doc.obj_get(root, "requests") {
+            if doc.kind(req_node) == JSON_ARRAY {
+                self.apply_requests_array(doc, req_node);
+                self.refilter_requests();
+            }
+        }
+    }
+
+    pub fn apply_source_result(inout self, json: Slice[u8]) can(Alloc) {
+        self.source_loading = false;
+        let doc = match JsonDoc.parse(json) { Ok(d) => move d, Err(_) => return };
+        defer (move doc).dispose();
+        let root = doc.root();
+        if let Some(err) = doc.obj_get_str(root, "error") {
+            if !err.is_empty() {
+                str_set(inout self.source_error, err);
+                return;
+            }
+        }
+        if let Some(id) = doc.obj_get_str(root, "id") {
+            if let Some(text) = doc.obj_get_str(root, "text") {
+                self.source_error.clear();
+                for i in 0usize..self.sources.len() {
+                    if str_eq(self.sources.at[i].id.as_slice(), id) {
+                        str_set(inout self.sources.at[i].text, text);
+                        if i == self.selected_source_idx {
+                            self.rebuild_source_lines();
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn apply_eval_result(inout self, json: Slice[u8]) can(Alloc) {
+        self.evaluating = false;
+        let doc = match JsonDoc.parse(json) { Ok(d) => move d, Err(_) => return };
+        defer (move doc).dispose();
+        let root = doc.root();
+        if let Some(err) = doc.obj_get_str(root, "error") {
+            if !err.is_empty() {
+                self.push_console_msg(LEVEL_ERROR, err, "");
+                return;
+            }
+        }
+        if let Some(text) = doc.obj_get_str(root, "text") {
+            self.push_console_msg(LEVEL_RESULT, text, "");
+        }
+    }
+
+    pub fn apply_response_result(inout self, json: Slice[u8]) can(Alloc) {
+        let doc = match JsonDoc.parse(json) { Ok(d) => move d, Err(_) => return };
+        defer (move doc).dispose();
+        let root = doc.root();
+        let id = doc.obj_get_str(root, "id") ?? "";
+        if !str_eq(id, self.selected_req_id.as_slice()) { return; }
+
+        self.resp_loading = false;
+        self.resp_error.clear();
+        self.resp_is_image = false;
+        self.resp_json.clear();
+        self.resp_raw.clear();
+        self.resp_matches.clear();
+        self.resp_match_idx = 0usize;
+
+        if let Some(err) = doc.obj_get_str(root, "error") {
+            if !err.is_empty() {
+                str_set(inout self.resp_error, err);
+                return;
+            }
+        }
+
+        if let Some(img) = doc.obj_get(root, "image") {
+            if doc.kind(img) == JSON_OBJECT {
+                self.resp_is_image = true;
+                str_set(inout self.resp_img_mime, doc.obj_get_str(img, "mimeType") ?? "image/*");
+                self.resp_bytes = doc.obj_get_i64(img, "bytes") ?? 0i64;
+                self.resp_img_w = (doc.obj_get_i64(img, "width") ?? 0i64) as u32;
+                self.resp_img_h = (doc.obj_get_i64(img, "height") ?? 0i64) as u32;
+                self.resp_img_key = doc.obj_get_u64(img, "key") ?? 0u64;
+                return;
+            }
+        }
+
+        if let Some(body) = doc.obj_get_str(root, "body") {
+            str_set(inout self.resp_body, body);
+            self.resp_bytes = body.len() as i64;
+            split_lines(body, inout self.resp_raw);
+            if let Ok(bdoc) = JsonDoc.parse(body) {
+                defer (move bdoc).dispose();
+                let bk = bdoc.kind(bdoc.root());
+                if bk == JSON_OBJECT || bk == JSON_ARRAY {
+                    flatten_json_doc(bdoc, bdoc.root(), "$", -1i64, 0u32, inout self.resp_json);
+                }
+            }
+            self.recompute_resp_matches();
+        }
+    }
+
+    pub fn push_console_msg(inout self, level: u8, text: Slice[u8], source: Slice[u8]) can(Alloc) {
+        var t = StrBuf.new();
+        let _ = t.push_slice(text);
+        var s = StrBuf.new();
+        let _ = s.push_slice(source);
+        let msg = ConsoleMsg { level: level, text: move t, source: move s };
+        match self.messages.push(move msg) {
+            Ok(_) => {},
+            Err(e) => { let Unstored { item, reason: _ } = move e; (move item).dispose(); }
+        }
+    }
+
+    pub fn sync_selected_elem_idx(inout self) {
+        if self.selected_node_id.is_empty() {
+            if self.selected_elem_idx >= self.elements.len() { self.selected_elem_idx = 0usize; }
+            return;
+        }
+        for i in 0usize..self.elements.len() {
+            if str_eq(self.elements.at[i].id.as_slice(), self.selected_node_id.as_slice()) {
+                self.selected_elem_idx = i;
+                return;
+            }
+        }
+        if self.selected_elem_idx >= self.elements.len() { self.selected_elem_idx = 0usize; }
+    }
+
+    pub fn rebuild_source_lines(inout self) can(Alloc) {
+        self.source_lines.clear();
+        if self.selected_source_idx < self.sources.len() {
+            split_lines(self.sources.at[self.selected_source_idx].text.as_slice(), inout self.source_lines);
+        }
+    }
+
+    pub fn request_source(inout self, idx: usize) can(Alloc) {
+        self.selected_source_idx = idx;
+        self.source_error.clear();
+        self.rebuild_source_lines();
+        if idx < self.sources.len() && !self.sources.at[idx].id.is_empty() {
+            self.source_loading = true;
+            var id_copy = StrBuf.new();
+            defer (move id_copy).dispose();
+            let _ = id_copy.push_slice(self.sources.at[idx].id.as_slice());
+            self.emit_kv("devtools.source", "id", id_copy.as_slice());
+        }
+    }
+
+    pub fn select_request(inout self, idx: usize) can(Alloc) {
+        if idx >= self.requests.len() { return; }
+        var id_copy = StrBuf.new();
+        defer (move id_copy).dispose();
+        let _ = id_copy.push_slice(self.requests.at[idx].id.as_slice());
+        let complete = self.requests.at[idx].complete;
+        self.has_selected_req = true;
+        str_set(inout self.selected_req_id, id_copy.as_slice());
+        self.resp_error.clear();
+        self.resp_body.clear();
+        self.resp_is_image = false;
+        self.resp_json.clear();
+        self.resp_raw.clear();
+        self.resp_matches.clear();
+        self.resp_match_idx = 0usize;
+        if complete && (self.detail_tab == DETAIL_PREVIEW || self.detail_tab == DETAIL_RESPONSE) {
+            self.resp_loading = true;
+            self.emit_kv("devtools.response", "id", id_copy.as_slice());
+        } else {
+            self.resp_loading = false;
+        }
+    }
+
+    pub fn find_selected_request_idx(self) -> Option[usize] {
+        if !self.has_selected_req { return None; }
+        for i in 0usize..self.requests.len() {
+            if str_eq(self.requests.at[i].id.as_slice(), self.selected_req_id.as_slice()) {
+                return Some(i);
+            }
+        }
+        return None;
+    }
+
+    pub fn recompute_resp_matches(inout self) can(Alloc) {
+        self.resp_matches.clear();
+        self.resp_match_idx = 0usize;
+        let q = self.resp_query.as_slice();
+        if q.is_empty() { return; }
+        if self.detail_tab == DETAIL_PREVIEW && self.resp_json.len() > 0usize {
+            for i in 0usize..self.resp_json.len() {
+                if contains_str(self.resp_json.at[i].key.as_slice(), q, self.resp_sensitive)
+                    || contains_str(self.resp_json.at[i].value.as_slice(), q, self.resp_sensitive) {
+                    let _ = self.resp_matches.push(i);
+                    var par = self.resp_json.at[i].parent;
+                    while par >= 0i64 && (par as usize) < self.resp_json.len() {
+                        let pi = par as usize;
+                        self.resp_json.at[pi].expanded = true;
+                        par = self.resp_json.at[pi].parent;
+                    }
+                }
+            }
+        } else {
+            for i in 0usize..self.resp_raw.len() {
+                if contains_str(self.resp_raw.at[i].text.as_slice(), q, self.resp_sensitive) {
+                    let _ = self.resp_matches.push(i);
+                }
+            }
+        }
+    }
+
+    fn apply_dom_mutations(inout self, doc: JsonDoc, muts_node: u32) can(Alloc) {
+        let n = doc.array_len(muts_node);
+        var rep_id = StrBuf.new();
+        defer (move rep_id).dispose();
+        for mi in 0usize..n {
+            let m = doc.array_get(muts_node, mi) ?? continue;
+            let id_node = doc.obj_get(m, "id") ?? continue;
+            rep_id.clear();
+            node_to_str(doc, id_node, inout rep_id);
+            if rep_id.is_empty() { continue; }
+            var found: Option[usize] = None;
+            for i in 0usize..self.elements.len() {
+                if str_eq(self.elements.at[i].id.as_slice(), rep_id.as_slice()) {
+                    found = Some(i);
+                    break;
+                }
+            }
+            if let Some(sidx) = found {
+                let base_depth = self.elements.at[sidx].depth;
+                var eidx = sidx + 1usize;
+                while eidx < self.elements.len() && self.elements.at[eidx].depth > base_depth {
+                    eidx = eidx + 1usize;
+                }
+                var next_rows = LinearVec::[DomRow].new();
+                defer (move next_rows).dispose();
+                for i in 0usize..sidx {
+                    push_dom_row_copy(inout next_rows, self.elements.at[i].id.as_slice(), self.elements.at[i].depth, self.elements.at[i].text.as_slice());
+                }
+                flatten_dom_node(doc, m, base_depth, inout next_rows);
+                for i in eidx..self.elements.len() {
+                    push_dom_row_copy(inout next_rows, self.elements.at[i].id.as_slice(), self.elements.at[i].depth, self.elements.at[i].text.as_slice());
+                }
+                self.elements.clear();
+                for i in 0usize..next_rows.len() {
+                    push_dom_row_copy(inout self.elements, next_rows.at[i].id.as_slice(), next_rows.at[i].depth, next_rows.at[i].text.as_slice());
+                }
+            }
+        }
+    }
+
+    fn apply_requests_array(inout self, doc: JsonDoc, arr: u32) can(Alloc) {
+        let n = doc.array_len(arr);
+        for i in 0usize..n {
+            let rnode = doc.array_get(arr, i) ?? continue;
+            if doc.kind(rnode) != JSON_OBJECT { continue; }
+            let item = parse_request_item(doc, rnode);
+            if item.id.is_empty() {
+                (move item).dispose();
+                continue;
+            }
+            var existing: Option[usize] = None;
+            for j in 0usize..self.requests.len() {
+                if str_eq(self.requests.at[j].id.as_slice(), item.id.as_slice()) {
+                    existing = Some(j);
+                    break;
+                }
+            }
+            if let Some(ei) = existing {
+                let was_incomplete = !self.requests.at[ei].complete;
+                let now_complete = item.complete;
+                str_set(inout self.requests.at[ei].url, item.url.as_slice());
+                str_set(inout self.requests.at[ei].method, item.method.as_slice());
+                str_set(inout self.requests.at[ei].rtype, item.rtype.as_slice());
+                str_set(inout self.requests.at[ei].initiator, item.initiator.as_slice());
+                str_set(inout self.requests.at[ei].payload, item.payload.as_slice());
+                str_set(inout self.requests.at[ei].content_type, item.content_type.as_slice());
+                self.requests.at[ei].status = item.status;
+                self.requests.at[ei].bytes = item.bytes;
+                self.requests.at[ei].captured_bytes = item.captured_bytes;
+                self.requests.at[ei].start = item.start;
+                self.requests.at[ei].duration = item.duration;
+                self.requests.at[ei].complete = item.complete;
+                self.requests.at[ei].failed = item.failed;
+                self.requests.at[ei].headers.clear();
+                for hi in 0usize..item.headers.len() {
+                    push_kv(inout self.requests.at[ei].headers, item.headers.at[hi].key.as_slice(), item.headers.at[hi].val.as_slice());
+                }
+                self.requests.at[ei].req_headers.clear();
+                for hi in 0usize..item.req_headers.len() {
+                    push_kv(inout self.requests.at[ei].req_headers, item.req_headers.at[hi].key.as_slice(), item.req_headers.at[hi].val.as_slice());
+                }
+                let should_reload = was_incomplete && now_complete && self.has_selected_req && str_eq(self.selected_req_id.as_slice(), item.id.as_slice());
+                (move item).dispose();
+                if should_reload {
+                    self.select_request(ei);
+                }
+            } else {
+                match self.requests.push(move item) {
+                    Ok(_) => {},
+                    Err(e) => { let Unstored { item: it, reason: _ } = move e; (move it).dispose(); }
+                }
+            }
+        }
+    }
+
+    pub fn refilter_requests(inout self) can(Alloc) {
+        self.filtered_indices.clear();
+        self.total_time = 1.0f64;
+        self.transferred = 0i64;
+        let want_type = net_type_name(self.net_type);
+        let q = self.net_filter.as_slice();
+        for i in 0usize..self.requests.len() {
+            let finish = self.requests.at[i].start + self.requests.at[i].duration;
+            if finish > self.total_time { self.total_time = finish; }
+            if self.net_type != 0u8 && !str_eq(self.requests.at[i].rtype.as_slice(), want_type) {
+                continue;
+            }
+            if !q.is_empty() && !request_matches_filter(self.requests.at[i], q) {
+                continue;
+            }
+            self.transferred = self.transferred + self.requests.at[i].bytes;
+            let _ = self.filtered_indices.push(i);
+        }
+        let n = self.filtered_indices.len();
+        var i: usize = 1usize;
+        while i < n {
+            let key_idx = self.filtered_indices.as_slice()[i];
+            var j = i;
+            while j > 0usize {
+                let prev_idx = self.filtered_indices.as_slice()[j - 1usize];
+                if request_should_precede(self.requests.at[key_idx], self.requests.at[prev_idx], self.net_sort, self.net_desc) {
+                    self.filtered_indices.as_mut_slice()[j] = prev_idx;
+                    j = j - 1usize;
+                } else {
+                    break;
+                }
+            }
+            self.filtered_indices.as_mut_slice()[j] = key_idx;
+            i = i + 1usize;
+        }
+    }
+}
+
+fn node_to_str(doc: JsonDoc, node: u32, inout out: StrBuf) can(Alloc) {
+    let k = doc.kind(node);
+    if k == JSON_STR {
+        let _ = doc.str_append(node, inout out);
+    } else if k == JSON_INT {
+        if let Some(v) = doc.as_i64(node) { push_i64_dec(inout out, v); }
+    } else if k == JSON_BOOL {
+        let _ = out.push_slice(if doc.as_bool(node) ?? false { "true" } else { "false" });
+    } else if k == JSON_FLOAT {
+        let _ = out.push_slice(doc.raw_number_slice(node));
+    } else if k == JSON_NULL {
+        let _ = out.push_slice("null");
+    } else {
+        let _ = doc.serialize(node, inout out);
+    }
+}
+
+fn collect_kv_object(doc: JsonDoc, obj: u32, inout out: LinearVec[KeyVal]) can(Alloc) {
+    var cur = doc.obj_first_child(obj);
+    var vbuf = StrBuf.new();
+    defer (move vbuf).dispose();
+    while let Some(child) = cur {
+        let key = doc.node_key_slice(child);
+        vbuf.clear();
+        node_to_str(doc, child, inout vbuf);
+        push_kv(inout out, key, vbuf.as_slice());
+        cur = doc.node_next_sibling(child);
+    }
+}
+
+fn flatten_dom_node(doc: JsonDoc, node: u32, depth: u32, inout rows: LinearVec[DomRow]) can(Alloc) {
+    if depth > 96u32 || rows.len() > 20000usize { return; }
+    if doc.kind(node) != JSON_OBJECT { return; }
+
+    if let Some(id_node) = doc.obj_get(node, "id") {
+        var id_buf = StrBuf.new();
+        defer (move id_buf).dispose();
+        node_to_str(doc, id_node, inout id_buf);
+
+        var label = StrBuf.new();
+        defer (move label).dispose();
+        let ty = doc.obj_get_str(node, "type") ?? "";
+        let name = doc.obj_get_str(node, "name") ?? "";
+        if str_eq(ty, "text") {
+            let _ = label.push_slice(doc.obj_get_str(node, "text") ?? "");
+        } else if str_eq(ty, "comment") {
+            let _ = label.push_slice("<!--");
+            let _ = label.push_slice(doc.obj_get_str(node, "data") ?? "");
+            let _ = label.push_slice("-->");
+        } else if str_eq(ty, "element") {
+            let _ = label.push_slice("<");
+            let _ = label.push_slice(name);
+            if let Some(attrs) = doc.obj_get(node, "attributes") {
+                if doc.kind(attrs) == JSON_OBJECT {
+                    var ac = doc.obj_first_child(attrs);
+                    var av = StrBuf.new();
+                    defer (move av).dispose();
+                    while let Some(a) = ac {
+                        let ak = doc.node_key_slice(a);
+                        av.clear();
+                        node_to_str(doc, a, inout av);
+                        let _ = label.push_slice(" ");
+                        let _ = label.push_slice(ak);
+                        let _ = label.push_slice("=\"");
+                        let _ = label.push_slice(av.as_slice());
+                        let _ = label.push_slice("\"");
+                        ac = doc.node_next_sibling(a);
+                    }
+                }
+            }
+            let _ = label.push_slice(">");
+        } else {
+            let _ = label.push_slice(name);
+        }
+        if !is_blank(label.as_slice()) {
+            push_dom_row_copy(inout rows, id_buf.as_slice(), depth, label.as_slice());
+        }
+    }
+
+    if let Some(ch) = doc.obj_get(node, "children") {
+        if doc.kind(ch) == JSON_ARRAY {
+            let n = doc.array_len(ch);
+            for i in 0usize..n {
+                if let Some(c) = doc.array_get(ch, i) {
+                    flatten_dom_node(doc, c, depth + 1u32, inout rows);
+                }
+            }
+        }
+    }
+}
+
+fn flatten_json_doc(doc: JsonDoc, node: u32, key: Slice[u8], parent: i64, depth: u32, inout rows: LinearVec[JsonRow]) can(Alloc) {
+    if depth > 48u32 || rows.len() > 20000usize { return; }
+    let k = doc.kind(node);
+    let id = rows.len() as i64;
+    let idx = rows.len();
+
+    var kbuf = StrBuf.new();
+    let _ = kbuf.push_slice(key);
+    var vbuf = StrBuf.new();
+
+    if k == JSON_OBJECT || k == JSON_ARRAY {
+        let is_arr = k == JSON_ARRAY;
+        let cnt = if is_arr { doc.array_len(node) } else { doc.obj_len(node) };
+        if is_arr {
+            let _ = vbuf.push_slice("Array(");
+            push_u64_dec(inout vbuf, cnt as u64);
+            let _ = vbuf.push_slice(")");
+        } else {
+            let _ = vbuf.push_slice("{");
+            push_u64_dec(inout vbuf, cnt as u64);
+            let _ = vbuf.push_slice("}");
+        }
+        let row = JsonRow {
+            id: id, parent: parent, depth: depth, key: move kbuf, value: move vbuf,
+            branch: true, is_string: false, expanded: id < 4i64, end_idx: idx + 1usize,
+        };
+        match rows.push(move row) {
+            Ok(_) => {},
+            Err(e) => { let Unstored { item, reason: _ } = move e; (move item).dispose(); return; }
+        }
+        if is_arr {
+            var ck = StrBuf.new();
+            defer (move ck).dispose();
+            for i in 0usize..cnt {
+                if let Some(c) = doc.array_get(node, i) {
+                    ck.clear();
+                    push_u64_dec(inout ck, i as u64);
+                    flatten_json_doc(doc, c, ck.as_slice(), id, depth + 1u32, inout rows);
+                }
+            }
+        } else {
+            var cur = doc.obj_first_child(node);
+            while let Some(c) = cur {
+                let ck = doc.node_key_slice(c);
+                flatten_json_doc(doc, c, ck, id, depth + 1u32, inout rows);
+                cur = doc.node_next_sibling(c);
+            }
+        }
+        rows.at[idx].end_idx = rows.len();
+        return;
+    }
+
+    let is_str = k == JSON_STR;
+    let _ = doc.serialize(node, inout vbuf);
+    let row = JsonRow {
+        id: id, parent: parent, depth: depth, key: move kbuf, value: move vbuf,
+        branch: false, is_string: is_str, expanded: false, end_idx: idx + 1usize,
+    };
+    match rows.push(move row) {
+        Ok(_) => {},
+        Err(e) => { let Unstored { item, reason: _ } = move e; (move item).dispose(); }
+    }
+}
+
+fn parse_request_item(doc: JsonDoc, rnode: u32) -> RequestItem can(Alloc) {
+    var id = StrBuf.new();
+    var url = StrBuf.new();
+    var method = StrBuf.new();
+    var rtype = StrBuf.new();
+    var initiator = StrBuf.new();
+    var payload = StrBuf.new();
+    var content_type = StrBuf.new();
+    if let Some(s) = doc.obj_get_str(rnode, "id") { let _ = id.push_slice(s); }
+    if let Some(s) = doc.obj_get_str(rnode, "url") { let _ = url.push_slice(s); }
+    if let Some(s) = doc.obj_get_str(rnode, "method") { let _ = method.push_slice(s); }
+    if let Some(s) = doc.obj_get_str(rnode, "type") { let _ = rtype.push_slice(s); }
+    if let Some(s) = doc.obj_get_str(rnode, "initiator") { let _ = initiator.push_slice(s); }
+    if let Some(s) = doc.obj_get_str(rnode, "payload") { let _ = payload.push_slice(s); }
+    let status = doc.obj_get_i64(rnode, "status") ?? 0i64;
+    let bytes = doc.obj_get_i64(rnode, "bytes") ?? 0i64;
+    let captured_bytes = doc.obj_get_i64(rnode, "capturedBytes") ?? bytes;
+    let start = doc.obj_get_f64(rnode, "start") ?? ((doc.obj_get_i64(rnode, "start") ?? 0i64) as f64);
+    let duration = doc.obj_get_f64(rnode, "duration") ?? ((doc.obj_get_i64(rnode, "duration") ?? 0i64) as f64);
+    let complete = doc.obj_get_bool(rnode, "complete") ?? true;
+    let failed = doc.obj_get_bool(rnode, "failed") ?? false;
+    var headers = LinearVec::[KeyVal].new();
+    var req_headers = LinearVec::[KeyVal].new();
+    if let Some(h) = doc.obj_get(rnode, "headers") {
+        if doc.kind(h) == JSON_OBJECT {
+            collect_kv_object(doc, h, inout headers);
+            for i in 0usize..headers.len() {
+                if eq_ci(headers.at[i].key.as_slice(), "content-type") {
+                    str_set(inout content_type, headers.at[i].val.as_slice());
+                    break;
+                }
+            }
+        }
+    }
+    if let Some(rh) = doc.obj_get(rnode, "requestHeaders") {
+        if doc.kind(rh) == JSON_OBJECT {
+            collect_kv_object(doc, rh, inout req_headers);
+        }
+    }
+    return RequestItem {
+        id: move id, url: move url, method: move method, rtype: move rtype,
+        initiator: move initiator, payload: move payload, content_type: move content_type,
+        status: status, bytes: bytes, captured_bytes: captured_bytes,
+        start: start, duration: duration, complete: complete, failed: failed,
+        headers: move headers, req_headers: move req_headers,
+    };
+}
+
+fn net_type_name(t: u8) -> Slice[u8] {
+    return match t {
+        1u8 => "Fetch/XHR",
+        2u8 => "Doc",
+        3u8 => "CSS",
+        4u8 => "JS",
+        5u8 => "Font",
+        6u8 => "Img",
+        7u8 => "Other",
+        _ => "All",
+    };
+}
+
+fn request_should_precede(a: RequestItem, b: RequestItem, sort_by: u8, desc: bool) -> bool {
+    if sort_by == 0u8 { return a.start < b.start; }
+    if sort_by == 1u8 { return if desc { a.status > b.status } else { a.status < b.status }; }
+    if sort_by == 2u8 { return if desc { a.bytes > b.bytes } else { a.bytes < b.bytes }; }
+    return if desc { a.duration > b.duration } else { a.duration < b.duration };
+}
+
+fn ascii_lower(b: u8) -> u8 {
+    return if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b };
+}
+
+fn contains_str(hay: Slice[u8], needle: Slice[u8], sensitive: bool) -> bool {
+    if needle.is_empty() { return true; }
+    if needle.len() > hay.len() { return false; }
+    let limit = hay.len() - needle.len() + 1usize;
+    for i in 0usize..limit {
+        var ok = true;
+        for j in 0usize..needle.len() {
+            let a = if sensitive { hay[i + j] } else { ascii_lower(hay[i + j]) };
+            let b = if sensitive { needle[j] } else { ascii_lower(needle[j]) };
+            if a != b { ok = false; break; }
+        }
+        if ok { return true; }
+    }
+    return false;
+}
+
+fn starts_with_ci(s: Slice[u8], prefix: Slice[u8]) -> bool {
+    if s.len() < prefix.len() { return false; }
+    for i in 0usize..prefix.len() {
+        if ascii_lower(s[i]) != ascii_lower(prefix[i]) { return false; }
+    }
+    return true;
+}
+
+fn eq_ci(a: Slice[u8], b: Slice[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    for i in 0usize..a.len() {
+        if ascii_lower(a[i]) != ascii_lower(b[i]) { return false; }
+    }
+    return true;
+}
+
+fn request_matches_filter(r: RequestItem, query: Slice[u8]) -> bool can(Alloc) {
+    var i: usize = 0usize;
+    while i < query.len() {
+        while i < query.len() && (query[i] == 32u8 || query[i] == 9u8) { i = i + 1usize; }
+        if i >= query.len() { break; }
+        let start = i;
+        while i < query.len() && query[i] != 32u8 && query[i] != 9u8 { i = i + 1usize; }
+        let term = query[start..i];
+        if starts_with_ci(term, "status:") {
+            var st_buf = StrBuf.new();
+            defer (move st_buf).dispose();
+            push_i64_dec(inout st_buf, r.status);
+            if !str_eq(st_buf.as_slice(), term[7usize..term.len()]) { return false; }
+        } else if starts_with_ci(term, "method:") {
+            if !eq_ci(r.method.as_slice(), term[7usize..term.len()]) { return false; }
+        } else {
+            if !contains_str(r.url.as_slice(), term, false) { return false; }
+        }
+    }
+    return true;
+}
+
+fn push_kv(inout list: LinearVec[KeyVal], k: Slice[u8], v: Slice[u8]) can(Alloc) {
+    var ks = StrBuf.new();
+    let _ = ks.push_slice(k);
+    var vs = StrBuf.new();
+    let _ = vs.push_slice(v);
+    let kv = KeyVal { key: move ks, val: move vs };
+    match list.push(move kv) {
+        Ok(_) => {},
+        Err(e) => { let Unstored { item, reason: _ } = move e; (move item).dispose(); }
+    }
+}
+
+fn push_dom_row_copy(inout rows: LinearVec[DomRow], id: Slice[u8], depth: u32, text: Slice[u8]) can(Alloc) {
+    var ids = StrBuf.new();
+    let _ = ids.push_slice(id);
+    var ts = StrBuf.new();
+    let _ = ts.push_slice(text);
+    let row = DomRow { id: move ids, depth: depth, text: move ts };
+    match rows.push(move row) {
+        Ok(_) => {},
+        Err(e) => { let Unstored { item, reason: _ } = move e; (move item).dispose(); }
+    }
+}
+
+fn is_blank(s: Slice[u8]) -> bool {
+    for i in 0usize..s.len() {
+        let c = s[i];
+        if c != 32u8 && c != 9u8 && c != 10u8 && c != 13u8 { return false; }
+    }
+    return true;
+}
+
+fn split_lines(src: Slice[u8], inout out: LinearVec[LineItem]) can(Alloc) {
+    out.clear();
+    var start: usize = 0usize;
+    var i: usize = 0usize;
+    while i <= src.len() {
+        if i == src.len() || src[i] == 10u8 {
+            var end = i;
+            if end > start && src[end - 1usize] == 13u8 { end = end - 1usize; }
+            var line = StrBuf.new();
+            let _ = line.push_slice(src[start..end]);
+            let li = LineItem { text: move line };
+            match out.push(move li) {
+                Ok(_) => {},
+                Err(e) => { let Unstored { item, reason: _ } = move e; (move item).dispose(); }
+            }
+            start = i + 1usize;
+        }
+        i = i + 1usize;
+    }
+}
+
+fn format_bytes(size: i64, inout out: StrBuf) can(Alloc) {
+    out.clear();
+    if size < 1024i64 {
+        push_i64_dec(inout out, size);
+        let _ = out.push_slice(" B");
+        return;
+    }
+    if size < 1048576i64 {
+        let tenths = (size * 10i64 + 512i64) / 1024i64;
+        push_i64_dec(inout out, tenths / 10i64);
+        let _ = out.push_slice(".");
+        push_i64_dec(inout out, tenths % 10i64);
+        let _ = out.push_slice(" kB");
+        return;
+    }
+    let tenths = (size * 10i64 + 524288i64) / 1048576i64;
+    push_i64_dec(inout out, tenths / 10i64);
+    let _ = out.push_slice(".");
+    push_i64_dec(inout out, tenths % 10i64);
+    let _ = out.push_slice(" MB");
+}
+
+fn format_finish_sec(ms: f64, inout out: StrBuf) can(Alloc) {
+    out.clear();
+    let _ = out.push_slice("Finish: ");
+    let hundredths = ((ms / 10.0f64) + 0.5f64) as i64;
+    let whole = hundredths / 100i64;
+    let frac = hundredths % 100i64;
+    push_i64_dec(inout out, whole);
+    let _ = out.push_slice(".");
+    if frac < 10i64 { let _ = out.push_slice("0"); }
+    push_i64_dec(inout out, frac);
+    let _ = out.push_slice(" s");
+}
+
+fn url_basename(url: Slice[u8]) -> Slice[u8] {
+    if url.is_empty() { return "/"; }
+    var i = url.len();
+    while i > 0usize {
+        i = i - 1usize;
+        if url[i] == 47u8 {
+            if i + 1usize < url.len() { return url[(i + 1usize)..url.len()]; }
+            return "/";
+        }
+    }
+    return url;
+}
+
+fn resource_icon_id(rtype: Slice[u8]) -> usize {
+    if str_eq(rtype, "Fetch/XHR") { return ICON_ARROW_LEFT_RIGHT; }
+    if str_eq(rtype, "JS") || str_eq(rtype, "CSS") { return ICON_FILE_CODE; }
+    if str_eq(rtype, "Img") { return ICON_IMAGE; }
+    if str_eq(rtype, "Font") { return ICON_TYPE; }
+    return ICON_FILE_TEXT;
+}
+
+fn resource_icon_color(rtype: Slice[u8]) -> u32 {
+    if str_eq(rtype, "Fetch/XHR") { return 0x8bc4dcffu32; }
+    if str_eq(rtype, "Doc") { return 0x8baef0ffu32; }
+    if str_eq(rtype, "CSS") { return 0xc49bedffu32; }
+    if str_eq(rtype, "JS") { return 0xe4c477ffu32; }
+    if str_eq(rtype, "Font") { return 0xe5a477ffu32; }
+    if str_eq(rtype, "Img") { return 0x94c998ffu32; }
+    return 0xa5adb5ffu32;
+}
+
+fn ends_with(s: Slice[u8], suf: Slice[u8]) -> bool {
+    if s.len() < suf.len() { return false; }
+    let off = s.len() - suf.len();
+    for i in 0usize..suf.len() {
+        if s[off + i] != suf[i] { return false; }
+    }
+    return true;
+}
+
+fn draw_mono(f: Frame, text: Slice[u8], color: u32, size: f32, lh: f32, fgrow: f32) -> Result[(), UiError] can(Alloc, Ffi) {
+    if text.is_empty() { return Ok(()); }
+    var sp = Vec::[TextSpan].new();
+    defer (move sp).dispose();
+    let _ = sp.push(TextSpan { start: 0usize, end: text.len(), color: color, monospace: true, ..default });
+    return f.label_spans(text, sp.as_slice(), UiStyle { font_size: size, line_height: lh, flex_grow: fgrow, ..default });
+}
+
+fn draw_hline(f: Frame, rgba: u32) -> Result[(), UiError] can(Alloc, Ffi) {
+    try f.begin_styled(UiStyle { height: 1.0f32, bg_rgba: rgba, ..default });
+    try f.end();
+    return Ok(());
+}
+
+fn draw_vline(f: Frame, rgba: u32) -> Result[(), UiError] can(Alloc, Ffi) {
+    try f.begin_styled(UiStyle { width: 1.0f32, bg_rgba: rgba, ..default });
+    try f.end();
+    return Ok(());
+}
+
+fn build_highlight_spans(text: Slice[u8], query: Slice[u8], sensitive: bool, fg: u32, mark_bg: u32, mark_fg: u32, mono: bool, inout spans: Vec[TextSpan]) can(Alloc) {
+    spans.clear();
+    if text.is_empty() { return; }
+    if query.is_empty() || query.len() > text.len() {
+        let _ = spans.push(TextSpan { start: 0usize, end: text.len(), color: fg, monospace: mono, ..default });
+        return;
+    }
+    var from: usize = 0usize;
+    var i: usize = 0usize;
+    let limit = text.len() - query.len() + 1usize;
+    while i < limit {
+        var ok = true;
+        for j in 0usize..query.len() {
+            let a = if sensitive { text[i + j] } else { ascii_lower(text[i + j]) };
+            let b = if sensitive { query[j] } else { ascii_lower(query[j]) };
+            if a != b { ok = false; break; }
+        }
+        if ok {
+            if i > from {
+                let _ = spans.push(TextSpan { start: from, end: i, color: fg, monospace: mono, ..default });
+            }
+            let _ = spans.push(TextSpan { start: i, end: i + query.len(), color: mark_fg, background: mark_bg, monospace: mono, radius: 3.0f32, ..default });
+            i = i + query.len();
+            from = i;
+        } else {
+            i = i + 1usize;
+        }
+    }
+    if from < text.len() {
+        let _ = spans.push(TextSpan { start: from, end: text.len(), color: fg, monospace: mono, ..default });
+    }
+}
+
+fn switch_panel(inout s: DevToolsState, panel: u8) can(Alloc) {
+    s.panel = panel;
+    s.dock_menu_open = false;
+    let name = match panel {
+        PANEL_ELEMENTS => "Elements",
+        PANEL_CONSOLE => "Console",
+        PANEL_SOURCES => "Sources",
+        _ => "Network",
+    };
+    s.emit_kv("devtools.panel", "panel", name);
+    if panel == PANEL_SOURCES && s.selected_source_idx < s.sources.len() {
+        s.request_source(s.selected_source_idx);
+    }
+}
+
+fn evaluate_console(inout s: DevToolsState) can(Alloc) {
+    if s.evaluating || is_blank(s.console_expr.as_slice()) { return; }
+    var expr = StrBuf.new();
+    defer (move expr).dispose();
+    let _ = expr.push_slice(s.console_expr.as_slice());
+    s.console_expr.clear();
+    s.evaluating = true;
+    var echo = StrBuf.new();
+    defer (move echo).dispose();
+    let _ = echo.push_slice("› ");
+    let _ = echo.push_slice(expr.as_slice());
+    s.push_console_msg(LEVEL_INFO, echo.as_slice(), "");
+    s.emit_kv("devtools.evaluate", "expression", expr.as_slice());
+}
+
+pub fn dispatch_devtools(inout s: DevToolsState, f: Frame, e: Event) -> Result[(), UiError] can(Alloc, Ffi, Block) {
+    match e {
+        Event.Resize(w, h) => {
+            s.width = w as f32;
+            s.height = h as f32;
+        },
+        Event.KeyDown(keysym, mods) => {
+            let ctrl = (mods & 2u32) != 0u32;
+            if keysym == KEY_ESCAPE {
+                if s.dock_menu_open {
+                    s.dock_menu_open = false;
+                } else if s.panel == PANEL_ELEMENTS {
+                    if s.picking { s.emit_simple("devtools.pick"); }
+                    else { s.emit_simple("devtools.clearHighlight"); }
+                }
+            } else if ctrl && (keysym == KEY_F_LOWER || keysym == KEY_F_UPPER) {
+                s.want_focus_search = true;
+            } else if s.panel == PANEL_NETWORK && !s.filtered_indices.is_empty() && (keysym == KEY_UP || keysym == KEY_DOWN) {
+                var cur: i64 = -1i64;
+                if s.has_selected_req {
+                    for i in 0usize..s.filtered_indices.len() {
+                        let ri = s.filtered_indices.as_slice()[i];
+                        if str_eq(s.requests.at[ri].id.as_slice(), s.selected_req_id.as_slice()) {
+                            cur = i as i64;
+                            break;
+                        }
+                    }
+                }
+                let next_i = if keysym == KEY_DOWN {
+                    if cur + 1i64 < (s.filtered_indices.len() as i64) { (cur + 1i64) as usize } else { s.filtered_indices.len() - 1usize }
+                } else {
+                    if cur > 0i64 { (cur - 1i64) as usize } else { 0usize }
+                };
+                let target_ri = s.filtered_indices.as_slice()[next_i];
+                s.select_request(target_ri);
+            }
+        },
+        Event.Press(id) => {
+            if id == s.t.pick.id() {
+                s.dock_menu_open = false;
+                s.emit_simple("devtools.pick");
+            } else if id == s.t.tab_elements.id() {
+                switch_panel(inout s, PANEL_ELEMENTS);
+            } else if id == s.t.tab_console.id() {
+                switch_panel(inout s, PANEL_CONSOLE);
+            } else if id == s.t.tab_sources.id() {
+                switch_panel(inout s, PANEL_SOURCES);
+            } else if id == s.t.tab_network.id() {
+                switch_panel(inout s, PANEL_NETWORK);
+            } else if id == s.t.dock_btn.id() {
+                s.dock_menu_open = !s.dock_menu_open;
+            } else if id == s.t.dock_window.id() {
+                s.dock_menu_open = false;
+                s.emit_kv("devtools.dock", "position", "window");
+            } else if id == s.t.dock_left.id() {
+                s.dock_menu_open = false;
+                s.emit_kv("devtools.dock", "position", "left");
+            } else if id == s.t.dock_bottom.id() {
+                s.dock_menu_open = false;
+                s.emit_kv("devtools.dock", "position", "bottom");
+            } else if id == s.t.dock_right.id() {
+                s.dock_menu_open = false;
+                s.emit_kv("devtools.dock", "position", "right");
+            } else if id == s.t.close_btn.id() {
+                s.emit_simple("devtools.dismiss");
+            } else if id == s.t.console_clear.id() {
+                s.messages.clear();
+            } else if id == s.t.console_run.id() {
+                evaluate_console(inout s);
+            } else if id == s.t.net_clear.id() {
+                s.emit_simple("devtools.clear");
+                s.requests.clear();
+                s.filtered_indices.clear();
+                s.has_selected_req = false;
+                s.selected_req_id.clear();
+                s.total_time = 1.0f64;
+                s.transferred = 0i64;
+            } else if id == s.t.net_filter_clear.id() {
+                s.net_filter.clear();
+                s.refilter_requests();
+            } else if id == s.t.net_sort_status.id() {
+                if s.net_sort == 1u8 { s.net_desc = !s.net_desc; } else { s.net_sort = 1u8; s.net_desc = false; }
+                s.refilter_requests();
+            } else if id == s.t.net_sort_bytes.id() {
+                if s.net_sort == 2u8 { s.net_desc = !s.net_desc; } else { s.net_sort = 2u8; s.net_desc = false; }
+                s.refilter_requests();
+            } else if id == s.t.net_sort_duration.id() {
+                if s.net_sort == 3u8 { s.net_desc = !s.net_desc; } else { s.net_sort = 3u8; s.net_desc = false; }
+                s.refilter_requests();
+            } else if id == s.t.detail_close.id() {
+                s.has_selected_req = false;
+                s.selected_req_id.clear();
+            } else if id == s.t.detail_case.id() {
+                s.resp_sensitive = !s.resp_sensitive;
+                s.recompute_resp_matches();
+            } else if id == s.t.detail_prev.id() {
+                if !s.resp_matches.is_empty() {
+                    s.resp_match_idx = if s.resp_match_idx == 0usize { s.resp_matches.len() - 1usize } else { s.resp_match_idx - 1usize };
+                }
+            } else if id == s.t.detail_next.id() {
+                if !s.resp_matches.is_empty() {
+                    s.resp_match_idx = (s.resp_match_idx + 1usize) % s.resp_matches.len();
+                }
+            } else {
+                s.dock_menu_open = false;
+                handle_indexed_press(inout s, id);
+            }
+        },
+        Event.Input(inp) => {
+            if inp.id == s.t.console_filter.id() {
+                str_set(inout s.console_filter, inp.value);
+            } else if inp.id == s.t.console_expr.id() {
+                str_set(inout s.console_expr, inp.value);
+            } else if inp.id == s.t.source_query.id() {
+                str_set(inout s.source_query, inp.value);
+            } else if inp.id == s.t.net_filter.id() {
+                str_set(inout s.net_filter, inp.value);
+                s.refilter_requests();
+            } else if inp.id == s.t.detail_find.id() {
+                str_set(inout s.resp_query, inp.value);
+                s.recompute_resp_matches();
+            }
+        },
+        Event.Submit(id) => {
+            if id == s.t.console_expr.id() {
+                evaluate_console(inout s);
+            } else if id == s.t.detail_find.id() {
+                if !s.resp_matches.is_empty() {
+                    s.resp_match_idx = (s.resp_match_idx + 1usize) % s.resp_matches.len();
+                }
+            }
+        },
+        _ => {},
+    }
+
+    if s.want_focus_search {
+        s.want_focus_search = false;
+        if s.panel == PANEL_NETWORK && s.has_selected_req { f.focus(s.t.detail_find); }
+        else if s.panel == PANEL_NETWORK { f.focus(s.t.net_filter); }
+        else if s.panel == PANEL_SOURCES { f.focus(s.t.source_query); }
+        else if s.panel == PANEL_CONSOLE { f.focus(s.t.console_filter); }
+    }
+
+    let p = palette(s.dark);
+    try render_devtools(s, f, p);
+    return Ok(());
+}
+
+fn handle_indexed_press(inout s: DevToolsState, id: u64) can(Alloc) {
+    if s.panel == PANEL_ELEMENTS {
+        for i in 0usize..s.elements.len() {
+            if let Some(t) = opt_t(SLOT_DOM_BASE + i) {
+                if id == t.id() {
+                    s.selected_elem_idx = i;
+                    var id_copy = StrBuf.new();
+                    defer (move id_copy).dispose();
+                    let _ = id_copy.push_slice(s.elements.at[i].id.as_slice());
+                    str_set(inout s.selected_node_id, id_copy.as_slice());
+                    s.emit_kv("devtools.select", "id", id_copy.as_slice());
+                    return;
+                }
+            }
+        }
+    }
+    if s.panel == PANEL_SOURCES {
+        for i in 0usize..s.sources.len() {
+            if let Some(t) = opt_t(SLOT_SRC_BASE + i) {
+                if id == t.id() {
+                    s.request_source(i);
+                    return;
+                }
+            }
+        }
+    }
+    if s.panel == PANEL_NETWORK {
+        for t in 0u8..8u8 {
+            if let Some(tt) = opt_t(SLOT_TYPE_BASE + (t as usize)) {
+                if id == tt.id() {
+                    s.net_type = t;
+                    s.refilter_requests();
+                    return;
+                }
+            }
+        }
+        for dt in 0u8..5u8 {
+            if let Some(dtt) = opt_t(SLOT_DTAB_BASE + (dt as usize)) {
+                if id == dtt.id() {
+                    s.detail_tab = dt;
+                    if let Some(ri) = s.find_selected_request_idx() {
+                        if (dt == DETAIL_PREVIEW || dt == DETAIL_RESPONSE) && s.resp_body.is_empty() && !s.resp_is_image && !s.resp_loading {
+                            s.select_request(ri);
+                        } else {
+                            s.recompute_resp_matches();
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+        for fi in 0usize..s.filtered_indices.len() {
+            let ri = s.filtered_indices.as_slice()[fi];
+            if let Some(rt) = opt_t(SLOT_REQ_BASE + ri) {
+                if id == rt.id() {
+                    s.select_request(ri);
+                    return;
+                }
+            }
+        }
+        for ji in 0usize..s.resp_json.len() {
+            if let Some(jt) = opt_t(SLOT_JSON_BASE + ji) {
+                if id == jt.id() {
+                    if s.resp_json.at[ji].branch {
+                        s.resp_json.at[ji].expanded = !s.resp_json.at[ji].expanded;
+                    }
+                    return;
+                }
+            }
+        }
+    }
+}
+
+fn render_devtools(s: DevToolsState, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    try f.begin_styled(UiStyle {
+        width: s.width, height: s.height, align: 3u8, bg_rgba: p.bg, ..default
+    });
+
+    if !s.error_msg.is_empty() && !s.has_selected_req {
+        try f.begin_styled(UiStyle {
+            bg_rgba: p.error_soft, padding: Some(pad(5.0f32, 10.0f32, 5.0f32, 10.0f32)), ..default
+        });
+        try f.label_styled(s.error_msg.as_slice(), UiStyle { fg_rgba: p.error, font_size: 12.0f32, ..default });
+        try f.end();
+        try draw_hline(f, p.line);
+    }
+
+    try render_top_tabs(s, f, p);
+
+    if s.panel == PANEL_ELEMENTS {
+        try render_elements_panel(s, f, p);
+    } else if s.panel == PANEL_CONSOLE {
+        try render_console_panel(s, f, p);
+    } else if s.panel == PANEL_SOURCES {
+        try render_sources_panel(s, f, p);
+    } else {
+        try render_network_panel(s, f, p);
+    }
+
+    if s.dock_menu_open {
+        try render_dock_menu(s, f, p);
+    }
+
+    try f.end();
+    return Ok(());
+}
+
+fn render_top_tabs(s: DevToolsState, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    let tab_hover_bg = if p.dark { 0xffffff0au32 } else { 0x0000000au32 };
+    try f.begin_styled(UiStyle {
+        dir: 1u8, height: 33.0f32, align: 3u8, gap: 2.0f32,
+        padding: Some(pad(4.0f32, 8.0f32, 0.0f32, 8.0f32)),
+        bg_rgba: p.bg, ..default
+    });
+
+    let pick_bg = if s.picking { p.accent_soft } else { 0u32 };
+    let pick_fg = if s.picking { p.accent_text } else { p.text };
+    try f.hover_button_begin(s.t.pick, "Pick element", UiStyle {
+        dir: 1u8, align: 1u8, justify: 1u8, pad_x: 6.0f32, radius: RADIUS_CONTROL,
+        bg_rgba: pick_bg, ..default
+    }, p.raised, p.hover);
+    try s.icons.draw(f, ICON_SQUARE_MOUSE_POINTER, 15.0f32, pick_fg);
+    try f.end();
+
+    try render_panel_tab(f, p, s.t.tab_elements, "Elements", s.panel == PANEL_ELEMENTS, tab_hover_bg);
+    try render_panel_tab(f, p, s.t.tab_console, "Console", s.panel == PANEL_CONSOLE, tab_hover_bg);
+    try render_panel_tab(f, p, s.t.tab_sources, "Sources", s.panel == PANEL_SOURCES, tab_hover_bg);
+    try render_panel_tab(f, p, s.t.tab_network, "Network", s.panel == PANEL_NETWORK, tab_hover_bg);
+
+    try f.spacer(1.0f32);
+
+    if s.has_dock {
+        try f.hover_button_begin(s.t.dock_btn, "Dock position", UiStyle {
+            dir: 1u8, align: 1u8, justify: 1u8, pad_x: 6.0f32, radius: RADIUS_CONTROL,
+            bg_rgba: if s.dock_menu_open { p.raised } else { 0u32 }, ..default
+        }, p.raised, p.hover);
+        try s.icons.draw(f, ICON_ELLIPSIS_VERTICAL, 15.0f32, p.text);
+        try f.end();
+    }
+    try f.hover_button_begin(s.t.close_btn, "Close developer tools", UiStyle {
+        dir: 1u8, align: 1u8, justify: 1u8, pad_x: 6.0f32, radius: RADIUS_CONTROL, ..default
+    }, p.raised, p.hover);
+    try s.icons.draw(f, ICON_X, 15.0f32, p.text);
+    try f.end();
+
+    try f.end();
+    try draw_hline(f, p.line);
+    return Ok(());
+}
+
+fn render_panel_tab(f: Frame, p: Palette, tgt: Target, label: Slice[u8], active: bool, hover_bg: u32) -> Result[(), UiError] can(Alloc, Ffi) {
+    let bg = if active { p.panel } else { 0u32 };
+    let fg = if active { p.text } else { p.muted };
+    try f.hover_button_begin(tgt, label, UiStyle {
+        dir: 1u8, align: 1u8, justify: 1u8, pad_x: 11.0f32,
+        radii: Some(radii_top(8.0f32)), bg_rgba: bg, ..default
+    }, if active { p.panel } else { hover_bg }, p.hover);
+    try f.label_styled(label, UiStyle {
+        fg_rgba: fg, font_size: 12.0f32, font_weight: Some(FontWeight.Medium), ..default
+    });
+    try f.end();
+    return Ok(());
+}
+
+fn render_dock_menu(s: DevToolsState, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    let mw = 216.0f32;
+    let mx = if s.width > mw + 14.0f32 { s.width - mw - 14.0f32 } else { 8.0f32 };
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: mx, y: 35.0f32 }),
+        dir: 1u8, align: 1u8, gap: 3.0f32,
+        pad_x: INSET_SURFACE, pad_y: INSET_SURFACE,
+        bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+        radius: 12.0f32, shadow: Some(p.shadow_popover), ..default
+    });
+    try f.label_styled("Dock side", UiStyle {
+        fg_rgba: p.text, font_size: 12.0f32, pad_x: 8.0f32, ..default
+    });
+    try render_dock_opt(s, f, p, s.t.dock_window, "Separate window", ICON_APP_WINDOW, s.dock == DOCK_WINDOW);
+    try render_dock_opt(s, f, p, s.t.dock_left, "Dock left", ICON_PANEL_LEFT, s.dock == DOCK_LEFT);
+    try render_dock_opt(s, f, p, s.t.dock_bottom, "Dock bottom", ICON_PANEL_BOTTOM, s.dock == DOCK_BOTTOM);
+    try render_dock_opt(s, f, p, s.t.dock_right, "Dock right", ICON_PANEL_RIGHT, s.dock == DOCK_RIGHT);
+    try f.end();
+    return Ok(());
+}
+
+fn render_dock_opt(s: DevToolsState, f: Frame, p: Palette, tgt: Target, lbl: Slice[u8], icon_id: usize, active: bool) -> Result[(), UiError] can(Alloc, Ffi) {
+    let bg = if active { p.accent_soft } else { 0u32 };
+    let fg = if active { p.accent_text } else { p.text };
+    try f.hover_button_begin(tgt, lbl, UiStyle {
+        dir: 1u8, width: 30.0f32, height: 28.0f32, align: 1u8, justify: 1u8,
+        radius: RADIUS_CONTROL, bg_rgba: bg, ..default
+    }, if active { p.accent_soft } else { p.raised }, p.hover);
+    try s.icons.draw(f, icon_id, 16.0f32, fg);
+    try f.end();
+    return Ok(());
+}
+
+fn render_elements_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    let aside_w = if s.width <= 850.0f32 { 250.0f32 } else { 310.0f32 };
+    let body_h = if s.height > 34.0f32 { s.height - 34.0f32 } else { 1.0f32 };
+    let tree_w = if s.width > aside_w + 80.0f32 { s.width - aside_w } else { s.width * 0.5f32 };
+    let right_w = if s.width > tree_w + 1.0f32 { s.width - tree_w - 1.0f32 } else { 1.0f32 };
+
+    try f.begin_styled(UiStyle { dir: 1u8, flex_grow: 1.0f32, height: body_h, align: 3u8, ..default });
+
+    // Left DOM tree pane
+    try f.begin_styled(UiStyle { width: tree_w, height: body_h, align: 3u8, bg_rgba: p.bg, ..default });
+    try f.begin_styled(UiStyle {
+        dir: 1u8, height: 33.0f32, align: 1u8, pad_x: 13.0f32, bg_rgba: p.bg, ..default
+    });
+    try f.label_styled("DOM tree", UiStyle { fg_rgba: p.text, font_size: 11.0f32, ..default });
+    try f.end();
+    try draw_hline(f, p.line);
+
+    try f.scroll_begin(s.t.dom_scroll, UiStyle { flex_grow: 1.0f32, align: 3u8, ..default });
+    if s.elements.len() == 0usize {
+        try f.begin_styled(UiStyle { align: 1u8, padding: Some(pad(35.0f32, 15.0f32, 35.0f32, 15.0f32)), ..default });
+        try f.label_styled("Waiting for the document…", UiStyle { fg_rgba: p.muted, font_size: 12.0f32, ..default });
+        try f.end();
+    } else {
+        let dom_fg = if p.dark { 0xb8a7c6ffu32 } else { 0x5c3c7affu32 };
+        let sel_tag_fg = if p.dark { 0x9aa59effu32 } else { 0x4b6352ffu32 };
+        var row_buf = StrBuf.new();
+        defer (move row_buf).dispose();
+        var spans = Vec::[TextSpan].new();
+        defer (move spans).dispose();
+        for i in 0usize..s.elements.len() {
+            let tgt = opt_t(SLOT_DOM_BASE + i) ?? continue;
+            let is_sel = i == s.selected_elem_idx;
+            let pl = 12.0f32 + (s.elements.at[i].depth as f32) * 18.0f32;
+            try f.hover_button_begin(tgt, s.elements.at[i].text.as_slice(), UiStyle {
+                dir: 1u8, height: 28.0f32, align: 1u8, justify: 0u8,
+                padding: Some(pad(0.0f32, 8.0f32, 0.0f32, pl)),
+                radius: RADIUS_CONTROL,
+                bg_rgba: if is_sel { p.accent_soft } else { 0u32 }, ..default
+            }, if is_sel { p.accent_soft } else { p.raised }, p.hover);
+            if is_sel {
+                row_buf.clear();
+                let _ = row_buf.push_slice(s.elements.at[i].text.as_slice());
+                let tlen = row_buf.len();
+                let _ = row_buf.push_slice(" == $0");
+                spans.clear();
+                let _ = spans.push(TextSpan { start: 0usize, end: tlen, color: p.text, monospace: true, ..default });
+                let _ = spans.push(TextSpan { start: tlen, end: row_buf.len(), color: sel_tag_fg, font_size: Some(10.0f32), ..default });
+                try f.label_spans(row_buf.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, ..default });
+            } else {
+                try draw_mono(f, s.elements.at[i].text.as_slice(), dom_fg, 12.0f32, 0.0f32, 0.0f32);
+            }
+            try f.end();
+        }
+    }
+    try f.scroll_end(); // scroll
+    try f.end(); // left pane
+
+    try draw_vline(f, p.line);
+
+    // Right Computed styles aside
+    try f.begin_styled(UiStyle { width: right_w, height: body_h, align: 3u8, bg_rgba: p.bg, ..default });
+    try f.begin_styled(UiStyle {
+        dir: 1u8, height: 33.0f32, align: 1u8, pad_x: 13.0f32, bg_rgba: p.bg, ..default
+    });
+    try f.label_styled("Computed styles", UiStyle { fg_rgba: p.text, font_size: 11.0f32, ..default });
+    try f.end();
+    try draw_hline(f, p.line);
+
+    try f.scroll_begin(s.t.styles_scroll, UiStyle {
+        flex_grow: 1.0f32, align: 3u8, padding: Some(pad(14.0f32, 14.0f32, 14.0f32, 14.0f32)), ..default
+    });
+    let key_fg = if p.dark { 0xbdabcaffu32 } else { 0x6b3a8effu32 };
+    let val_fg = if p.dark { 0xaac6a2ffu32 } else { 0x2e6b36ffu32 };
+    var hdr = StrBuf.new();
+    defer (move hdr).dispose();
+    if s.selected_elem_idx < s.elements.len() {
+        let _ = hdr.push_slice(s.elements.at[s.selected_elem_idx].text.as_slice());
+        let _ = hdr.push_slice(" ");
+    }
+    let _ = hdr.push_slice("{");
+    try draw_mono(f, hdr.as_slice(), p.muted, 12.0f32, 24.0f32, 0.0f32);
+
+    var line = StrBuf.new();
+    defer (move line).dispose();
+    var spans = Vec::[TextSpan].new();
+    defer (move spans).dispose();
+    for i in 0usize..s.selected_styles.len() {
+        line.clear();
+        let _ = line.push_slice(s.selected_styles.at[i].key.as_slice());
+        let k_end = line.len();
+        let _ = line.push_slice(": ");
+        let v_start = line.len();
+        let _ = line.push_slice(s.selected_styles.at[i].val.as_slice());
+        let v_end = line.len();
+        let _ = line.push_slice(";");
+        spans.clear();
+        let _ = spans.push(TextSpan { start: 0usize, end: k_end, color: key_fg, monospace: true, ..default });
+        let _ = spans.push(TextSpan { start: k_end, end: v_start, color: p.muted, monospace: true, ..default });
+        let _ = spans.push(TextSpan { start: v_start, end: v_end, color: val_fg, monospace: true, ..default });
+        let _ = spans.push(TextSpan { start: v_end, end: line.len(), color: p.muted, monospace: true, ..default });
+        try f.begin_styled(UiStyle { padding: Some(pad(0.0f32, 0.0f32, 0.0f32, 14.0f32)), ..default });
+        try f.label_spans(line.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, line_height: 24.0f32, ..default });
+        try f.end();
+    }
+
+    try draw_mono(f, "}", p.muted, 12.0f32, 24.0f32, 0.0f32);
+
+    try f.scroll_end(); // scroll
+    try f.end(); // right aside
+    try f.end(); // row
+    return Ok(());
+}
+
+fn render_console_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    let body_h = if s.height > 34.0f32 { s.height - 34.0f32 } else { 1.0f32 };
+    let row_border = if p.dark { 0xffffff0au32 } else { 0x0000000au32 };
+    let result_fg = if p.dark { 0xaac6a2ffu32 } else { 0x2e6b36ffu32 };
+
+    try f.begin_styled(UiStyle { height: body_h, align: 3u8, bg_rgba: p.bg, ..default });
+
+    try f.begin_styled(UiStyle {
+        dir: 1u8, height: 35.0f32, align: 1u8, gap: 10.0f32,
+        padding: Some(pad(4.0f32, 10.0f32, 4.0f32, 10.0f32)),
+        bg_rgba: p.panel, ..default
+    });
+    try f.hover_button_begin(s.t.console_clear, "Clear console", UiStyle {
+        dir: 1u8, width: 26.0f32, height: 25.0f32, align: 1u8, justify: 1u8,
+        radius: RADIUS_CONTROL, ..default
+    }, p.raised, p.hover);
+    try s.icons.draw(f, ICON_BAN, 15.0f32, p.text);
+    try f.end();
+
+    try f.begin_styled(UiStyle {
+        dir: 1u8, flex_grow: 1.0f32, max_width: Some(510.0f32), height: 26.0f32, align: 1u8, gap: 8.0f32,
+        pad_x: 9.0f32, bg_rgba: p.bg, border_rgba: p.control_edge, border_width: 1.0f32, radius: 7.0f32, ..default
+    });
+    try s.icons.draw(f, ICON_SEARCH, 14.0f32, p.muted);
+    try f.named_input(s.t.console_filter, "Filter console", s.console_filter.as_slice(), "Filter console", None, UiStyle {
+        flex_grow: 1.0f32, height: 24.0f32, padding: Some(pad(5.0f32, 0.0f32, 0.0f32, 0.0f32)),
+        fg_rgba: p.text, placeholder_rgba: Some(p.subtle), font_size: 12.0f32, ..default
+    });
+    try f.end();
+
+    var cnt = StrBuf.new();
+    defer (move cnt).dispose();
+    push_u64_dec(inout cnt, s.messages.len() as u64);
+    let _ = cnt.push_slice(" messages");
+    try f.label_styled(cnt.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 11.0f32, ..default });
+    try f.end(); // toolbar
+    try draw_hline(f, p.line);
+
+    try f.scroll_begin(s.t.console_scroll, UiStyle { flex_grow: 1.0f32, align: 3u8, ..default });
+    let q = s.console_filter.as_slice();
+    for i in 0usize..s.messages.len() {
+        if !q.is_empty() && !contains_str(s.messages.at[i].text.as_slice(), q, false) { continue; }
+        let lvl = s.messages.at[i].level;
+        let bg = if lvl == LEVEL_ERROR { p.error_soft } else if lvl == LEVEL_WARNING { p.warn_soft } else { 0u32 };
+        let fg = if lvl == LEVEL_ERROR { p.error } else if lvl == LEVEL_WARNING { p.warn } else if lvl == LEVEL_RESULT { result_fg } else { p.text };
+        let ic = if lvl == LEVEL_ERROR { ICON_CIRCLE_ALERT } else if lvl == LEVEL_WARNING { ICON_TRIANGLE_ALERT } else if lvl == LEVEL_RESULT { ICON_CHEVRON_LEFT } else { ICON_INFO };
+
+        try f.begin_styled(UiStyle {
+            dir: 1u8, align: 1u8, gap: 12.0f32,
+            padding: Some(pad(6.0f32, 14.0f32, 6.0f32, 14.0f32)),
+            bg_rgba: bg, ..default
+        });
+        try s.icons.draw(f, ic, 14.0f32, fg);
+        if !s.messages.at[i].text.is_empty() {
+            try draw_mono(f, s.messages.at[i].text.as_slice(), fg, 12.0f32, 0.0f32, 1.0f32);
+        } else {
+            try f.spacer(1.0f32);
+        }
+        if !s.messages.at[i].source.is_empty() {
+            try f.label_styled(s.messages.at[i].source.as_slice(), UiStyle { fg_rgba: p.subtle, font_size: 10.0f32, ..default });
+        }
+        try f.end();
+        try draw_hline(f, row_border);
+    }
+    try f.scroll_end(); // scroll
+
+    try draw_hline(f, p.line);
+    try f.begin_styled(UiStyle {
+        dir: 1u8, height: 37.0f32, align: 1u8, gap: 12.0f32,
+        padding: Some(pad(5.0f32, 14.0f32, 5.0f32, 14.0f32)),
+        bg_rgba: p.panel, ..default
+    });
+    try s.icons.draw(f, ICON_CHEVRON_RIGHT, 16.0f32, p.accent);
+    try f.named_input(s.t.console_expr, "Console expression", s.console_expr.as_slice(), "Evaluate an expression", None, UiStyle {
+        flex_grow: 1.0f32, height: 28.0f32, padding: Some(pad(6.0f32, 0.0f32, 0.0f32, 0.0f32)),
+        fg_rgba: p.text, placeholder_rgba: Some(p.subtle), font_size: 12.0f32, ..default
+    });
+    let can_run = !s.evaluating && !is_blank(s.console_expr.as_slice());
+    let run_fg = if can_run { p.muted } else { p.subtle };
+    try f.hover_button_begin(s.t.console_run, "Run", UiStyle {
+        dir: 1u8, align: 1u8, gap: 6.0f32,
+        padding: Some(pad(4.0f32, 10.0f32, 4.0f32, 10.0f32)),
+        radius: RADIUS_CONTROL, ..default
+    }, if can_run { p.raised } else { 0u32 }, p.hover);
+    try f.label_styled("Run", UiStyle { fg_rgba: run_fg, font_size: 12.0f32, ..default });
+    try s.icons.draw(f, ICON_CORNER_DOWN_LEFT, 13.0f32, run_fg);
+    try f.end();
+    try f.end(); // console input
+
+    try f.end(); // panel
+    return Ok(());
+}
+
+fn render_sources_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    let body_h = if s.height > 34.0f32 { s.height - 34.0f32 } else { 1.0f32 };
+    let aside_w = if s.width > 340.0f32 { 210.0f32 } else { s.width * 0.4f32 };
+    let right_w = if s.width > aside_w + 1.0f32 { s.width - aside_w - 1.0f32 } else { 1.0f32 };
+    let icon_fg = if p.dark { 0xb6bcdfffu32 } else { 0x3b4d8affu32 };
+    let code_fg = if p.dark { 0xb3c2ceffu32 } else { 0x26323cffu32 };
+    let mark_bg = 0xe2b07a47u32;
+
+    try f.begin_styled(UiStyle { dir: 1u8, height: body_h, align: 3u8, bg_rgba: p.bg, ..default });
+
+    try f.scroll_begin(s.t.sources_list_scroll, UiStyle {
+        width: aside_w, height: body_h, align: 3u8,
+        padding: Some(pad(10.0f32, 0.0f32, 10.0f32, 0.0f32)),
+        bg_rgba: p.bg, ..default
+    });
+    try f.label_styled("Page", UiStyle {
+        fg_rgba: p.muted, font_size: 12.0f32, font_weight: Some(FontWeight.Medium),
+        padding: Some(pad(0.0f32, 12.0f32, 14.0f32, 12.0f32)), ..default
+    });
+    var disp_buf = StrBuf.new();
+    defer (move disp_buf).dispose();
+    for i in 0usize..s.sources.len() {
+        let tgt = opt_t(SLOT_SRC_BASE + i) ?? continue;
+        let is_sel = i == s.selected_source_idx;
+        disp_buf.clear();
+        let _ = disp_buf.push_slice(url_basename(s.sources.at[i].name.as_slice()));
+        if disp_buf.is_empty() || str_eq(disp_buf.as_slice(), "/") {
+            disp_buf.clear();
+            let _ = disp_buf.push_slice(s.sources.at[i].name.as_slice());
+        }
+        let ic = if ends_with(s.sources.at[i].name.as_slice(), ".js") || ends_with(s.sources.at[i].name.as_slice(), ".css") { ICON_FILE_CODE } else { ICON_FILE_TEXT };
+        try f.hover_button_begin(tgt, disp_buf.as_slice(), UiStyle {
+            dir: 1u8, align: 1u8, justify: 0u8, gap: 6.0f32,
+            padding: Some(pad(7.0f32, 12.0f32, 7.0f32, 30.0f32)),
+            radius: RADIUS_CONTROL,
+            bg_rgba: if is_sel { p.accent_soft } else { 0u32 }, ..default
+        }, if is_sel { p.accent_soft } else { p.raised }, p.hover);
+        try s.icons.draw(f, ic, 14.0f32, icon_fg);
+        try f.label_styled(disp_buf.as_slice(), UiStyle {
+            flex_grow: 1.0f32, fg_rgba: p.text, font_size: 11.0f32, ellipsis: true, ..default
+        });
+        try f.end();
+    }
+    try f.scroll_end(); // aside scroll
+
+    try draw_vline(f, p.line);
+
+    try f.begin_styled(UiStyle { width: right_w, height: body_h, align: 3u8, bg_rgba: p.bg, ..default });
+    try f.begin_styled(UiStyle {
+        dir: 1u8, height: 33.0f32, align: 1u8, pad_x: 13.0f32, bg_rgba: p.bg, ..default
+    });
+    if s.selected_source_idx < s.sources.len() {
+        try f.label_styled(s.sources.at[s.selected_source_idx].name.as_slice(), UiStyle {
+            flex_grow: 1.0f32, fg_rgba: p.text, font_size: 11.0f32, ellipsis: true, ..default
+        });
+    }
+    try f.end();
+    try draw_hline(f, p.line);
+
+    try f.begin_styled(UiStyle {
+        dir: 1u8, height: 34.0f32, align: 1u8, gap: 7.0f32,
+        padding: Some(pad(4.0f32, 10.0f32, 4.0f32, 10.0f32)),
+        bg_rgba: p.panel, ..default
+    });
+    try s.icons.draw(f, ICON_SEARCH, 14.0f32, p.muted);
+    try f.named_input(s.t.source_query, "Find in source", s.source_query.as_slice(), "Find in file", None, UiStyle {
+        flex_grow: 1.0f32, height: 26.0f32, padding: Some(pad(5.0f32, 0.0f32, 0.0f32, 0.0f32)),
+        fg_rgba: p.text, placeholder_rgba: Some(p.subtle), font_size: 12.0f32, ..default
+    });
+    try f.end();
+    try draw_hline(f, p.line);
+
+    try f.scroll_begin(s.t.source_code_scroll, UiStyle {
+        flex_grow: 1.0f32, align: 3u8, pad_y: 12.0f32, ..default
+    });
+    if s.source_loading {
+        try f.begin_styled(UiStyle { align: 1u8, padding: Some(pad(35.0f32, 15.0f32, 35.0f32, 15.0f32)), ..default });
+        try f.label_styled("Loading source…", UiStyle { fg_rgba: p.muted, font_size: 12.0f32, ..default });
+        try f.end();
+    } else if !s.source_error.is_empty() {
+        try f.begin_styled(UiStyle { align: 1u8, padding: Some(pad(35.0f32, 15.0f32, 35.0f32, 15.0f32)), ..default });
+        try f.label_styled(s.source_error.as_slice(), UiStyle { fg_rgba: p.error, font_size: 12.0f32, ..default });
+        try f.end();
+    } else if s.sources.len() == 0usize {
+        try f.begin_styled(UiStyle { align: 1u8, padding: Some(pad(35.0f32, 15.0f32, 35.0f32, 15.0f32)), ..default });
+        try f.label_styled("No script sources available.", UiStyle { fg_rgba: p.muted, font_size: 12.0f32, ..default });
+        try f.end();
+    } else {
+        var ln_buf = StrBuf.new();
+        defer (move ln_buf).dispose();
+        var spans = Vec::[TextSpan].new();
+        defer (move spans).dispose();
+        let sq = s.source_query.as_slice();
+        for i in 0usize..s.source_lines.len() {
+            ln_buf.clear();
+            push_u64_dec(inout ln_buf, (i + 1usize) as u64);
+            try f.begin_styled(UiStyle { dir: 1u8, height: 24.0f32, align: 1u8, ..default });
+            try f.begin_styled(UiStyle {
+                dir: 1u8, width: 50.0f32, justify: 2u8,
+                padding: Some(pad(0.0f32, 18.0f32, 0.0f32, 0.0f32)), ..default
+            });
+            try draw_mono(f, ln_buf.as_slice(), p.subtle, 11.0f32, 0.0f32, 0.0f32);
+            try f.end();
+
+            if !s.source_lines.at[i].text.is_empty() {
+                build_highlight_spans(s.source_lines.at[i].text.as_slice(), sq, false, code_fg, mark_bg, p.text, true, inout spans);
+                try f.label_spans(s.source_lines.at[i].text.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, ..default });
+            }
+            try f.end();
+        }
+    }
+    try f.scroll_end(); // code scroll
+    try f.end(); // right section
+    try f.end(); // row
+    return Ok(());
+}
+
+fn render_network_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    let body_h = if s.height > 34.0f32 { s.height - 34.0f32 } else { 1.0f32 };
+    let narrow = s.width <= 850.0f32;
+    let status_w: f32 = 54.0f32;
+    let size_w: f32 = if narrow { 65.0f32 } else { 70.0f32 };
+    let time_w: f32 = if narrow { 65.0f32 } else { 70.0f32 };
+    let wf_w: f32 = if narrow { 80.0f32 } else { 110.0f32 };
+    let row_border = if p.dark { 0xffffff0au32 } else { 0x0000000au32 };
+    let row_hover = if p.dark { 0xffffff0au32 } else { 0x0000000au32 };
+
+    try f.begin_styled(UiStyle { height: body_h, align: 3u8, bg_rgba: p.bg, ..default });
+
+    // Toolbar
+    try f.begin_styled(UiStyle {
+        dir: 1u8, height: 35.0f32, align: 1u8, gap: 10.0f32,
+        padding: Some(pad(4.0f32, 10.0f32, 4.0f32, 14.0f32)),
+        bg_rgba: p.panel, ..default
+    });
+    try f.begin_styled(UiStyle {
+        width: 8.0f32, height: 8.0f32, radius: 4.0f32, bg_rgba: p.error, ..default
+    });
+    try f.end();
+
+    try f.hover_button_begin(s.t.net_clear, "Clear requests", UiStyle {
+        dir: 1u8, width: 26.0f32, height: 25.0f32, align: 1u8, justify: 1u8,
+        radius: RADIUS_CONTROL, ..default
+    }, p.raised, p.hover);
+    try s.icons.draw(f, ICON_BAN, 15.0f32, p.text);
+    try f.end();
+
+    try f.begin_styled(UiStyle { width: 1.0f32, height: 17.0f32, bg_rgba: p.line, ..default });
+    try f.end();
+
+    try f.begin_styled(UiStyle {
+        dir: 1u8, flex_grow: 1.0f32, max_width: Some(510.0f32), height: 26.0f32, align: 1u8, gap: 8.0f32,
+        pad_x: 9.0f32, bg_rgba: p.bg, border_rgba: p.control_edge, border_width: 1.0f32, radius: 7.0f32, ..default
+    });
+    try s.icons.draw(f, ICON_SEARCH, 14.0f32, p.muted);
+    try f.named_input(s.t.net_filter, "Filter requests", s.net_filter.as_slice(), "Filter URL · status:404 · method:POST", None, UiStyle {
+        flex_grow: 1.0f32, height: 24.0f32, padding: Some(pad(5.0f32, 0.0f32, 0.0f32, 0.0f32)),
+        fg_rgba: p.text, placeholder_rgba: Some(p.subtle), font_size: 12.0f32, ..default
+    });
+    if !s.net_filter.is_empty() {
+        try f.hover_button_begin(s.t.net_filter_clear, "Clear filter", UiStyle {
+            dir: 1u8, width: 20.0f32, height: 20.0f32, align: 1u8, justify: 1u8, radius: 4.0f32, ..default
+        }, p.raised, p.hover);
+        try s.icons.draw(f, ICON_X, 13.0f32, p.muted);
+        try f.end();
+    }
+    try f.end();
+
+    var rcnt = StrBuf.new();
+    defer (move rcnt).dispose();
+    push_u64_dec(inout rcnt, s.filtered_indices.len() as u64);
+    let _ = rcnt.push_slice(" requests");
+    try f.label_styled(rcnt.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 11.0f32, ..default });
+    try f.end(); // toolbar
+    try draw_hline(f, p.line);
+
+    // Type pills
+    try f.begin_styled(UiStyle {
+        dir: 1u8, height: 31.0f32, align: 1u8, gap: 4.0f32,
+        padding: Some(pad(4.0f32, 10.0f32, 4.0f32, 10.0f32)),
+        bg_rgba: p.panel, ..default
+    });
+    for t in 0u8..8u8 {
+        let tgt = opt_t(SLOT_TYPE_BASE + (t as usize)) ?? continue;
+        let lbl = net_type_name(t);
+        let active = s.net_type == t;
+        try f.hover_button_begin(tgt, lbl, UiStyle {
+            dir: 1u8, align: 1u8, justify: 1u8,
+            padding: Some(pad(3.0f32, 9.0f32, 3.0f32, 9.0f32)),
+            radius: 99.0f32,
+            bg_rgba: if active { p.accent_soft } else { 0u32 }, ..default
+        }, if active { p.accent_soft } else { p.raised }, p.hover);
+        try f.label_styled(lbl, UiStyle {
+            fg_rgba: if active { p.accent_text } else { p.muted },
+            font_size: 11.5f32, font_weight: Some(FontWeight.Medium), ..default
+        });
+        try f.end();
+    }
+    try f.end();
+    try draw_hline(f, p.line);
+
+    let sel_idx_opt = s.find_selected_request_idx();
+    let content_dir: u8 = if sel_idx_opt != None && !narrow { 1u8 } else { 0u8 };
+    try f.begin_styled(UiStyle { dir: content_dir, flex_grow: 1.0f32, align: 3u8, ..default });
+
+    try f.begin_styled(UiStyle { flex_grow: 1.0f32, align: 3u8, ..default });
+    try f.begin_styled(UiStyle {
+        dir: 1u8, height: 27.0f32, align: 3u8, bg_rgba: p.bg, ..default
+    });
+    try f.begin_styled(UiStyle { dir: 1u8, flex_grow: 1.0f32, align: 1u8, justify: 1u8, ..default });
+    try f.label_styled("Name", UiStyle { fg_rgba: p.muted, font_size: 11.0f32, font_weight: Some(FontWeight.SemiBold), ..default });
+    try f.end();
+    try draw_vline(f, p.line);
+
+    try render_sort_head(s, f, p, s.t.net_sort_status, "Status", status_w, 1u8);
+    try draw_vline(f, p.line);
+    try render_sort_head(s, f, p, s.t.net_sort_bytes, "Size", size_w, 2u8);
+    try draw_vline(f, p.line);
+    try render_sort_head(s, f, p, s.t.net_sort_duration, "Time", time_w, 3u8);
+    try draw_vline(f, p.line);
+
+    try f.begin_styled(UiStyle { dir: 1u8, width: wf_w, align: 1u8, justify: 1u8, ..default });
+    try f.label_styled("Waterfall", UiStyle { fg_rgba: p.muted, font_size: 11.0f32, font_weight: Some(FontWeight.SemiBold), ..default });
+    try f.end();
+    try f.end(); // header
+    try draw_hline(f, p.line);
+
+    try f.scroll_begin(s.t.net_requests_scroll, UiStyle { flex_grow: 1.0f32, align: 3u8, ..default });
+    if s.filtered_indices.is_empty() {
+        try f.begin_styled(UiStyle { align: 1u8, padding: Some(pad(35.0f32, 15.0f32, 35.0f32, 15.0f32)), ..default });
+        let msg = if s.requests.len() > 0usize { "No requests match this filter." } else { "No requests in this session." };
+        try f.label_styled(msg, UiStyle { fg_rgba: p.muted, font_size: 12.0f32, ..default });
+        try f.end();
+    } else {
+        var st_buf = StrBuf.new();
+        defer (move st_buf).dispose();
+        var sz_buf = StrBuf.new();
+        defer (move sz_buf).dispose();
+        var tm_buf = StrBuf.new();
+        defer (move tm_buf).dispose();
+        for fi in 0usize..s.filtered_indices.len() {
+            let ri = s.filtered_indices.as_slice()[fi];
+            let tgt = opt_t(SLOT_REQ_BASE + ri) ?? continue;
+            let is_sel = match sel_idx_opt { Some(si) => si == ri, None => false };
+            let is_failed = s.requests.at[ri].status >= 400i64 || s.requests.at[ri].failed;
+            let row_bg = if is_sel { p.accent_soft } else if (fi % 2usize) == 1usize { p.row_stripe } else { 0u32 };
+            let row_fg = if is_failed { p.error } else { p.text };
+
+            var base_buf = StrBuf.new();
+            defer (move base_buf).dispose();
+            let _ = base_buf.push_slice(url_basename(s.requests.at[ri].url.as_slice()));
+            let rtype_ic = resource_icon_id(s.requests.at[ri].rtype.as_slice());
+            let rtype_col = resource_icon_color(s.requests.at[ri].rtype.as_slice());
+
+            st_buf.clear();
+            if s.requests.at[ri].failed { let _ = st_buf.push_slice("Failed"); }
+            else if s.requests.at[ri].status > 0i64 { push_i64_dec(inout st_buf, s.requests.at[ri].status); }
+            else { let _ = st_buf.push_slice("…"); }
+
+            format_bytes(s.requests.at[ri].bytes, inout sz_buf);
+
+            tm_buf.clear();
+            if !s.requests.at[ri].complete { let _ = tm_buf.push_slice("Pending"); }
+            else {
+                push_i64_dec(inout tm_buf, (s.requests.at[ri].duration + 0.5f64) as i64);
+                let _ = tm_buf.push_slice(" ms");
+            }
+
+            let wf_left = ((s.requests.at[ri].start / s.total_time) * (wf_w as f64)) as f32;
+            let raw_wf_bar = ((s.requests.at[ri].duration / s.total_time) * (wf_w as f64)) as f32;
+            let wf_bar = if raw_wf_bar < 2.0f32 { 2.0f32 } else if wf_left + raw_wf_bar > wf_w { wf_w - wf_left } else { raw_wf_bar };
+
+            try f.hover_button_begin(tgt, base_buf.as_slice(), UiStyle {
+                dir: 1u8, height: 25.0f32, align: 3u8, bg_rgba: row_bg, ..default
+            }, if is_sel { p.accent_soft } else { row_hover }, p.hover);
+
+            try f.begin_styled(UiStyle { dir: 1u8, flex_grow: 1.0f32, align: 1u8, gap: 8.0f32, pad_x: 10.0f32, ..default });
+            try s.icons.draw(f, rtype_ic, 14.0f32, rtype_col);
+            try f.label_styled(base_buf.as_slice(), UiStyle { flex_grow: 1.0f32, fg_rgba: row_fg, font_size: 11.0f32, ellipsis: true, ..default });
+            try f.label_styled(s.requests.at[ri].method.as_slice(), UiStyle { fg_rgba: p.subtle, font_size: 9.0f32, ..default });
+            try f.end();
+
+            try f.begin_styled(UiStyle { dir: 1u8, width: status_w + 1.0f32, align: 1u8, pad_x: 10.0f32, ..default });
+            try f.label_styled(st_buf.as_slice(), UiStyle { fg_rgba: row_fg, font_size: 11.0f32, tabular_nums: true, ..default });
+            try f.end();
+
+            try f.begin_styled(UiStyle { dir: 1u8, width: size_w + 1.0f32, align: 1u8, pad_x: 10.0f32, ..default });
+            try f.label_styled(sz_buf.as_slice(), UiStyle { fg_rgba: row_fg, font_size: 11.0f32, tabular_nums: true, ..default });
+            try f.end();
+
+            try f.begin_styled(UiStyle { dir: 1u8, width: time_w + 1.0f32, align: 1u8, pad_x: 10.0f32, ..default });
+            try f.label_styled(tm_buf.as_slice(), UiStyle { fg_rgba: row_fg, font_size: 11.0f32, tabular_nums: true, ..default });
+            try f.end();
+
+            try draw_vline(f, p.line);
+            try f.begin_styled(UiStyle {
+                dir: 1u8, width: wf_w, align: 1u8,
+                padding: Some(pad(0.0f32, 0.0f32, 0.0f32, wf_left)), ..default
+            });
+            try f.begin_styled(UiStyle {
+                width: wf_bar, height: 6.0f32, radius: 99.0f32,
+                bg_rgba: if is_failed { p.error } else { p.info }, ..default
+            });
+            try f.end();
+            try f.end();
+
+            try f.end();
+            try draw_hline(f, row_border);
+        }
+    }
+    try f.scroll_end(); // requests scroll
+    try f.end(); // request pane
+
+    if let Some(ri) = sel_idx_opt {
+        if narrow { try draw_hline(f, p.line_strong); } else { try draw_vline(f, p.line_strong); }
+        try render_request_detail(s, f, p, ri, narrow);
+    }
+
+    try f.end(); // dt-network-content
+
+    // Status bar
+    try draw_hline(f, p.line);
+    try f.begin_styled(UiStyle {
+        dir: 1u8, height: 26.0f32, align: 1u8, gap: 18.0f32, pad_x: 12.0f32,
+        bg_rgba: p.panel, ..default
+    });
+    var s1 = StrBuf.new();
+    defer (move s1).dispose();
+    push_u64_dec(inout s1, s.filtered_indices.len() as u64);
+    let _ = s1.push_slice(" / ");
+    push_u64_dec(inout s1, s.requests.len() as u64);
+    let _ = s1.push_slice(" requests");
+    try f.label_styled(s1.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 10.0f32, tabular_nums: true, ..default });
+
+    try f.begin_styled(UiStyle { width: 1.0f32, height: 12.0f32, bg_rgba: p.line_strong, ..default });
+    try f.end();
+    var s2 = StrBuf.new();
+    defer (move s2).dispose();
+    format_bytes(s.transferred, inout s2);
+    let _ = s2.push_slice(" transferred");
+    try f.label_styled(s2.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 10.0f32, tabular_nums: true, ..default });
+
+    try f.begin_styled(UiStyle { width: 1.0f32, height: 12.0f32, bg_rgba: p.line_strong, ..default });
+    try f.end();
+    var s3 = StrBuf.new();
+    defer (move s3).dispose();
+    format_finish_sec(s.total_time, inout s3);
+    try f.label_styled(s3.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 10.0f32, tabular_nums: true, ..default });
+    try f.end(); // status bar
+
+    try f.end(); // network panel
+    return Ok(());
+}
+
+fn render_sort_head(s: DevToolsState, f: Frame, p: Palette, tgt: Target, lbl: Slice[u8], w: f32, key: u8) -> Result[(), UiError] can(Alloc, Ffi) {
+    try f.hover_button_begin(tgt, lbl, UiStyle {
+        dir: 1u8, width: w, align: 1u8, justify: 1u8, gap: 3.0f32, ..default
+    }, p.raised, p.hover);
+    try f.label_styled(lbl, UiStyle { fg_rgba: p.muted, font_size: 11.0f32, font_weight: Some(FontWeight.SemiBold), ..default });
+    if s.net_sort == key {
+        try s.icons.draw(f, if s.net_desc { ICON_ARROW_DOWN } else { ICON_ARROW_UP }, 12.0f32, p.muted);
+    }
+    try f.end();
+    return Ok(());
+}
+
+fn render_request_detail(s: DevToolsState, f: Frame, p: Palette, ri: usize, narrow: bool) -> Result[(), UiError] can(Alloc, Ffi) {
+    let detail_style = if narrow {
+        UiStyle { flex_grow: 1.0f32, align: 3u8, bg_rgba: p.panel, ..default }
+    } else {
+        let dw = s.width * 0.48f32;
+        let w = if dw < 350.0f32 { 350.0f32 } else { dw };
+        UiStyle { width: w, align: 3u8, bg_rgba: p.panel, ..default }
+    };
+
+    try f.begin_styled(detail_style);
+
+    let status = s.requests.at[ri].status;
+    let is_err = status >= 400i64 || s.requests.at[ri].failed;
+    var st_buf = StrBuf.new();
+    defer (move st_buf).dispose();
+    push_i64_dec(inout st_buf, status);
+    try f.begin_styled(UiStyle {
+        dir: 1u8, height: 31.0f32, align: 1u8, gap: 10.0f32, pad_x: 12.0f32, ..default
+    });
+    if is_err {
+        try f.label_styled(st_buf.as_slice(), UiStyle { fg_rgba: p.error, font_size: 11.0f32, font_weight: Some(FontWeight.SemiBold), ..default });
+    } else {
+        try f.begin_styled(UiStyle {
+            bg_rgba: p.accent_soft, radius: 99.0f32,
+            padding: Some(pad(2.0f32, 7.0f32, 2.0f32, 7.0f32)), ..default
+        });
+        try f.label_styled(st_buf.as_slice(), UiStyle { fg_rgba: p.accent_text, font_size: 10.0f32, font_weight: Some(FontWeight.SemiBold), ..default });
+        try f.end();
+    }
+
+    try f.label_styled(url_basename(s.requests.at[ri].url.as_slice()), UiStyle {
+        flex_grow: 1.0f32, fg_rgba: p.text, font_size: 12.0f32, font_weight: Some(FontWeight.Medium), ellipsis: true, ..default
+    });
+    try f.hover_button_begin(s.t.detail_close, "Close request details", UiStyle {
+        dir: 1u8, width: 24.0f32, height: 24.0f32, align: 1u8, justify: 1u8, radius: RADIUS_CONTROL, ..default
+    }, p.raised, p.hover);
+    try s.icons.draw(f, ICON_X, 15.0f32, p.text);
+    try f.end();
+    try f.end(); // title
+    try draw_hline(f, p.line);
+
+    try f.begin_styled(UiStyle {
+        dir: 1u8, height: 31.0f32, align: 3u8, gap: 3.0f32,
+        padding: Some(pad(4.0f32, 8.0f32, 4.0f32, 8.0f32)),
+        bg_rgba: p.bg, ..default
+    });
+    let dt_names = ["Headers", "Payload", "Preview", "Response", "Timing"];
+    for di in 0u8..5u8 {
+        let tgt = opt_t(SLOT_DTAB_BASE + (di as usize)) ?? continue;
+        let act = s.detail_tab == di;
+        try f.hover_button_begin(tgt, dt_names[di as usize], UiStyle {
+            dir: 1u8, align: 1u8, justify: 1u8, pad_x: 10.0f32, radius: RADIUS_CONTROL,
+            bg_rgba: if act { p.raised } else { 0u32 }, ..default
+        }, p.raised, p.hover);
+        try f.label_styled(dt_names[di as usize], UiStyle { fg_rgba: if act { p.text } else { p.muted }, font_size: 11.0f32, ..default });
+        try f.end();
+    }
+    try f.end();
+    try draw_hline(f, p.line);
+
+    if s.detail_tab == DETAIL_PREVIEW || s.detail_tab == DETAIL_RESPONSE {
+        try render_detail_body(s, f, p, ri);
+    } else if s.detail_tab == DETAIL_HEADERS {
+        try render_detail_headers(s, f, p, ri);
+    } else if s.detail_tab == DETAIL_PAYLOAD {
+        try f.scroll_begin(s.t.detail_scroll, UiStyle { flex_grow: 1.0f32, padding: Some(pad(12.0f32, 12.0f32, 12.0f32, 12.0f32)), ..default });
+        if s.requests.at[ri].payload.is_empty() {
+            try draw_mono(f, "This request has no payload.", p.text, 12.0f32, 21.0f32, 0.0f32);
+        } else {
+            try draw_mono(f, s.requests.at[ri].payload.as_slice(), p.text, 12.0f32, 21.0f32, 0.0f32);
+        }
+        try f.scroll_end();
+    } else {
+        try f.scroll_begin(s.t.detail_scroll, UiStyle { flex_grow: 1.0f32, align: 3u8, gap: 10.0f32, padding: Some(pad(12.0f32, 12.0f32, 12.0f32, 12.0f32)), ..default });
+        try f.label_styled("Request timing", UiStyle { fg_rgba: p.text, font_size: 12.0f32, font_weight: Some(FontWeight.Medium), ..default });
+        var st_t = StrBuf.new();
+        defer (move st_t).dispose();
+        push_i64_dec(inout st_t, s.requests.at[ri].start as i64);
+        let _ = st_t.push_slice(" ms");
+        var dur_t = StrBuf.new();
+        defer (move dur_t).dispose();
+        push_i64_dec(inout dur_t, s.requests.at[ri].duration as i64);
+        let _ = dur_t.push_slice(" ms");
+        try draw_header_kv(f, p, "Started at", st_t.as_slice());
+        try draw_header_kv(f, p, "Total duration", dur_t.as_slice());
+        try f.begin_styled(UiStyle { width: 220.0f32, height: 10.0f32, radius: 99.0f32, bg_rgba: p.accent, ..default });
+        try f.end();
+        try f.label_styled("Duration includes the complete request and response.", UiStyle { fg_rgba: p.muted, font_size: 12.0f32, ..default });
+        try f.scroll_end();
+    }
+
+    try f.end(); // aside
+    return Ok(());
+}
+
+fn draw_header_kv(f: Frame, p: Palette, key: Slice[u8], val: Slice[u8]) -> Result[(), UiError] can(Alloc, Ffi) {
+    try f.begin_styled(UiStyle { dir: 1u8, gap: 10.0f32, pad_y: 3.0f32, ..default });
+    try f.label_styled(key, UiStyle { width: 125.0f32, fg_rgba: p.muted, font_size: 11.0f32, ..default });
+    try draw_mono(f, val, p.text, 11.0f32, 0.0f32, 1.0f32);
+    try f.end();
+    return Ok(());
+}
+
+fn render_detail_headers(s: DevToolsState, f: Frame, p: Palette, ri: usize) -> Result[(), UiError] can(Alloc, Ffi) {
+    try f.scroll_begin(s.t.detail_scroll, UiStyle {
+        flex_grow: 1.0f32, align: 3u8, gap: 4.0f32, padding: Some(pad(12.0f32, 12.0f32, 12.0f32, 12.0f32)), ..default
+    });
+    try f.label_styled("General", UiStyle { fg_rgba: p.text, font_size: 12.0f32, font_weight: Some(FontWeight.Medium), padding: Some(pad(0.0f32, 0.0f32, 6.0f32, 0.0f32)), ..default });
+    var st = StrBuf.new();
+    defer (move st).dispose();
+    push_i64_dec(inout st, s.requests.at[ri].status);
+    try draw_header_kv(f, p, "Request URL", s.requests.at[ri].url.as_slice());
+    try draw_header_kv(f, p, "Request method", s.requests.at[ri].method.as_slice());
+    try draw_header_kv(f, p, "Status code", st.as_slice());
+    try draw_header_kv(f, p, "Initiator", s.requests.at[ri].initiator.as_slice());
+
+    try f.label_styled("Response headers", UiStyle { fg_rgba: p.text, font_size: 12.0f32, font_weight: Some(FontWeight.Medium), padding: Some(pad(14.0f32, 0.0f32, 6.0f32, 0.0f32)), ..default });
+    for i in 0usize..s.requests.at[ri].headers.len() {
+        try draw_header_kv(f, p, s.requests.at[ri].headers.at[i].key.as_slice(), s.requests.at[ri].headers.at[i].val.as_slice());
+    }
+
+    try f.label_styled("Request headers", UiStyle { fg_rgba: p.text, font_size: 12.0f32, font_weight: Some(FontWeight.Medium), padding: Some(pad(14.0f32, 0.0f32, 6.0f32, 0.0f32)), ..default });
+    for i in 0usize..s.requests.at[ri].req_headers.len() {
+        try draw_header_kv(f, p, s.requests.at[ri].req_headers.at[i].key.as_slice(), s.requests.at[ri].req_headers.at[i].val.as_slice());
+    }
+    try f.scroll_end();
+    return Ok(());
+}
+
+fn render_detail_body(s: DevToolsState, f: Frame, p: Palette, ri: usize) -> Result[(), UiError] can(Alloc, Ffi) {
+    if !s.resp_is_image {
+        try f.begin_styled(UiStyle {
+            dir: 1u8, height: 34.0f32, align: 1u8, gap: 7.0f32,
+            padding: Some(pad(4.0f32, 10.0f32, 4.0f32, 10.0f32)),
+            bg_rgba: p.panel, ..default
+        });
+        try s.icons.draw(f, ICON_SEARCH, 14.0f32, p.muted);
+        try f.named_input(s.t.detail_find, "Search response", s.resp_query.as_slice(), "Find in response", None, UiStyle {
+            flex_grow: 1.0f32, height: 26.0f32, padding: Some(pad(5.0f32, 0.0f32, 0.0f32, 0.0f32)),
+            fg_rgba: p.text, placeholder_rgba: Some(p.subtle), font_size: 12.0f32, ..default
+        });
+        try f.hover_button_begin(s.t.detail_case, "Match case", UiStyle {
+            dir: 1u8, width: 24.0f32, height: 24.0f32, align: 1u8, justify: 1u8,
+            radius: RADIUS_CONTROL, bg_rgba: if s.resp_sensitive { p.accent_soft } else { 0u32 }, ..default
+        }, if s.resp_sensitive { p.accent_soft } else { p.raised }, p.hover);
+        try f.label_styled("Aa", UiStyle { fg_rgba: if s.resp_sensitive { p.accent_text } else { p.muted }, font_size: 11.0f32, ..default });
+        try f.end();
+
+        var mc = StrBuf.new();
+        defer (move mc).dispose();
+        if !s.resp_matches.is_empty() {
+            push_u64_dec(inout mc, (s.resp_match_idx + 1usize) as u64);
+            let _ = mc.push_slice(" / ");
+            push_u64_dec(inout mc, s.resp_matches.len() as u64);
+        } else if !s.resp_query.is_empty() {
+            let _ = mc.push_slice("No matches");
+        } else {
+            let _ = mc.push_slice("0 / 0");
+        }
+        try f.label_styled(mc.as_slice(), UiStyle { width: 46.0f32, center_text: true, fg_rgba: p.muted, font_size: 10.0f32, ..default });
+
+        let has_m = !s.resp_matches.is_empty();
+        try f.hover_button_begin(s.t.detail_prev, "Previous match", UiStyle {
+            dir: 1u8, width: 24.0f32, height: 24.0f32, align: 1u8, justify: 1u8, radius: RADIUS_CONTROL, ..default
+        }, if has_m { p.raised } else { 0u32 }, p.hover);
+        try s.icons.draw(f, ICON_ARROW_UP, 14.0f32, if has_m { p.text } else { p.subtle });
+        try f.end();
+
+        try f.hover_button_begin(s.t.detail_next, "Next match", UiStyle {
+            dir: 1u8, width: 24.0f32, height: 24.0f32, align: 1u8, justify: 1u8, radius: RADIUS_CONTROL, ..default
+        }, if has_m { p.raised } else { 0u32 }, p.hover);
+        try s.icons.draw(f, ICON_ARROW_DOWN, 14.0f32, if has_m { p.text } else { p.subtle });
+        try f.end();
+        try f.end();
+        try draw_hline(f, p.line);
+    }
+
+    if !s.requests.at[ri].complete {
+        try f.begin_styled(UiStyle { flex_grow: 1.0f32, align: 1u8, padding: Some(pad(35.0f32, 15.0f32, 35.0f32, 15.0f32)), ..default });
+        try f.label_styled("Waiting for response…", UiStyle { fg_rgba: p.muted, font_size: 12.0f32, ..default });
+        try f.end();
+    } else if s.resp_loading {
+        try f.begin_styled(UiStyle { flex_grow: 1.0f32, align: 1u8, padding: Some(pad(35.0f32, 15.0f32, 35.0f32, 15.0f32)), ..default });
+        try f.label_styled("Loading response…", UiStyle { fg_rgba: p.muted, font_size: 12.0f32, ..default });
+        try f.end();
+    } else if !s.resp_error.is_empty() {
+        try f.begin_styled(UiStyle { flex_grow: 1.0f32, align: 1u8, padding: Some(pad(35.0f32, 15.0f32, 35.0f32, 15.0f32)), ..default });
+        try f.label_styled(s.resp_error.as_slice(), UiStyle { fg_rgba: p.error, font_size: 12.0f32, ..default });
+        try f.end();
+    } else if s.resp_is_image {
+        if s.detail_tab == DETAIL_PREVIEW && s.resp_img_key != 0u64 {
+            try f.scroll_begin(s.t.detail_preview_scroll, UiStyle {
+                flex_grow: 1.0f32, align: 1u8, justify: 1u8,
+                padding: Some(pad(20.0f32, 20.0f32, 20.0f32, 20.0f32)), bg_rgba: p.bg, ..default
+            });
+            let dim = if s.resp_img_w > s.resp_img_h { s.resp_img_w as f32 } else { s.resp_img_h as f32 };
+            let sz = if dim > 320.0f32 { 320.0f32 } else if dim < 32.0f32 { 64.0f32 } else { dim };
+            let _ = try s.icons.draw_dynamic(f, s.resp_img_key, sz, 0.0f32);
+            try f.scroll_end();
+        } else {
+            try f.begin_styled(UiStyle { flex_grow: 1.0f32, align: 1u8, padding: Some(pad(35.0f32, 15.0f32, 35.0f32, 15.0f32)), ..default });
+            try f.label_styled("Binary image response. Open Preview to view the image.", UiStyle { fg_rgba: p.muted, font_size: 12.0f32, ..default });
+            try f.end();
+        }
+    } else {
+        let key_fg = if p.dark { 0xc8a8ccffu32 } else { 0x6b3a8effu32 };
+        let str_fg = if p.dark { 0xaac6a2ffu32 } else { 0x2e6b36ffu32 };
+        let val_fg = if p.dark { 0xb6bcdfffu32 } else { 0x3b4d8affu32 };
+        let active_match: Option[usize] = if s.resp_match_idx < s.resp_matches.len() { Some(s.resp_matches.as_slice()[s.resp_match_idx]) } else { None };
+        let q = s.resp_query.as_slice();
+        let mark_bg = 0xe2b07a47u32;
+
+        try f.scroll_begin(s.t.detail_preview_scroll, UiStyle { flex_grow: 1.0f32, align: 3u8, ..default });
+        var spans = Vec::[TextSpan].new();
+        defer (move spans).dispose();
+        if s.detail_tab == DETAIL_PREVIEW && s.resp_json.len() > 0usize {
+            var idx: usize = 0usize;
+            while idx < s.resp_json.len() {
+                let is_cur = match active_match { Some(m) => m == idx, None => false };
+                let pl = 10.0f32 + (s.resp_json.at[idx].depth as f32) * 16.0f32;
+                let branch = s.resp_json.at[idx].branch;
+                let exp = s.resp_json.at[idx].expanded;
+                let is_str = s.resp_json.at[idx].is_string;
+                let next_idx = if branch && !exp { s.resp_json.at[idx].end_idx } else { idx + 1usize };
+
+                try f.begin_styled(UiStyle {
+                    dir: 1u8, height: 26.0f32, align: 1u8,
+                    padding: Some(pad(0.0f32, 8.0f32, 0.0f32, pl)),
+                    bg_rgba: if is_cur { p.warn_soft } else { 0u32 }, ..default
+                });
+                if branch {
+                    if let Some(jt) = opt_t(SLOT_JSON_BASE + idx) {
+                        try f.hover_button_begin(jt, "Toggle", UiStyle {
+                            dir: 1u8, width: 17.0f32, height: 24.0f32, align: 1u8, justify: 1u8, radius: 4.0f32, ..default
+                        }, p.raised, p.hover);
+                        try s.icons.draw(f, if exp { ICON_CHEVRON_DOWN } else { ICON_CHEVRON_RIGHT }, 13.0f32, p.muted);
+                        try f.end();
+                    }
+                } else {
+                    try f.begin_styled(UiStyle { width: 17.0f32, height: 24.0f32, ..default });
+                    try f.end();
+                }
+
+                build_highlight_spans(s.resp_json.at[idx].key.as_slice(), q, s.resp_sensitive, key_fg, mark_bg, p.text, true, inout spans);
+                try f.label_spans(s.resp_json.at[idx].key.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, ..default });
+
+                try draw_mono(f, ": ", p.text, 12.0f32, 0.0f32, 0.0f32);
+
+                let vcol = if branch { p.muted } else if is_str { str_fg } else { val_fg };
+                build_highlight_spans(s.resp_json.at[idx].value.as_slice(), q, s.resp_sensitive, vcol, mark_bg, p.text, true, inout spans);
+                try f.label_spans(s.resp_json.at[idx].value.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, ..default });
+
+                try f.end();
+                idx = next_idx;
+            }
+        } else {
+            var ln = StrBuf.new();
+            defer (move ln).dispose();
+            for i in 0usize..s.resp_raw.len() {
+                let is_cur = match active_match { Some(m) => m == i, None => false };
+                ln.clear();
+                push_u64_dec(inout ln, (i + 1usize) as u64);
+                try f.begin_styled(UiStyle {
+                    dir: 1u8, height: 26.0f32, align: 1u8,
+                    padding: Some(pad(0.0f32, 8.0f32, 0.0f32, 10.0f32)),
+                    bg_rgba: if is_cur { p.warn_soft } else { 0u32 }, ..default
+                });
+                try f.begin_styled(UiStyle { width: 32.0f32, ..default });
+                try draw_mono(f, ln.as_slice(), key_fg, 12.0f32, 0.0f32, 0.0f32);
+                try f.end();
+                if !s.resp_raw.at[i].text.is_empty() {
+                    build_highlight_spans(s.resp_raw.at[i].text.as_slice(), q, s.resp_sensitive, val_fg, mark_bg, p.text, true, inout spans);
+                    try f.label_spans(s.resp_raw.at[i].text.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, ..default });
+                }
+                try f.end();
+            }
+        }
+        try f.scroll_end(); // preview scroll
+    }
+
+    try draw_hline(f, p.line);
+    try f.begin_styled(UiStyle {
+        dir: 1u8, height: 26.0f32, align: 1u8, justify: 3u8, pad_x: 12.0f32,
+        bg_rgba: p.panel, ..default
+    });
+    var left_f = StrBuf.new();
+    defer (move left_f).dispose();
+    if s.resp_is_image {
+        let _ = left_f.push_slice(s.resp_img_mime.as_slice());
+        if s.resp_img_w > 0u32 && s.resp_img_h > 0u32 {
+            let _ = left_f.push_slice(" · ");
+            push_u64_dec(inout left_f, s.resp_img_w as u64);
+            let _ = left_f.push_slice(" × ");
+            push_u64_dec(inout left_f, s.resp_img_h as u64);
+        }
+    } else if s.detail_tab == DETAIL_PREVIEW {
+        let _ = left_f.push_slice("Parsed response");
+    } else {
+        let _ = left_f.push_slice("Response body");
+    }
+    try f.label_styled(left_f.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 10.0f32, ..default });
+    var right_f = StrBuf.new();
+    defer (move right_f).dispose();
+    format_bytes(s.resp_bytes, inout right_f);
+    try f.label_styled(right_f.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 10.0f32, ..default });
+    try f.end();
+    return Ok(());
+}

@@ -31,6 +31,7 @@
 #include <UI/Qt/Bookmarks.h>
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/DerpBirdChrome.h>
+#include <UI/Qt/DerpBirdRuneWidget.h>
 #include <UI/Qt/DerpBirdTabPolicy.h>
 #include <UI/Qt/DerpBirdDialog.h>
 #include <UI/Qt/DerpBirdAutomation.h>
@@ -187,27 +188,41 @@ DerpBirdChrome::DerpBirdChrome(BrowserWindow& window)
         }
     });
     new QShortcut(QKeySequence(Qt::Key_F12), &window, [this] { if (auto* tab = m_window.current_tab()) { if (auto result = inspect_tab(*tab); result.is_error()) warnln("{}", result.error()); } });
-    WebContentViewInitialState initial;
-    initial.is_private = window.is_private();
-    initial.maximum_frames_per_second = window.refresh_rate();
-    initial.display_id = window.display_id();
-    m_shell = new WebContentView(this, {}, initial);
-    m_shell->show_in_page_host_of_its_own();
-    // Loading profile stores can dispatch a resize before the shell exists.
-    // Apply the current size even if Qt does not send another resize.
-    m_shell->set_device_pixel_ratio(devicePixelRatioF());
+    m_shell = new DerpBirdRuneWidget(DerpBirdRuneWidget::KIND_CHROME, this);
+    m_overlay = new DerpBirdRuneOverlayWidget(*m_shell, this);
     m_shell->setGeometry(rect());
-    m_shell->set_transparent_background(true);
     setAcceptDrops(true);
     m_shell->setAcceptDrops(true);
     m_shell->installEventFilter(this);
+    m_overlay->setAcceptDrops(true);
+    m_overlay->installEventFilter(this);
     m_file_picker = new DerpBirdFilePicker(this);
-    m_shell->on_request_file_picker = [this](auto const& types, auto multiple) {
-        m_file_picker->open(types, multiple, [this](auto files) { m_shell->file_picker_closed(AK::move(files)); });
+    m_shell->on_pixels_updated = [this] {
+        if (m_overlay && m_overlay->isVisible())
+            m_overlay->update();
+    };
+    m_shell->on_frame_info = [this](UiFrameInfo const& info) {
+        QRect viewport(qRound(info.viewport_x), qRound(info.viewport_y), qRound(info.viewport_w), qRound(info.viewport_h));
+        ContentSurfaceState next;
+        // m_overlay composites above m_content and Wayland DMA-BUF subsurfaces,
+        // so m_content never needs overlay holes punched out of its mask.
+        next.accept(viewport, {}, info.capture_input != 0);
+        auto before = m_surface_state.placement(rect());
+        auto after = next.placement(rect());
+        bool changed = before.viewport != after.viewport || before.visible_region != after.visible_region
+            || m_surface_state.captures_input() != next.captures_input();
+        m_surface_state = AK::move(next);
+        if (changed || (m_content && m_content->isHidden() && after.visible()
+                && (split_for(m_window.current_tab()) || !is_shell_new_tab_page(m_window.current_tab()))))
+            place_content();
+        if (m_overlay)
+            m_overlay->sync_overlays(rect(), info);
+    };
+    m_shell->on_command = [this](JsonObject const& cmd) {
+        handle_rune_command(cmd);
     };
     m_surface_state_timer.setSingleShot(true);
     connect(&m_surface_state_timer, &QTimer::timeout, this, [this] { apply_pending_surface_state(); });
-    connect(m_shell, &WebContentView::ready_to_paint, this, [this] { apply_pending_surface_state(); });
     m_source_watcher = new QFileSystemWatcher(this);
     auto* source_timer = new QTimer(this);
     source_timer->setSingleShot(true);
@@ -215,7 +230,8 @@ DerpBirdChrome::DerpBirdChrome(BrowserWindow& window)
     connect(m_source_watcher, &QFileSystemWatcher::directoryChanged, source_timer, [source_timer] { source_timer->start(); });
     connect(m_source_watcher, &QFileSystemWatcher::fileChanged, source_timer, [source_timer] { source_timer->start(); });
     connect(source_timer, &QTimer::timeout, this, [this] {
-        m_shell->send_derpbird_shell_message("derpbird.sources-changed"_string, JsonValue {});
+        // Folder sync runs natively or via helper; refresh page sources if open.
+        push_page_sources_state();
     });
     m_autocomplete = std::make_unique<WebView::Autocomplete>(Application::the(), window.is_private());
     m_autocomplete->on_autocomplete_query_complete = [this](u64 query, auto suggestions, auto) {
@@ -261,375 +277,6 @@ DerpBirdChrome::DerpBirdChrome(BrowserWindow& window)
         queue_snapshot();
     };
     m_credential_proposal.on_change = [this] { queue_snapshot(); };
-    m_shell->on_derpbird_request = [this](auto const& data, auto completion) {
-        if (data.is_object()) {
-            auto type = data.as_object().get_string("type"sv);
-            if (type.has_value() && type->bytes_as_string_view().starts_with("proxy."sv)) {
-                if (m_window.is_private() == WebView::IsPrivate::Yes || Application::the().derpbird_profile_is_temporary()) {
-                    completion(Error::from_string_literal("Edit proxy settings in a regular persistent window")); return;
-                }
-                auto matches_active_proxy_page = [](Tab const* tab, Optional<String const&> requested) {
-                    if (!tab || !tab->is_loaded() || !requested.has_value())
-                        return false;
-                    auto const& active = tab->view().displayed_url();
-                    if (active.serialize() == *requested)
-                        return true;
-                    if (!active.scheme().is_one_of("http"sv, "https"sv))
-                        return false;
-                    auto parsed = URL::Parser::basic_parse(*requested);
-                    return parsed.has_value()
-                        && parsed->scheme().is_one_of("http"sv, "https"sv)
-                        && parsed->serialized_host() == active.serialized_host();
-                };
-                if (type == "proxy.site"sv) {
-                    auto* tab = m_window.current_tab();
-                    auto requested = data.as_object().get_string("url"sv);
-                    if (!matches_active_proxy_page(tab, requested)) {
-                        completion(Error::from_string_literal("The active page changed; reopen the proxy switcher")); return;
-                    }
-                    tab->view().derpbird_command("proxy.site"_string, data, AK::move(completion)); return;
-                }
-                if (type == "proxy.get"sv) {
-                    auto state = DerpBirdProxy::state();
-                    if (state.is_error()) completion(state.release_error());
-                    else completion(JsonValue(state.release_value()));
-                    return;
-                }
-                if (type == "proxy.replace"sv) {
-                    if (auto current_url = data.as_object().get_string("currentURL"sv); current_url.has_value()) {
-                        auto* tab = m_window.current_tab();
-                        if (!matches_active_proxy_page(tab, current_url)) {
-                            completion(Error::from_string_literal("The active page changed; reopen the proxy switcher")); return;
-                        }
-                    }
-                    auto result = DerpBirdProxy::replace(data.as_object());
-                    if (!result.is_error()) {
-                        for (auto* widget : QApplication::topLevelWidgets())
-                            if (auto* window = as_if<BrowserWindow>(widget); window && window->derpbird_chrome()) {
-                                window->derpbird_chrome()->m_proxy_url.clear();
-                                window->derpbird_chrome()->queue_snapshot();
-                            }
-                    }
-                    completion(AK::move(result)); return;
-                }
-                completion(Error::from_string_literal("Unknown proxy operation")); return;
-            }
-            if (type == "styles.status"sv) {
-                auto* tab = m_window.current_tab();
-                if (!tab || !tab->is_loaded()) {
-                    completion(Error::from_string_literal("Откройте страницу для просмотра состояния стилей.")); return;
-                }
-                auto store = Application::the().derpbird_style_store();
-                if (store.is_error()) { completion(store.release_error()); return; }
-                auto revision = store.value()->revision();
-                auto shell_document = m_shell->derpbird_document();
-                auto channel = m_shell->derpbird_shell_channel();
-                auto top_document = tab->view().derpbird_document();
-                auto valid = [self = QPointer { this }, target = QPointer { tab }, view = QPointer { &tab->view() }, shell_document, channel, top_document, revision] {
-                    if (!self || !target || !view || self->m_window.current_tab() != target || !target->is_loaded()
-                        || &target->view() != view || view->crash_overlay_active()
-                        || view->derpbird_document() != top_document
-                        || !self->m_shell->derpbird_page_open() || self->m_shell->crash_overlay_active()
-                        || self->m_shell->derpbird_shell_channel() != channel
-                        || self->m_shell->derpbird_document() != shell_document) return false;
-                    auto current = Application::the().derpbird_style_store();
-                    return !current.is_error() && current.value()->revision() == revision;
-                };
-                auto reply = std::make_shared<decltype(completion)>(AK::move(completion));
-                tab->view().request_internal_page_info(WebView::PageInfoType::DerpBirdStyleStatus)
-                    ->when_resolved([reply, valid, revision](auto const& text) {
-                        if (!valid()) { (*reply)(Error::from_string_literal("Страница или стили изменились; запросите состояние заново.")); return; }
-                        auto value = JsonValue::from_string(text);
-                        if (value.is_error() || !value.value().is_object()) {
-                            (*reply)(Error::from_string_literal("Состояние стилей пока недоступно.")); return;
-                        }
-                        auto status = value.release_value().as_object();
-                        status.set("revision"sv, revision);
-                        (*reply)(JsonValue(AK::move(status)));
-                    })
-                    .when_rejected([reply](auto const&) { (*reply)(Error::from_string_literal("Не удалось получить состояние стилей страницы.")); });
-                return;
-            }
-            if (type == "scripts.folders"sv || type == "styles.folders"sv) {
-                bool scripts = type == "scripts.folders"sv;
-                if (m_window.is_private() == WebView::IsPrivate::Yes || m_source_scans.contains(scripts)) {
-                    completion(Error::from_string_literal("Source directories require a regular window and no pending scan")); return;
-                }
-                auto path = QString::fromUtf8(Application::the().derpbird_profile_paths().data.characters())
-                    + (scripts ? "/DerpBirdScriptFolders.json" : "/DerpBirdStyleFolders.json");
-                // Only the native picker/config mutation touches the GUI thread.
-                if (data.as_object().get_string("action"sv) != "list"sv) {
-                    auto configured = derpbird_source_folders(this, path, scripts, data.as_object(), false);
-                    if (configured.is_error()) { completion(configured.release_error()); return; }
-                }
-                m_source_scans.insert(scripts);
-                auto document = m_shell->derpbird_document();
-                auto channel = m_shell->derpbird_shell_channel();
-                struct ScanResult { Optional<ErrorOr<JsonValue>> result; QStringList watches; };
-                auto scan = std::make_shared<ScanResult>();
-                auto* thread = QThread::create([scan, path, scripts] {
-                    JsonObject request; request.set("action"sv, "list"sv);
-                    scan->result = derpbird_source_folders(nullptr, path, scripts, request, true, &scan->watches);
-                });
-                connect(thread, &QThread::finished, this, [this, scan, scripts, document, channel, completion = AK::move(completion)]() mutable {
-                    m_source_scans.remove(scripts);
-                    if (!m_shell->derpbird_page_open() || m_shell->derpbird_shell_channel() != channel
-                        || m_shell->derpbird_document() != document) {
-                        completion(Error::from_string_literal("Source editor document expired")); return;
-                    }
-                    // The worker already enumerated all paths; avoid a second tree walk here.
-                    m_source_watch_paths.insert(scripts, scan->watches);
-                    QSet<QString> desired;
-                    for (auto const& paths : m_source_watch_paths) for (auto const& path : paths) desired.insert(path);
-                    auto current = m_source_watcher->directories() + m_source_watcher->files();
-                    QSet<QString> existing(current.begin(), current.end());
-                    auto removed = existing - desired;
-                    auto added = desired - existing;
-                    if (!removed.isEmpty()) m_source_watcher->removePaths(removed.values());
-                    if (!added.isEmpty()) m_source_watcher->addPaths(added.values());
-                    VERIFY(scan->result.has_value());
-                    completion(scan->result.release_value());
-                });
-                connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-                thread->start();
-                return;
-            }
-            if (type == "sources.cancel"sv) {
-                auto token = data.as_object().get_string("downloadToken"sv);
-                if (token.has_value() && *token == m_source_download_token && m_source_download)
-                    m_source_download->cancel();
-                completion(JsonValue {});
-                return;
-            }
-            if (type == "scripts.fetch"sv || type == "styles.fetch"sv) {
-                auto address = data.as_object().get_string("url"sv);
-                auto token = data.as_object().get_string("downloadToken"sv);
-                if (!token.has_value() || token->is_empty() || token->bytes().size() > 32 || !address.has_value() || address->bytes().size() > 8192 || m_source_download || m_window.is_private() == WebView::IsPrivate::Yes) {
-                    completion(Error::from_string_literal("Source download requires a regular window and no pending download")); return;
-                }
-                auto document = m_shell->derpbird_document();
-                auto channel = m_shell->derpbird_shell_channel();
-                m_source_download_token = *token;
-                m_source_download = new DerpBirdSourceDownload(this, *address,
-                    [self = QPointer { this }, document, channel, completion = AK::move(completion)](ErrorOr<JsonValue> result) mutable {
-                        if (self) self->m_source_download = nullptr;
-                        if (!self || !self->m_shell->derpbird_page_open() || self->m_shell->derpbird_shell_channel() != channel
-                            || self->m_shell->derpbird_document() != document) {
-                            completion(Error::from_string_literal("Source editor document expired")); return;
-                        }
-                        completion(AK::move(result));
-                    });
-                m_source_download->start();
-                return;
-            }
-            if (type == "scripts.replace"sv) {
-                if (m_window.is_private() == WebView::IsPrivate::Yes || m_script_install) {
-                    completion(Error::from_string_literal("Edit userscripts from a regular window; wait for the current installation")); return;
-                }
-                auto revision = data.as_object().template get_integer<u64>("revision"sv);
-                auto items = data.as_object().get_array("items"sv);
-                if (!revision.has_value() || !items.has_value()) {
-                    completion(Error::from_string_literal("Missing userscripts or revision")); return;
-                }
-                auto store = Application::the().derpbird_script_store();
-                if (store.is_error()) { completion(store.release_error()); return; }
-                auto prepared = store.value()->prepare_from_editor(*items, *revision);
-                if (prepared.is_error()) { completion(prepared.release_error()); return; }
-                auto document = m_shell->derpbird_document();
-                auto channel = m_shell->derpbird_shell_channel();
-                m_script_install = new DerpBirdScriptInstall(this, prepared.release_value(),
-                    [self = QPointer { this }, document, channel, revision = *revision, completion = AK::move(completion)](ErrorOr<JsonArray> result) mutable {
-                        if (self) self->m_script_install = nullptr;
-                        if (!self || !self->m_shell->derpbird_page_open() || self->m_shell->crash_overlay_active()
-                            || self->m_shell->derpbird_shell_channel() != channel
-                            || self->m_shell->derpbird_document() != document
-                            || self->m_shell->url().serialize() != "about:derpbird"sv) {
-                            completion(Error::from_string_literal("Userscript editor document expired")); return;
-                        }
-                        if (result.is_error()) { completion(result.release_error()); return; }
-                        auto committed = [&]() -> ErrorOr<JsonValue> {
-                            auto& store = *TRY(Application::the().derpbird_script_store());
-                            TRY(store.replace(result.release_value(), revision));
-                            TRY(Application::the().set_derpbird_user_scripts(JsonValue { store.items() }));
-                            JsonObject snapshot;
-                            snapshot.set("revision"sv, store.revision());
-                            snapshot.set("items"sv, store.items());
-                            return snapshot;
-                        }();
-                        completion(AK::move(committed));
-                    }, {
-                        .request = [](JsonValue payload, Function<void(ErrorOr<JsonValue>)> done) {
-                            return HubConnection::the().request_derpbird(0, "network.fetch"_string, AK::move(payload), AK::move(done));
-                        },
-                        .cancel = [](u64 id) { if (auto* hub = HubConnection::the_if_connected()) hub->cancel_derpbird_request(id); },
-                    }, QString::fromUtf8(Application::the().derpbird_profile_paths().data.characters()) + "/DerpBirdScriptFolders.json");
-                m_script_install->start();
-                return;
-            }
-            if (type == "credentials.autofill-dismiss"sv) { clear_autofill(); completion(JsonValue {}); return; }
-            if (type == "credentials.autofill"sv) {
-                auto token = data.as_object().get_string("token"sv);
-                auto id = data.as_object().get_string("id"sv);
-                auto guard = QPointer(this);
-                auto valid = token.has_value() && id.has_value() && *token == String::number(m_autofill_generation) && is_autofill_valid(m_autofill_generation);
-                if (!guard) return;
-                if (!valid || !m_credential_autofill.is_object()) {
-                    completion(Error::from_string_literal("Login suggestion expired; focus the field again")); return;
-                }
-                auto items = m_credential_autofill.as_object().get_array("items"sv);
-                if (items.has_value()) for (auto const& item : items->values()) {
-                    if (!item.is_object() || item.as_object().get_string("id"sv) != id) continue;
-                    JsonObject request = item.as_object(); request.set("type"sv, "credentials.fill"sv);
-                    m_credential_autofill = JsonValue {}; queue_snapshot();
-                    m_shell->on_derpbird_request(JsonValue { AK::move(request) },
-                        [self = QPointer(this), completion = AK::move(completion)](auto result) mutable {
-                            if (self && !result.is_error() && self->m_autofill_view) self->m_autofill_view->setFocus();
-                            if (self) self->clear_autofill();
-                            completion(AK::move(result));
-                        }); return;
-                }
-                completion(Error::from_string_literal("Login suggestion unavailable")); return;
-            }
-            if (type == "credentials.capture-save"sv || type == "credentials.capture-cancel"sv || type == "credentials.capture-never"sv) {
-                auto token = data.as_object().get_string("token"sv);
-                if (!token.has_value() || token->bytes().size() > 64 || m_window.is_private() == WebView::IsPrivate::Yes) {
-                    completion(Error::from_string_literal("Invalid credential proposal"));
-                    return;
-                }
-                if (type == "credentials.capture-cancel"sv) {
-                    m_credential_proposal.cancel(*token);
-                    completion(JsonValue {});
-                    return;
-                }
-                if (type == "credentials.capture-never"sv) {
-                    auto metadata = m_credential_proposal.metadata();
-                    if (!metadata.is_object() || metadata.as_object().get_string("token"sv) != *token) {
-                        completion(Error::from_string_literal("Credential proposal expired")); return;
-                    }
-                    JsonObject policy;
-                    policy.set("type"sv, "credentials.block-origin"sv);
-                    policy.set("origin"sv, metadata.as_object().get_string("origin"sv).value());
-                    policy.set("id"sv, ""sv); policy.set("revision"sv, "0"sv);
-                    Application::the().derpbird_credentials_request(JsonValue { AK::move(policy) }, false,
-                        [self = QPointer(this), token = *token, completion = AK::move(completion)](ErrorOr<JsonValue> result) mutable {
-                            if (!result.is_error() && self) self->m_credential_proposal.cancel(token);
-                            completion(AK::move(result));
-                        });
-                    return;
-                }
-                auto id = data.as_object().get_string("id"sv);
-                auto revision = data.as_object().get_string("revision"sv);
-                if (!id.has_value() || !revision.has_value()) { completion(Error::from_string_literal("Missing credential update identity")); return; }
-                auto payload = m_credential_proposal.take(*token, *id, *revision);
-                if (payload.is_error()) { completion(payload.release_error()); return; }
-                Application::the().derpbird_credentials_request(payload.release_value(), false, AK::move(completion));
-                return;
-            }
-            if (type == "credentials.fill"sv || type == "credentials.capture"sv) {
-                auto* tab = m_window.current_tab();
-                if (m_window.is_private() == WebView::IsPrivate::Yes || !tab || !tab->is_loaded() || m_credential_fill) {
-                    completion(Error::from_string_literal("Откройте обычную вкладку и выберите поле пароля."));
-                    return;
-                }
-                auto shell_document = m_shell->derpbird_document();
-                auto channel = m_shell->derpbird_shell_channel();
-                auto top_document = tab->view().derpbird_document();
-                auto valid = [self = QPointer { this }, target = QPointer { tab }, view = QPointer { &tab->view() }, shell_document, channel, top_document] {
-                    return self && target && view && self->m_window.current_tab() == target && target->is_loaded()
-                        && &target->view() == view && !view->crash_overlay_active()
-                        && view->derpbird_document() == top_document
-                        && self->m_shell->derpbird_page_open() && !self->m_shell->crash_overlay_active()
-                        && self->m_shell->derpbird_shell_channel() == channel
-                        && self->m_shell->derpbird_document() == shell_document
-                        && self->m_shell->url().serialize() == "about:derpbird"sv;
-                };
-                bool capture = type == "credentials.capture"sv;
-                if (capture) {
-                    m_submitted_credential_token = {};
-                    m_credential_proposal.clear();
-                    auto finish_capture = [self = QPointer { this }, authority = valid, completion = AK::move(completion)](ErrorOr<JsonValue> result) mutable {
-                        if (!self || !authority()) { completion(Error::from_string_literal("Credential capture document expired")); return; }
-                        if (result.is_error()) { completion(result.release_error()); return; }
-                        auto value = result.release_value();
-                        if (!value.is_object()) { completion(Error::from_string_literal("Invalid credential capture")); return; }
-                        auto origin = value.as_object().get_string("origin"sv);
-                        auto username = value.as_object().get_string("username"sv);
-                        auto password = value.as_object().get_string("password"sv);
-                        if (!origin.has_value() || !username.has_value() || !password.has_value()) { completion(Error::from_string_literal("Invalid credential capture")); return; }
-                        if (!self->m_credential_fill) { completion(Error::from_string_literal("Credential capture expired")); return; }
-                        auto document_authority = self->m_credential_fill->document_authority();
-                        completion(self->m_credential_proposal.propose(*origin, *username, *password,
-                            [authority = AK::move(authority), document_authority = AK::move(document_authority)] { return authority() && document_authority(); }));
-                    };
-                    m_credential_fill = new DerpBirdCredentialFill(this, tab->view(), data, AK::move(valid), AK::move(finish_capture), DerpBirdCredentialFill::Mode::Capture);
-                } else {
-                    m_credential_fill = new DerpBirdCredentialFill(this, tab->view(), data, AK::move(valid), AK::move(completion));
-                }
-                m_credential_fill->start();
-                return;
-            }
-            if (type == "credentials.for-origin"sv || type == "credentials.for-fill"sv || type == "credentials.matches"sv || type == "credentials.block-origin"sv) {
-                completion(Error::from_string_literal("Internal credential operation"));
-                return;
-            }
-            if (type == "credentials.copy"sv) {
-                auto document = m_shell->derpbird_document();
-                auto channel = m_shell->derpbird_shell_channel();
-                auto ticket = m_secret_clipboard.ticket();
-                auto payload = data;
-                payload.as_object().set("type"sv, "credentials.reveal"sv);
-                Application::the().derpbird_credentials_request(payload, m_window.is_private() == WebView::IsPrivate::Yes,
-                    [self = QPointer { this }, document, channel, ticket, completion = AK::move(completion)](ErrorOr<JsonValue> result) mutable {
-                        if (!self || !self->m_shell->derpbird_page_open() || self->m_shell->crash_overlay_active()
-                            || self->m_shell->derpbird_shell_channel() != channel
-                            || self->m_shell->derpbird_document() != document
-                            || self->m_shell->url().serialize() != "about:derpbird"sv) {
-                            completion(Error::from_string_literal("Password copy document expired"));
-                            return;
-                        }
-                        if (result.is_error()) { completion(result.release_error()); return; }
-                        auto value = result.release_value();
-                        auto password = value.is_object() ? value.as_object().get_string("password"sv) : Optional<String> {};
-                        if (!password.has_value() || !self->m_secret_clipboard.publish(qstring_from_ak_string(*password), ticket)) {
-                            completion(Error::from_string_literal("Clipboard changed or could not accept password; copy again"));
-                            return;
-                        }
-                        // Do not send the copied password into the web UI.
-                        completion(JsonValue {});
-                    });
-                return;
-            }
-            if (type.has_value() && type->bytes_as_string_view().starts_with("credentials."sv)) {
-                Application::the().derpbird_credentials_request(data, m_window.is_private() == WebView::IsPrivate::Yes, AK::move(completion));
-                return;
-            }
-        }
-        completion(request(data));
-    };
-    m_shell->on_load_start = [this] {
-        m_delta_document = {};
-        m_sent_icons.clear();
-        m_sent_thumbnails.clear();
-        m_file_picker->cancel();
-        if (m_window_dialog.is_open()) m_window_dialog.dismiss();
-        if (m_source_download) m_source_download->cancel();
-        m_credential_proposal.clear();
-        m_surface_state_timer.stop();
-        m_pending_surface_state.clear();
-        m_surface_state.invalidate();
-        m_content->hide();
-    };
-    connect(m_shell, &WebContentView::crash_overlay_changed, this, [this] {
-        if (m_shell->crash_overlay_active()) {
-            m_file_picker->dismiss();
-            if (m_window_dialog.is_open()) m_window_dialog.dismiss();
-            if (m_source_download) m_source_download->cancel();
-            m_pending_surface_state.clear();
-            m_surface_state.invalidate();
-            m_content->hide();
-        }
-    });
-    m_shell->on_load_finish = [this](auto const&) { queue_snapshot(); };
     m_content = window.tab_widget().detach_page_stack(this);
     m_content->hide();
     m_content->layout()->setEnabled(false);
@@ -751,13 +398,13 @@ DerpBirdChrome::DerpBirdChrome(BrowserWindow& window)
                 }
                 done(Error::from_string_literal("Inspected tab closed")); return;
             }
-            m_shell->on_derpbird_request(data, AK::move(done));
+            dispatch_chrome_request(data, AK::move(done));
         },
         .changed = [this] { queue_snapshot(); },
     });
     // Same-user local automation is available for every browser by default.
     if (auto result = DerpBirdAutomation::the().enable(); result.is_error()) warnln("Automation: {}", result.error());
-    m_shell->load(URL::Parser::basic_parse("about:derpbird"sv).release_value());
+    queue_snapshot();
 }
 
 DerpBirdChrome::~DerpBirdChrome()
@@ -788,9 +435,620 @@ DerpBirdChrome::~DerpBirdChrome()
     m_credential_proposal.on_change = {};
     if (m_credential_fill) delete m_credential_fill.data();
     if (m_script_install) delete m_script_install.data();
-    m_shell->on_derpbird_request = nullptr;
+    sync_overlay_attachments(nullptr, nullptr);
+    if (m_shell) {
+        m_shell->on_command = nullptr;
+        m_shell->on_frame_info = nullptr;
+        m_shell->on_pixels_updated = nullptr;
+    }
     while (!m_observed_tabs.isEmpty())
         release_observation(m_observed_tabs.begin().key());
+}
+
+void DerpBirdChrome::sync_overlay_attachments(WebContentView* first, WebContentView* second)
+{
+    if (!m_overlay)
+        return;
+    WebContentView* desired[2] = { first, second };
+    for (int i = 0; i < 2; ++i) {
+        if (m_overlay_views[i] && m_overlay_views[i] != desired[0] && m_overlay_views[i] != desired[1]) {
+            m_overlay_views[i]->remove_floating_surface(*m_overlay);
+            m_overlay_views[i] = nullptr;
+        }
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (desired[i])
+            desired[i]->add_floating_surface(*m_overlay, WebContentView::FloatingSurfaceStay::UntilDismissed);
+        m_overlay_views[i] = desired[i];
+    }
+}
+
+void DerpBirdChrome::dispatch_chrome_request(JsonValue const& data, Function<void(ErrorOr<JsonValue>)> completion)
+{
+    if (data.is_object()) {
+        auto type = data.as_object().get_string("type"sv);
+        if (type.has_value() && type->bytes_as_string_view().starts_with("proxy."sv)) {
+            if (m_window.is_private() == WebView::IsPrivate::Yes || Application::the().derpbird_profile_is_temporary()) {
+                completion(Error::from_string_literal("Edit proxy settings in a regular persistent window")); return;
+            }
+            auto matches_active_proxy_page = [](Tab const* tab, Optional<String const&> requested) {
+                if (!tab || !tab->is_loaded() || !requested.has_value())
+                    return false;
+                auto const& active = tab->view().displayed_url();
+                if (active.serialize() == *requested)
+                    return true;
+                if (!active.scheme().is_one_of("http"sv, "https"sv))
+                    return false;
+                auto parsed = URL::Parser::basic_parse(*requested);
+                return parsed.has_value()
+                    && parsed->scheme().is_one_of("http"sv, "https"sv)
+                    && parsed->serialized_host() == active.serialized_host();
+            };
+            if (type == "proxy.site"sv) {
+                auto* tab = m_window.current_tab();
+                auto requested = data.as_object().get_string("url"sv);
+                if (!matches_active_proxy_page(tab, requested)) {
+                    completion(Error::from_string_literal("The active page changed; reopen the proxy switcher")); return;
+                }
+                tab->view().derpbird_command("proxy.site"_string, data, AK::move(completion)); return;
+            }
+            if (type == "proxy.get"sv) {
+                auto state = DerpBirdProxy::state();
+                if (state.is_error()) completion(state.release_error());
+                else completion(JsonValue(state.release_value()));
+                return;
+            }
+            if (type == "proxy.replace"sv) {
+                if (auto current_url = data.as_object().get_string("currentURL"sv); current_url.has_value()) {
+                    auto* tab = m_window.current_tab();
+                    if (!matches_active_proxy_page(tab, current_url)) {
+                        completion(Error::from_string_literal("The active page changed; reopen the proxy switcher")); return;
+                    }
+                }
+                auto result = DerpBirdProxy::replace(data.as_object());
+                if (!result.is_error()) {
+                    for (auto* widget : QApplication::topLevelWidgets())
+                        if (auto* window = as_if<BrowserWindow>(widget); window && window->derpbird_chrome()) {
+                            window->derpbird_chrome()->m_proxy_url.clear();
+                            window->derpbird_chrome()->queue_snapshot();
+                        }
+                }
+                completion(AK::move(result)); return;
+            }
+            completion(Error::from_string_literal("Unknown proxy operation")); return;
+        }
+        if (type == "styles.status"sv) {
+            auto* tab = m_window.current_tab();
+            if (!tab || !tab->is_loaded()) {
+                completion(Error::from_string_literal("Откройте страницу для просмотра состояния стилей.")); return;
+            }
+            auto store = Application::the().derpbird_style_store();
+            if (store.is_error()) { completion(store.release_error()); return; }
+            auto revision = store.value()->revision();
+            auto top_document = tab->view().derpbird_document();
+            auto valid = [self = QPointer { this }, target = QPointer { tab }, view = QPointer { &tab->view() }, top_document, revision] {
+                if (!self || !target || !view || self->m_window.current_tab() != target || !target->is_loaded()
+                    || &target->view() != view || view->crash_overlay_active()
+                    || view->derpbird_document() != top_document) return false;
+                auto current = Application::the().derpbird_style_store();
+                return !current.is_error() && current.value()->revision() == revision;
+            };
+            auto reply = std::make_shared<decltype(completion)>(AK::move(completion));
+            tab->view().request_internal_page_info(WebView::PageInfoType::DerpBirdStyleStatus)
+                ->when_resolved([reply, valid, revision](auto const& text) {
+                    if (!valid()) { (*reply)(Error::from_string_literal("Страница или стили изменились; запросите состояние заново.")); return; }
+                    auto value = JsonValue::from_string(text);
+                    if (value.is_error() || !value.value().is_object()) {
+                        (*reply)(Error::from_string_literal("Состояние стилей пока недоступно.")); return;
+                    }
+                    auto status = value.release_value().as_object();
+                    status.set("revision"sv, revision);
+                    (*reply)(JsonValue(AK::move(status)));
+                })
+                .when_rejected([reply](auto const&) { (*reply)(Error::from_string_literal("Не удалось получить состояние стилей страницы.")); });
+            return;
+        }
+        if (type == "scripts.folders"sv || type == "styles.folders"sv) {
+            bool scripts = type == "scripts.folders"sv;
+            if (m_window.is_private() == WebView::IsPrivate::Yes || m_source_scans.contains(scripts)) {
+                completion(Error::from_string_literal("Source directories require a regular window and no pending scan")); return;
+            }
+            auto path = QString::fromUtf8(Application::the().derpbird_profile_paths().data.characters())
+                + (scripts ? "/DerpBirdScriptFolders.json" : "/DerpBirdStyleFolders.json");
+            if (data.as_object().get_string("action"sv) != "list"sv) {
+                auto configured = derpbird_source_folders(this, path, scripts, data.as_object(), false);
+                if (configured.is_error()) { completion(configured.release_error()); return; }
+            }
+            m_source_scans.insert(scripts);
+            struct ScanResult { Optional<ErrorOr<JsonValue>> result; QStringList watches; };
+            auto scan = std::make_shared<ScanResult>();
+            auto* thread = QThread::create([scan, path, scripts] {
+                JsonObject request; request.set("action"sv, "list"sv);
+                scan->result = derpbird_source_folders(nullptr, path, scripts, request, true, &scan->watches);
+            });
+            connect(thread, &QThread::finished, this, [this, scan, scripts, completion = AK::move(completion)]() mutable {
+                m_source_scans.remove(scripts);
+                m_source_watch_paths.insert(scripts, scan->watches);
+                QSet<QString> desired;
+                for (auto const& paths : m_source_watch_paths) for (auto const& p : paths) desired.insert(p);
+                auto current = m_source_watcher->directories() + m_source_watcher->files();
+                QSet<QString> existing(current.begin(), current.end());
+                auto removed = existing - desired;
+                auto added = desired - existing;
+                if (!removed.isEmpty()) m_source_watcher->removePaths(removed.values());
+                if (!added.isEmpty()) m_source_watcher->addPaths(added.values());
+                VERIFY(scan->result.has_value());
+                completion(scan->result.release_value());
+            });
+            connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+            thread->start();
+            return;
+        }
+        if (type == "sources.cancel"sv) {
+            auto token = data.as_object().get_string("downloadToken"sv);
+            if (token.has_value() && *token == m_source_download_token && m_source_download)
+                m_source_download->cancel();
+            completion(JsonValue {});
+            return;
+        }
+        if (type == "scripts.fetch"sv || type == "styles.fetch"sv) {
+            auto address = data.as_object().get_string("url"sv);
+            auto token = data.as_object().get_string("downloadToken"sv);
+            if (!token.has_value() || token->is_empty() || token->bytes().size() > 32 || !address.has_value() || address->bytes().size() > 8192 || m_source_download || m_window.is_private() == WebView::IsPrivate::Yes) {
+                completion(Error::from_string_literal("Source download requires a regular window and no pending download")); return;
+            }
+            m_source_download_token = *token;
+            m_source_download = new DerpBirdSourceDownload(this, *address,
+                [self = QPointer { this }, completion = AK::move(completion)](ErrorOr<JsonValue> result) mutable {
+                    if (self) self->m_source_download = nullptr;
+                    if (!self) { completion(Error::from_string_literal("Source editor closed")); return; }
+                    completion(AK::move(result));
+                });
+            m_source_download->start();
+            return;
+        }
+        if (type == "scripts.replace"sv) {
+            if (m_window.is_private() == WebView::IsPrivate::Yes || m_script_install) {
+                completion(Error::from_string_literal("Edit userscripts from a regular window; wait for the current installation")); return;
+            }
+            auto revision = data.as_object().template get_integer<u64>("revision"sv);
+            auto items = data.as_object().get_array("items"sv);
+            if (!revision.has_value() || !items.has_value()) {
+                completion(Error::from_string_literal("Missing userscripts or revision")); return;
+            }
+            auto store = Application::the().derpbird_script_store();
+            if (store.is_error()) { completion(store.release_error()); return; }
+            auto prepared = store.value()->prepare_from_editor(*items, *revision);
+            if (prepared.is_error()) { completion(prepared.release_error()); return; }
+            m_script_install = new DerpBirdScriptInstall(this, prepared.release_value(),
+                [self = QPointer { this }, revision = *revision, completion = AK::move(completion)](ErrorOr<JsonArray> result) mutable {
+                    if (self) self->m_script_install = nullptr;
+                    if (!self) { completion(Error::from_string_literal("Userscript editor closed")); return; }
+                    if (result.is_error()) { completion(result.release_error()); return; }
+                    auto committed = [&]() -> ErrorOr<JsonValue> {
+                        auto& store = *TRY(Application::the().derpbird_script_store());
+                        TRY(store.replace(result.release_value(), revision));
+                        TRY(Application::the().set_derpbird_user_scripts(JsonValue { store.items() }));
+                        JsonObject snapshot;
+                        snapshot.set("revision"sv, store.revision());
+                        snapshot.set("items"sv, store.items());
+                        return snapshot;
+                    }();
+                    completion(AK::move(committed));
+                }, {
+                    .request = [](JsonValue payload, Function<void(ErrorOr<JsonValue>)> done) {
+                        return HubConnection::the().request_derpbird(0, "network.fetch"_string, AK::move(payload), AK::move(done));
+                    },
+                    .cancel = [](u64 id) { if (auto* hub = HubConnection::the_if_connected()) hub->cancel_derpbird_request(id); },
+                }, QString::fromUtf8(Application::the().derpbird_profile_paths().data.characters()) + "/DerpBirdScriptFolders.json");
+            m_script_install->start();
+            return;
+        }
+        if (type == "credentials.autofill-dismiss"sv) { clear_autofill(); completion(JsonValue {}); return; }
+        if (type == "credentials.autofill"sv) {
+            auto token = data.as_object().get_string("token"sv);
+            auto id = data.as_object().get_string("id"sv);
+            auto guard = QPointer(this);
+            auto valid = token.has_value() && id.has_value() && *token == String::number(m_autofill_generation) && is_autofill_valid(m_autofill_generation);
+            if (!guard) return;
+            if (!valid || !m_credential_autofill.is_object()) {
+                completion(Error::from_string_literal("Login suggestion expired; focus the field again")); return;
+            }
+            auto items = m_credential_autofill.as_object().get_array("items"sv);
+            if (items.has_value()) for (auto const& item : items->values()) {
+                if (!item.is_object() || item.as_object().get_string("id"sv) != id) continue;
+                JsonObject request = item.as_object(); request.set("type"sv, "credentials.fill"sv);
+                m_credential_autofill = JsonValue {}; queue_snapshot();
+                dispatch_chrome_request(JsonValue { AK::move(request) },
+                    [self = QPointer(this), completion = AK::move(completion)](auto result) mutable {
+                        if (self && !result.is_error() && self->m_autofill_view) self->m_autofill_view->setFocus();
+                        if (self) self->clear_autofill();
+                        completion(AK::move(result));
+                    }); return;
+            }
+            completion(Error::from_string_literal("Login suggestion unavailable")); return;
+        }
+        if (type == "credentials.capture-save"sv || type == "credentials.capture-cancel"sv || type == "credentials.capture-never"sv) {
+            auto token = data.as_object().get_string("token"sv);
+            if (!token.has_value() || token->bytes().size() > 64 || m_window.is_private() == WebView::IsPrivate::Yes) {
+                completion(Error::from_string_literal("Invalid credential proposal"));
+                return;
+            }
+            if (type == "credentials.capture-cancel"sv) {
+                m_credential_proposal.cancel(*token);
+                completion(JsonValue {});
+                return;
+            }
+            if (type == "credentials.capture-never"sv) {
+                auto metadata = m_credential_proposal.metadata();
+                if (!metadata.is_object() || metadata.as_object().get_string("token"sv) != *token) {
+                    completion(Error::from_string_literal("Credential proposal expired")); return;
+                }
+                JsonObject policy;
+                policy.set("type"sv, "credentials.block-origin"sv);
+                policy.set("origin"sv, metadata.as_object().get_string("origin"sv).value());
+                policy.set("id"sv, ""sv); policy.set("revision"sv, "0"sv);
+                Application::the().derpbird_credentials_request(JsonValue { AK::move(policy) }, false,
+                    [self = QPointer(this), token = *token, completion = AK::move(completion)](ErrorOr<JsonValue> result) mutable {
+                        if (!result.is_error() && self) self->m_credential_proposal.cancel(token);
+                        completion(AK::move(result));
+                    });
+                return;
+            }
+            auto id = data.as_object().get_string("id"sv).value_or(String {});
+            auto revision = data.as_object().get_string("revision"sv).value_or("0"_string);
+            auto payload = m_credential_proposal.take(*token, id, revision);
+            if (payload.is_error()) { completion(payload.release_error()); return; }
+            Application::the().derpbird_credentials_request(payload.release_value(), false, AK::move(completion));
+            return;
+        }
+        if (type == "credentials.fill"sv || type == "credentials.capture"sv) {
+            auto* tab = m_window.current_tab();
+            if (m_window.is_private() == WebView::IsPrivate::Yes || !tab || !tab->is_loaded() || m_credential_fill) {
+                completion(Error::from_string_literal("Откройте обычную вкладку и выберите поле пароля."));
+                return;
+            }
+            auto top_document = tab->view().derpbird_document();
+            auto valid = [self = QPointer { this }, target = QPointer { tab }, view = QPointer { &tab->view() }, top_document] {
+                return self && target && view && self->m_window.current_tab() == target && target->is_loaded()
+                    && &target->view() == view && !view->crash_overlay_active()
+                    && view->derpbird_document() == top_document;
+            };
+            bool capture = type == "credentials.capture"sv;
+            if (capture) {
+                m_submitted_credential_token = {};
+                m_credential_proposal.clear();
+                auto finish_capture = [self = QPointer { this }, authority = valid, completion = AK::move(completion)](ErrorOr<JsonValue> result) mutable {
+                    if (!self || !authority()) { completion(Error::from_string_literal("Credential capture document expired")); return; }
+                    if (result.is_error()) { completion(result.release_error()); return; }
+                    auto value = result.release_value();
+                    if (!value.is_object()) { completion(Error::from_string_literal("Invalid credential capture")); return; }
+                    auto origin = value.as_object().get_string("origin"sv);
+                    auto username = value.as_object().get_string("username"sv);
+                    auto password = value.as_object().get_string("password"sv);
+                    if (!origin.has_value() || !username.has_value() || !password.has_value()) { completion(Error::from_string_literal("Invalid credential capture")); return; }
+                    if (!self->m_credential_fill) { completion(Error::from_string_literal("Credential capture expired")); return; }
+                    auto document_authority = self->m_credential_fill->document_authority();
+                    completion(self->m_credential_proposal.propose(*origin, *username, *password,
+                        [authority = AK::move(authority), document_authority = AK::move(document_authority)] { return authority() && document_authority(); }));
+                };
+                m_credential_fill = new DerpBirdCredentialFill(this, tab->view(), data, AK::move(valid), AK::move(finish_capture), DerpBirdCredentialFill::Mode::Capture);
+            } else {
+                m_credential_fill = new DerpBirdCredentialFill(this, tab->view(), data, AK::move(valid), AK::move(completion));
+            }
+            m_credential_fill->start();
+            return;
+        }
+        if (type == "credentials.for-origin"sv || type == "credentials.for-fill"sv || type == "credentials.matches"sv || type == "credentials.block-origin"sv) {
+            completion(Error::from_string_literal("Internal credential operation"));
+            return;
+        }
+        if (type == "credentials.copy"sv) {
+            auto ticket = m_secret_clipboard.ticket();
+            auto payload = data;
+            payload.as_object().set("type"sv, "credentials.reveal"sv);
+            Application::the().derpbird_credentials_request(payload, m_window.is_private() == WebView::IsPrivate::Yes,
+                [self = QPointer { this }, ticket, completion = AK::move(completion)](ErrorOr<JsonValue> result) mutable {
+                    if (!self) { completion(Error::from_string_literal("Password copy window closed")); return; }
+                    if (result.is_error()) { completion(result.release_error()); return; }
+                    auto value = result.release_value();
+                    auto password = value.is_object() ? value.as_object().get_string("password"sv) : Optional<String> {};
+                    if (!password.has_value() || !self->m_secret_clipboard.publish(qstring_from_ak_string(*password), ticket)) {
+                        completion(Error::from_string_literal("Clipboard changed or could not accept password; copy again"));
+                        return;
+                    }
+                    completion(JsonValue {});
+                });
+            return;
+        }
+        if (type.has_value() && type->bytes_as_string_view().starts_with("credentials."sv)) {
+            Application::the().derpbird_credentials_request(data, m_window.is_private() == WebView::IsPrivate::Yes, AK::move(completion));
+            return;
+        }
+    }
+    completion(request(data));
+}
+
+void DerpBirdChrome::push_proxy_ui_state()
+{
+    if (!m_shell)
+        return;
+    if (m_window.is_private() == WebView::IsPrivate::Yes || Application::the().derpbird_profile_is_temporary()) {
+        JsonObject err;
+        err.set("error"sv, "Edit proxy settings in a regular persistent window"sv);
+        m_shell->push_json(10u, err.serialized());
+        return;
+    }
+    auto state_or_err = DerpBirdProxy::state();
+    if (state_or_err.is_error()) {
+        JsonObject err;
+        err.set("error"sv, state_or_err.error().string_literal());
+        m_shell->push_json(10u, err.serialized());
+        return;
+    }
+    auto state = state_or_err.release_value();
+    auto build_payload = [this, state](Optional<JsonObject> site) {
+        JsonObject out;
+        out.set("active"sv, state.get_string("active"sv).value_or("direct"_string));
+        out.set("revision"sv, state.get_integer<u64>("revision"sv).value_or(0));
+        if (!m_proxy_undo_message.is_empty() && m_proxy_undo_snapshot.has_value())
+            out.set("undoMessage"sv, m_proxy_undo_message);
+        else
+            out.set("undoMessage"sv, ""sv);
+        JsonArray profiles;
+        if (auto options = state.get_object("options"sv); options.has_value()) {
+            options->for_each_member([&](String const& key, JsonValue const& val) {
+                if (!key.bytes_as_string_view().starts_with("+"sv) || !val.is_object())
+                    return;
+                auto const& obj = val.as_object();
+                JsonObject p;
+                p.set("name"sv, obj.get_string("name"sv).value_or(String::from_utf8_with_replacement_character(key.bytes_as_string_view().substring_view(1), String::WithBOMHandling::No)));
+                p.set("profileType"sv, obj.get_string("profileType"sv).value_or("FixedProfile"_string));
+                if (auto color = obj.get_string("color"sv); color.has_value())
+                    p.set("color"sv, *color);
+                profiles.must_append(AK::move(p));
+            });
+        }
+        out.set("profiles"sv, AK::move(profiles));
+        if (site.has_value())
+            out.set("site"sv, AK::move(*site));
+        else
+            out.set("site"sv, JsonValue {});
+        if (m_shell)
+            m_shell->push_json(10u, out.serialized());
+    };
+
+    auto* tab = m_window.current_tab();
+    if (tab && tab->is_loaded() && tab->view().displayed_url().scheme().is_one_of("http"sv, "https"sv)) {
+        JsonObject req;
+        req.set("type"sv, "proxy.site"sv);
+        req.set("url"sv, tab->view().displayed_url().serialize());
+        tab->view().derpbird_command("proxy.site"_string, JsonValue { AK::move(req) },
+            [self = QPointer(this), build_payload = AK::move(build_payload)](ErrorOr<JsonValue> result) mutable {
+                if (!self)
+                    return;
+                if (!result.is_error() && result.value().is_object())
+                    build_payload(result.release_value().as_object());
+                else
+                    build_payload({});
+            });
+    } else {
+        build_payload({});
+    }
+}
+
+void DerpBirdChrome::push_page_sources_state(Optional<JsonValue> existing)
+{
+    if (!m_shell)
+        return;
+    if (existing.has_value() && existing->is_object()) {
+        m_shell->push_json(11u, existing->serialized());
+        return;
+    }
+    JsonObject req;
+    req.set("type"sv, "sources.page"sv);
+    auto res = request(JsonValue { AK::move(req) });
+    if (res.is_error()) {
+        JsonObject err;
+        err.set("error"sv, res.error().string_literal());
+        m_shell->push_json(11u, err.serialized());
+        return;
+    }
+    m_shell->push_json(11u, res.value().serialized());
+}
+
+void DerpBirdChrome::push_credentials_list_state()
+{
+    if (!m_shell)
+        return;
+    JsonObject req;
+    req.set("type"sv, "credentials.list"sv);
+    dispatch_chrome_request(JsonValue { AK::move(req) }, [self = QPointer(this)](ErrorOr<JsonValue> result) {
+        if (!self || !self->m_shell)
+            return;
+        if (result.is_error()) {
+            JsonObject err;
+            err.set("error"sv, result.error().string_literal());
+            self->m_shell->push_json(7u, err.serialized());
+            return;
+        }
+        if (result.value().is_object()) {
+            if (auto items = result.value().as_object().get_array("items"sv); items.has_value())
+                self->m_credentials_cache = *items;
+            self->m_shell->push_json(7u, result.value().serialized());
+        }
+    });
+}
+
+void DerpBirdChrome::handle_rune_command(JsonObject const& cmd)
+{
+    auto type = cmd.get_string("type"sv).value_or(String {});
+    if (type.is_empty())
+        return;
+
+    auto report_error = [this](Error const& err) {
+        if (m_shell)
+            m_shell->push_json(17u, err.string_literal());
+    };
+
+    if (type == "proxy.ui-open"sv) {
+        push_proxy_ui_state();
+        return;
+    }
+    if (type == "proxy.ui-choose"sv || type == "proxy.ui-toggle-domain"sv || type == "proxy.ui-undo"sv) {
+        auto state_or_err = DerpBirdProxy::state();
+        if (state_or_err.is_error()) {
+            report_error(state_or_err.error());
+            push_proxy_ui_state();
+            return;
+        }
+        auto state = state_or_err.release_value();
+        auto prev_snapshot = state;
+        JsonObject next = state;
+        String undo_msg;
+        if (type == "proxy.ui-undo"sv) {
+            if (!m_proxy_undo_snapshot.has_value()) {
+                push_proxy_ui_state();
+                return;
+            }
+            next = *m_proxy_undo_snapshot;
+            next.set("revision"sv, state.get_integer<u64>("revision"sv).value_or(0));
+            m_proxy_undo_snapshot.clear();
+            m_proxy_undo_message = {};
+        } else if (type == "proxy.ui-choose"sv) {
+            auto profile = cmd.get_string("profile"sv).value_or("direct"_string);
+            next.set("active"sv, profile);
+            m_proxy_undo_snapshot = AK::move(prev_snapshot);
+            m_proxy_undo_message = MUST(String::formatted("Switched proxy to {}", profile));
+        } else {
+            auto host = cmd.get_string("host"sv).value_or(String {});
+            bool enable = cmd.get_bool("enable"sv).value_or(true);
+            auto active = state.get_string("active"sv).value_or("direct"_string);
+            auto options = state.get_object("options"sv).value_or(JsonObject {});
+            auto rules = options.get_object("-derpbirdDomainRules"sv).value_or(JsonObject {});
+            if (!enable) {
+                if (active == "direct"sv)
+                    rules.remove(host);
+                else
+                    rules.set(host, "direct"_string);
+                m_proxy_undo_message = MUST(String::formatted("Bypassed proxy for {}", host));
+            } else {
+                String target_profile = active;
+                if (target_profile == "direct"sv || target_profile == "system"sv) {
+                    options.for_each_member([&](String const& k, JsonValue const& v) {
+                        if (target_profile != "direct"sv && target_profile != "system"sv)
+                            return;
+                        if (k.bytes_as_string_view().starts_with("+"sv) && v.is_object()) {
+                            if (auto n = v.as_object().get_string("name"sv); n.has_value())
+                                target_profile = *n;
+                        }
+                    });
+                }
+                rules.set(host, target_profile);
+                m_proxy_undo_message = MUST(String::formatted("Proxied {} via {}", host, target_profile));
+            }
+            options.set("-derpbirdDomainRules"sv, AK::move(rules));
+            next.set("options"sv, AK::move(options));
+            m_proxy_undo_snapshot = AK::move(prev_snapshot);
+        }
+        next.set("type"sv, "proxy.replace"sv);
+        dispatch_chrome_request(JsonValue { AK::move(next) }, [self = QPointer(this)](ErrorOr<JsonValue> result) {
+            if (!self)
+                return;
+            if (result.is_error()) {
+                if (self->m_shell)
+                    self->m_shell->push_json(17u, result.error().string_literal());
+            } else if (auto* tab = self->m_window.current_tab(); tab && tab->is_loaded()) {
+                tab->view().reload();
+            }
+            self->push_proxy_ui_state();
+        });
+        return;
+    }
+
+    if (type == "sources.page"sv || type == "sources.toggle"sv) {
+        JsonObject enriched = cmd;
+        if (type == "sources.toggle"sv) {
+            auto* tab = m_window.current_tab();
+            if (tab && tab->is_loaded()) {
+                if (!enriched.has("tabId"sv))
+                    enriched.set("tabId"sv, tab_id(*tab));
+                if (!enriched.has("url"sv))
+                    enriched.set("url"sv, tab->view().url().serialize());
+            }
+            if (!enriched.has("revision"sv)) {
+                auto kind = enriched.get_string("kind"sv).value_or("styles"_string);
+                if (kind == "styles"sv) {
+                    if (auto store = Application::the().derpbird_style_store(); !store.is_error())
+                        enriched.set("revision"sv, store.value()->revision());
+                } else {
+                    if (auto store = Application::the().derpbird_script_store(); !store.is_error())
+                        enriched.set("revision"sv, store.value()->revision());
+                }
+            }
+        }
+        auto res = request(JsonValue { AK::move(enriched) });
+        if (res.is_error())
+            report_error(res.error());
+        else
+            push_page_sources_state(res.release_value());
+        return;
+    }
+
+    if (type == "credentials.list"sv) {
+        push_credentials_list_state();
+        return;
+    }
+    if (type == "credentials.reveal"sv || type == "credentials.copy"sv || type == "credentials.fill"sv
+        || type == "credentials.delete"sv || type == "credentials.create"sv || type == "credentials.update"sv
+        || type.bytes_as_string_view().starts_with("credentials.capture-"sv)
+        || type.bytes_as_string_view().starts_with("credentials.autofill"sv)) {
+        JsonObject enriched = cmd;
+        auto find_cached = [&](String const& id) -> Optional<JsonObject> {
+            for (auto const& item : m_credentials_cache.values()) {
+                if (item.is_object() && item.as_object().get_string("id"sv) == id)
+                    return item.as_object();
+            }
+            return {};
+        };
+        if (type == "credentials.create"sv || type == "credentials.update"sv) {
+            enriched.set("type"sv, "credentials.save"sv);
+            auto id = cmd.get_string("id"sv).value_or(String {});
+            if (type == "credentials.create"sv || id.is_empty()) {
+                enriched.set("id"sv, ""sv);
+                enriched.set("revision"sv, "0"sv);
+            } else if (auto existing = find_cached(id); existing.has_value()) {
+                enriched.set("revision"sv, existing->get_string("revision"sv).value_or("1"_string));
+            }
+        } else if (type == "credentials.reveal"sv || type == "credentials.copy"sv || type == "credentials.fill"sv || type == "credentials.delete"sv) {
+            if (auto id = cmd.get_string("id"sv); id.has_value()) {
+                if (auto existing = find_cached(*id); existing.has_value()) {
+                    enriched = *existing;
+                    enriched.set("type"sv, type);
+                }
+            }
+        }
+        dispatch_chrome_request(JsonValue { AK::move(enriched) }, [self = QPointer(this), type](ErrorOr<JsonValue> result) {
+            if (!self || !self->m_shell)
+                return;
+            if (result.is_error()) {
+                self->m_shell->push_json(17u, result.error().string_literal());
+                return;
+            }
+            if (type == "credentials.reveal"sv && result.value().is_object()) {
+                self->m_shell->push_json(8u, result.value().serialized());
+            } else if (type == "credentials.create"sv || type == "credentials.update"sv || type == "credentials.delete"sv || type == "credentials.capture-save"sv) {
+                self->push_credentials_list_state();
+            }
+        });
+        return;
+    }
+
+    auto res = command(JsonValue { cmd });
+    if (res.is_error())
+        report_error(res.error());
+    else if (type != "shell.viewport"sv)
+        queue_snapshot();
 }
 
 ErrorOr<void> DerpBirdChrome::inspect_tab(Tab& tab, Optional<Web::UniqueNodeID> node)
@@ -803,8 +1061,6 @@ ErrorOr<void> DerpBirdChrome::inspect_tab(Tab& tab, Optional<Web::UniqueNodeID> 
             return Error::from_string_literal("This tab is already attached to another debugger");
         tools = new DerpBirdDevTools(view, &m_window, *m_shell_preferences);
         tools->on_dock_changed = [this] { place_content(); };
-        if (auto* ui = tools->ui_view())
-            connect(ui, &WebContentView::native_surface_changed, this, [this] { place_content(); }, Qt::QueuedConnection);
         connect(tools, &QObject::destroyed, this, [this] { place_content(); }, Qt::QueuedConnection);
     }
     tools->inspect(node);
@@ -819,19 +1075,13 @@ void DerpBirdChrome::offer_credentials(Tab& tab, String origin, String username,
     if (!self || !target || !view || self->m_credential_fill
         || self->m_window.is_private() == WebView::IsPrivate::Yes
         || self->m_window.current_tab() != target || !target->is_loaded()) return;
-    auto shell_document = self->m_shell->derpbird_document();
-    auto channel = self->m_shell->derpbird_shell_channel();
-    auto authority = [self, target, view, shell_document, channel] {
+    auto authority = [self, target, view] {
         // The source was validated by WebContentPage at receipt. Login
         // navigation may replace it; keep its captured origin immutable.
         return self && target && view && self->m_window.current_tab() == target
             && self->m_window.is_private() == WebView::IsPrivate::No
             && target->is_loaded() && &target->view() == view
-            && view->derpbird_page_open() && !view->crash_overlay_active()
-            && self->m_shell->derpbird_page_open() && !self->m_shell->crash_overlay_active()
-            && self->m_shell->derpbird_shell_channel() == channel
-            && self->m_shell->derpbird_document() == shell_document
-            && self->m_shell->url().serialize() == "about:derpbird"sv;
+            && view->derpbird_page_open() && !view->crash_overlay_active();
     };
     auto proposal = self->m_credential_proposal.propose(AK::move(origin), AK::move(username), password, AK::move(authority));
     if (proposal.is_error()) return;
@@ -1119,7 +1369,7 @@ void DerpBirdChrome::unobserve_tab(Tab& tab)
         if (&tab == m_placed_active) m_placed_active = nullptr;
         if (&tab == m_placed_first) m_placed_first = nullptr;
         if (&tab == m_placed_second) m_placed_second = nullptr;
-        if (m_shell) m_shell->set_compositing_above(nullptr);
+        sync_overlay_attachments(nullptr, nullptr);
     }
     if (&tab == m_transition_hold_tab && !m_transition_hold_is_closing) finish_tab_transition(false);
     auto overlay = m_activity_overlays.take(qstring_from_ak_string(tab_id(tab)));
@@ -1613,7 +1863,7 @@ void DerpBirdChrome::download_removed(u64 id, WebView::IsPrivate session)
 void DerpBirdChrome::show_downloads()
 {
     m_shell->setFocus(Qt::ShortcutFocusReason);
-    m_shell->run_javascript("window.dispatchEvent(new Event('derpbird-open-downloads'))"_string);
+    m_shell->push_json_now(16u, ""sv);
 }
 
 void DerpBirdChrome::show_find_in_page(Tab& tab)
@@ -2052,7 +2302,7 @@ ErrorOr<void> DerpBirdChrome::transfer_tab_to_window(Tab& tab, BrowserWindow* ta
 
 void DerpBirdChrome::notify_external_tab_drag(Tab* tab, QPoint position, bool dropped)
 {
-    if (!m_shell || !m_shell->derpbird_page_open())
+    if (!m_shell)
         return;
     JsonObject detail;
     detail.set("active"sv, tab && !dropped);
@@ -2063,7 +2313,7 @@ void DerpBirdChrome::notify_external_tab_drag(Tab* tab, QPoint position, bool dr
         detail.set("y"sv, position.y());
         detail.set("dropped"sv, dropped);
     }
-    m_shell->run_javascript(MUST(String::formatted("window.dispatchEvent(new CustomEvent('derpbird-external-tab-drag',{{detail:{}}}))", detail.serialized())));
+    m_shell->push_json(14u, detail.serialized());
 }
 
 void DerpBirdChrome::start_external_tab_drag(Tab& tab)
@@ -2212,12 +2462,6 @@ JsonObject DerpBirdChrome::settings_snapshot(bool use_window_overrides) const
 
 JsonValue DerpBirdChrome::snapshot(bool delta)
 {
-    auto document = m_shell->derpbird_document();
-    if (!delta || document != m_image_document) {
-        m_sent_icons.clear();
-        m_sent_thumbnails.clear();
-        m_image_document = document;
-    }
     JsonArray tabs;
     for (int i = 0; i < m_window.tab_count(); ++i) {
         auto& tab = *m_window.tab_at(i);
@@ -2230,19 +2474,29 @@ JsonValue DerpBirdChrome::snapshot(bool delta)
             entry.set("blankNewTab"sv, true);
         entry.set("title"sv, ak_string_from_qstring(tab.title()));
         auto icon_key = tab.favicon().cacheKey();
-        auto cached = m_favicon_cache.find(&tab);
-        if (cached == m_favicon_cache.end() || cached->first != icon_key) {
-            QByteArray png;
-            QBuffer buffer(&png);
-            buffer.open(QIODevice::WriteOnly);
-            if (!tab.favicon().isNull()) tab.favicon().pixmap(24, 24).save(&buffer, "PNG");
-            auto value = png.isEmpty() ? String {} : ak_string_from_qstring("data:image/png;base64," + QString::fromLatin1(png.toBase64()));
-            m_favicon_cache.insert(&tab, { icon_key, AK::move(value) });
+        auto icon_key_str = String::number(icon_key);
+        if (!tab.favicon().isNull() && m_shell) {
+            u64 hash_key = derpbird_fnv1a_64(icon_key_str.bytes_as_string_view());
+            if (!m_uploaded_images.contains(hash_key)) {
+                QImage img = tab.favicon().pixmap(32, 32).toImage();
+                if (!img.isNull()) {
+                    m_shell->set_image(hash_key, img);
+                    m_uploaded_images.insert(hash_key);
+                }
+            }
         }
-        entry.set("faviconKey"sv, String::number(icon_key));
-        if (!delta || !m_sent_icons.contains(icon_key)) {
+        entry.set("faviconKey"sv, icon_key_str);
+        if (!delta) {
+            auto cached = m_favicon_cache.find(&tab);
+            if (cached == m_favicon_cache.end() || cached->first != icon_key) {
+                QByteArray png;
+                QBuffer buffer(&png);
+                buffer.open(QIODevice::WriteOnly);
+                if (!tab.favicon().isNull()) tab.favicon().pixmap(24, 24).save(&buffer, "PNG");
+                auto value = png.isEmpty() ? String {} : ak_string_from_qstring("data:image/png;base64," + QString::fromLatin1(png.toBase64()));
+                m_favicon_cache.insert(&tab, { icon_key, AK::move(value) });
+            }
             entry.set("favicon"sv, m_favicon_cache.value(&tab).second);
-            if (delta) m_sent_icons.insert(icon_key);
         }
         entry.set("loading"sv, tab.is_loading());
         entry.set("canGoBack"sv,
@@ -2389,8 +2643,9 @@ void DerpBirdChrome::queue_snapshot()
     m_snapshot_queued = true;
     QTimer::singleShot(0, this, [this] {
         m_snapshot_queued = false;
-        bool shell_ready = m_shell->derpbird_page_open() && m_shell->url().serialize() == "about:derpbird"sv;
-        auto state = snapshot(shell_ready && !m_delta_document.is_empty() && m_shell->derpbird_document() == m_delta_document);
+        if (!m_shell)
+            return;
+        auto state = snapshot(true);
         auto dialog = state.as_object().get_object("dialog"sv);
         auto id = dialog.has_value() ? dialog->get_string("id"sv).value_or(String {}) : String {};
         if (id != m_focused_dialog) {
@@ -2405,22 +2660,17 @@ void DerpBirdChrome::queue_snapshot()
             }
             m_focused_dialog = AK::move(id);
         }
-        if (m_focus_address_pending) {
-            m_focus_address_pending = false;
-            state.as_object().set("focusAddress"sv, true);
-        }
-        if (m_focus_find_pending) {
-            m_focus_find_pending = false;
-            state.as_object().set("focusFind"sv, true);
-        }
-        if (shell_ready) {
-            JsonObject payload;
-            payload.set("document"sv, m_shell->derpbird_document());
-            payload.set("channel"sv, m_shell->derpbird_shell_channel());
-            payload.set("name"sv, "derpbird.snapshot"sv);
-            payload.set("data"sv, AK::move(state));
-            HubConnection::the().notify_derpbird(m_shell->view_id(), "shell.message"_string, AK::move(payload));
-        }
+        bool focus_addr = m_focus_address_pending;
+        bool focus_find = m_focus_find_pending;
+        m_focus_address_pending = false;
+        m_focus_find_pending = false;
+        auto serialized = state.serialized();
+        m_shell->push_json(0u, serialized.bytes_as_string_view());
+        if (focus_addr)
+            m_shell->push_json(12u, ""sv);
+        if (focus_find)
+            m_shell->push_json(13u, ""sv);
+        m_shell->flush();
     });
 }
 
@@ -2488,7 +2738,7 @@ bool DerpBirdChrome::eventFilter(QObject* watched, QEvent* event)
             key->accept();
             if (event->type() == QEvent::KeyPress) {
                 m_shell->setFocus();
-                m_shell->send_derpbird_shell_message("derpbird.new-tab"_string, JsonObject {});
+                m_shell->push_json_now(18u, ""sv);
             }
             return true;
         }
@@ -2503,9 +2753,7 @@ bool DerpBirdChrome::eventFilter(QObject* watched, QEvent* event)
         }
     }
 
-    if (watched == m_shell && event->type() == QEvent::MouseButtonPress) {
-        // A pending tab tooltip must not cover the context menu or take its input.
-        if (m_shell->on_leave_tooltip_area) m_shell->on_leave_tooltip_area();
+    if ((watched == m_shell || watched == m_overlay) && event->type() == QEvent::MouseButtonPress) {
         hide_tooltip();
     }
     if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::FocusIn) {
@@ -2523,15 +2771,9 @@ bool DerpBirdChrome::eventFilter(QObject* watched, QEvent* event)
             if (key->key() == Qt::Key_Escape) { clear_autofill(); return true; }
             if (key->key() == Qt::Key_Down) {
                 m_shell->setFocus();
-                m_shell->run_javascript("document.querySelector('.credential-autofill button[data-credential-id]')?.focus()"_string);
                 return true;
             }
         }
-    }
-    if (watched == m_shell && event->type() == QEvent::FocusOut && m_shell->derpbird_page_open()) {
-        // Release shell interaction state before the deferred system-focus update.
-        // The shell owns DOM focus and popup policy; native code names no controls.
-        m_shell->run_javascript("window.dispatchEvent(new Event('derpbird-shell-deactivate'))"_string);
     }
     return QWidget::eventFilter(watched, event);
 }
@@ -2850,7 +3092,6 @@ ErrorOr<void> DerpBirdChrome::command(JsonValue const& value)
         auto capture_input = data.get_bool("captureInput"sv);
         if (data.has("captureInput"sv) && !capture_input.has_value()) return Error::from_string_literal("Invalid input capture");
         pending.accept(viewport, AK::move(exclusions), capture_input.value_or(false));
-        if (data.get_bool("imageDeltas"sv).value_or(false)) m_delta_document = m_shell->derpbird_document();
         m_pending_surface_state = AK::move(pending);
         // Apply on the matching shell frame when one paints, or fall back quickly
         // if the viewport change has no visual repaint (e.g. ending a CSS transition).
@@ -2893,6 +3134,15 @@ ErrorOr<void> DerpBirdChrome::command(JsonValue const& value)
                     if (self) {
                         if (status == QProcess::NormalExit && !code && !png.isEmpty() && self->m_download_thumbnails.contains(id)) {
                             self->m_download_thumbnails[id] = ak_string_from_qstring("data:image/png;base64," + QString::fromLatin1(png.toBase64()));
+                            if (self->m_shell) {
+                                QImage img = QImage::fromData(png, "PNG");
+                                if (!img.isNull()) {
+                                    auto tkey = String::number(id);
+                                    u64 h = derpbird_fnv1a_64(tkey.bytes_as_string_view());
+                                    self->m_shell->set_image(h, img);
+                                    self->m_uploaded_images.insert(h);
+                                }
+                            }
                             self->queue_snapshot();
                         } else {
                             self->m_download_thumbnails.remove(id);
@@ -3353,10 +3603,10 @@ ErrorOr<void> DerpBirdChrome::command(JsonValue const& value)
     return {};
 }
 
-void DerpBirdChrome::update_display_metadata(double device_pixel_ratio, Optional<u64> display_id, double refresh_rate)
+void DerpBirdChrome::update_display_metadata(double, Optional<u64>, double)
 {
-    m_shell->set_device_pixel_ratio(device_pixel_ratio);
-    m_shell->set_display_metadata(display_id, refresh_rate, {});
+    if (m_shell)
+        m_shell->update();
 }
 
 void DerpBirdChrome::resizeEvent(QResizeEvent* event)
@@ -3364,8 +3614,9 @@ void DerpBirdChrome::resizeEvent(QResizeEvent* event)
     QWidget::resizeEvent(event);
     if (!m_shell)
         return;
-    m_shell->set_device_pixel_ratio(devicePixelRatioF());
     m_shell->setGeometry(rect());
+    if (m_overlay && m_overlay->isVisible())
+        m_overlay->setGeometry(rect());
     place_content();
 }
 
@@ -3628,7 +3879,7 @@ void DerpBirdChrome::place_content()
         if (m_transition_hold_tab)
             finish_tab_transition(false);
         m_last_visible_tab = nullptr;
-        m_shell->set_compositing_above(nullptr);
+        sync_overlay_attachments(nullptr, nullptr);
         m_content->hide();
         if (shell_new_tab && active != m_placed_active) {
             m_placed_active = active;
@@ -3692,11 +3943,6 @@ void DerpBirdChrome::place_content()
         if (tab->geometry() != geometry) tab->setGeometry(geometry);
         tab->show();
     };
-    auto docked_devtools_view = [&](Tab* tab) -> WebContentView* {
-        if (!tab) return nullptr;
-        auto tools = m_devtools.value(tab);
-        return (tools && tools->is_docked()) ? tools->ui_view() : nullptr;
-    };
     WebContentView* top_view = nullptr;
     auto stack_view = [&](WebContentView* view) {
         if (!view) return;
@@ -3706,9 +3952,7 @@ void DerpBirdChrome::place_content()
     show_tab(first, first_rect);
     show_tab(second, second_rect);
     if (first && first->is_loaded()) stack_view(&first->view());
-    stack_view(docked_devtools_view(first));
     if (second && second->is_loaded()) stack_view(&second->view());
-    stack_view(docked_devtools_view(second));
 
     if (hold_active && m_transition_hold_tab) {
         if (m_transition_hold_tab->geometry() != first_rect)
@@ -3731,7 +3975,9 @@ void DerpBirdChrome::place_content()
         tab->hide();
     }
 
-    m_shell->set_compositing_above(top_view);
+    sync_overlay_attachments(
+        first && first->is_loaded() ? &first->view() : nullptr,
+        second && second->is_loaded() ? &second->view() : nullptr);
     bool changed = m_content->isHidden() || active != m_placed_active || first != m_placed_first
         || second != m_placed_second || m_surface_state.captures_input() != m_placed_capture;
     m_content->show();
@@ -3740,8 +3986,9 @@ void DerpBirdChrome::place_content()
         m_placed_first = first;
         m_placed_second = second;
         m_placed_capture = m_surface_state.captures_input();
-        if (m_placed_capture) m_shell->raise();
-        else m_content->raise();
+        m_content->raise();
+        if (m_overlay && m_overlay->isVisible())
+            m_overlay->raise();
         schedule_prewarm();
     }
     m_last_visible_tab = !split ? first : nullptr;
