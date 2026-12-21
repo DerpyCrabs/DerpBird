@@ -3398,9 +3398,12 @@ ErrorOr<void> DerpBirdChrome::command(JsonValue const& value)
             return Error::from_string_literal("Invalid tab focus target");
         m_window.activate_tab(index);
         // Arrow/Home/End navigation keeps subsequent keys on the tab strip.
-        // Ordinary mouse/shortcut activation retains the native content focus.
-        if (focus.has_value() && m_shell)
+        // Ordinary mouse/shortcut activation returns native focus to page content.
+        if (focus.has_value() && m_shell) {
             m_shell->setFocus(Qt::OtherFocusReason);
+        } else if (tab->is_loaded() && !is_shell_new_tab_page(tab) && m_shell && m_shell->hasFocus()) {
+            tab->view().setFocus(Qt::OtherFocusReason);
+        }
         return {};
     }
     if (type == "tab.prewarm"sv) {

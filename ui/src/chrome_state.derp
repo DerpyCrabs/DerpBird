@@ -515,6 +515,10 @@ pub struct ChromeTargets {
     pub layer_ghost: Target,
     pub layer_submenu: Target,
     pub layer_drag: Target,
+    // Horizontal overflow scroll arrows & wrap-tabs layout toggle
+    pub tab_scroll_left: Target,
+    pub tab_scroll_right: Target,
+    pub lay_wrap_tabs: Target,
 }
 
 fn fresh(slot: usize) -> Result[Target, UiError] {
@@ -581,6 +585,9 @@ impl ChromeTargets {
             layer_ghost: try fresh(142usize),
             layer_submenu: try fresh(143usize),
             layer_drag: try fresh(144usize),
+            tab_scroll_left: try fresh(145usize),
+            tab_scroll_right: try fresh(146usize),
+            lay_wrap_tabs: try fresh(147usize),
         });
     }
 }
@@ -805,8 +812,15 @@ pub linear struct ChromeState {
     pub tab_overscroll_settling: bool,
     pub tab_prev_content_h: f32,
     pub tab_last_scroll_y: f32,
+    pub tab_locked_scroll_y: Option[f32],
     pub tab_close_guard_until_ns: u64,
     pub tab_pointer_in_rail: bool,
+    pub tab_scroll_active_until_ns: u64,
+    // Horizontal tab overflow scroll
+    pub horiz_scroll_x: f32,
+    pub horiz_max_scroll_x: f32,
+    pub want_reveal_active_tab: bool,
+    pub prev_workspace_id: StrBuf,
     // Auto-hide reveal animation
     pub chrome_revealed: bool,
     pub reveal_progress: f32,
@@ -903,8 +917,9 @@ impl ChromeState {
             drag_auto_scroll_speed: 0.0f32,
             tab_overscroll_hold: 0.0f32, tab_overscroll_settle_from: 0.0f32, tab_overscroll_settle_to: 0.0f32,
             tab_overscroll_settle_start_ns: 0u64, tab_overscroll_settling: false,
-            tab_prev_content_h: 0.0f32, tab_last_scroll_y: 0.0f32,
-            tab_close_guard_until_ns: 0u64, tab_pointer_in_rail: false,
+            tab_prev_content_h: 0.0f32, tab_last_scroll_y: 0.0f32, tab_locked_scroll_y: None,
+            tab_close_guard_until_ns: 0u64, tab_pointer_in_rail: false, tab_scroll_active_until_ns: 0u64,
+            horiz_scroll_x: 0.0f32, horiz_max_scroll_x: 0.0f32, want_reveal_active_tab: false, prev_workspace_id: StrBuf.new(),
             chrome_revealed: false, reveal_progress: 0.0f32, reveal_from: 0.0f32, reveal_to: 0.0f32,
             reveal_anim_start_ns: 0u64, reveal_dwell_start_ns: 0u64, hide_grace_start_ns: 0u64,
             pin_anim_start_ns: 0u64, pin_anim_active: false,
@@ -954,7 +969,8 @@ impl ChromeState {
             drag_auto_scroll_speed: _,
             tab_overscroll_hold: _, tab_overscroll_settle_from: _, tab_overscroll_settle_to: _,
             tab_overscroll_settle_start_ns: _, tab_overscroll_settling: _,
-            tab_prev_content_h: _, tab_last_scroll_y: _, tab_close_guard_until_ns: _, tab_pointer_in_rail: _,
+            tab_prev_content_h: _, tab_last_scroll_y: _, tab_locked_scroll_y: _, tab_close_guard_until_ns: _, tab_pointer_in_rail: _, tab_scroll_active_until_ns: _,
+            horiz_scroll_x: _, horiz_max_scroll_x: _, want_reveal_active_tab: _, prev_workspace_id,
             chrome_revealed: _, reveal_progress: _, reveal_from: _, reveal_to: _, reveal_anim_start_ns: _, reveal_dwell_start_ns: _, hide_grace_start_ns: _,
             pin_anim_start_ns: _, pin_anim_active: _,
             contour_x: _, contour_w: _, contour_from_x: _, contour_from_w: _, contour_start_ns: _, contour_initialized: _, contour_animating: _, last_active_tab_id,
@@ -984,7 +1000,7 @@ impl ChromeState {
         (move cred_draft_id).dispose(); (move cred_draft_origin).dispose(); (move cred_draft_user).dispose(); (move cred_draft_pass).dispose();
         (move cred_status).dispose(); (move cred_error).dispose(); (move error_msg).dispose();
         (move hovered_tab_id).dispose(); (move prewarm_tab_id).dispose();
-        (move drag_candidate_id).dispose(); (move drag_drop_target_id).dispose(); (move drag_prev_target_id).dispose(); (move last_active_tab_id).dispose();
+        (move drag_candidate_id).dispose(); (move drag_drop_target_id).dispose(); (move drag_prev_target_id).dispose(); (move last_active_tab_id).dispose(); (move prev_workspace_id).dispose();
     }
 
     pub fn is_vertical(self) -> bool {
@@ -1422,6 +1438,9 @@ impl ChromeState {
         else { self.active_tab_id.clear(); }
 
         let active_changed = !str_eq(prev_active_id.as_slice(), self.active_tab_id.as_slice());
+        if active_changed {
+            self.want_reveal_active_tab = true;
+        }
 
         // Sync address bar text when switching tabs or when user is not actively typing
         if active_changed || (!self.address_focused && !self.address_palette_open) {
@@ -1465,6 +1484,19 @@ impl ChromeState {
         self.active_workspace_id.clear();
         if let Some(ws) = doc.obj_get(root, "workspaces") {
             if let Some(act) = doc.obj_get_str(ws, "active") { str_set(inout self.active_workspace_id, act); }
+            if !str_eq(self.prev_workspace_id.as_slice(), self.active_workspace_id.as_slice()) {
+                var ws_copy = StrBuf.new();
+                defer (move ws_copy).dispose();
+                let _ = ws_copy.push_slice(self.active_workspace_id.as_slice());
+                str_set(inout self.prev_workspace_id, ws_copy.as_slice());
+                self.tab_overscroll_hold = 0.0f32;
+                self.tab_overscroll_settling = false;
+                self.tab_locked_scroll_y = None;
+                self.tab_close_guard_until_ns = 0u64;
+                self.tab_prev_content_h = 0.0f32;
+                self.horiz_scroll_x = 0.0f32;
+                self.want_reveal_active_tab = true;
+            }
             if let Some(arr) = doc.obj_get(ws, "items") {
                 if doc.kind(arr) == JSON_ARRAY {
                     let n = doc.array_len(arr);

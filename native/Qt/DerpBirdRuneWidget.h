@@ -96,6 +96,7 @@ inline u32 qt_key_to_xkb_keysym(QKeyEvent const* ev)
     case Qt::Key_F10: return 0xffc7u;
     case Qt::Key_F11: return 0xffc8u;
     case Qt::Key_F12: return 0xffc9u;
+    case Qt::Key_Menu: return 0xff67u;
     default: break;
     }
     if (u32 native = ev->nativeVirtualKey(); native != 0)

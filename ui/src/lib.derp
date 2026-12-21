@@ -15,7 +15,7 @@ import devtools.{
 import chrome_state.{
     ChromeState, PUSH_SNAPSHOT, PUSH_PROXY_STATE, PUSH_PAGE_SOURCES, PUSH_FOCUS_ADDRESS,
     PUSH_FOCUS_FIND, PUSH_CREDENTIALS_LIST, PUSH_CREDENTIALS_REVEAL, PUSH_SHOW_DOWNLOADS, PUSH_ERROR, PUSH_NEW_TAB,
-    PANEL_DOWNLOADS, str_set
+    PANEL_DOWNLOADS, str_set, str_contains_ci
 };
 import chrome_view.{dispatch_chrome};
 
@@ -1003,27 +1003,138 @@ fn smoke_overscroll_drag_and_classic_contour() can(Alloc, Ffi, Block, Panic) {
         assert((*h).chrome.at[0].st.icons.has_dynamic(0xff01u64));
         assert((*h).chrome.at[0].st.icons.has_dynamic(0xff02u64));
         let cx0 = (*h).chrome.at[0].st.contour_x;
-        let t2x = (*h).chrome.at[0].st.tabs.at[2].rect.x;
-        assert(t2x > cx0 + 200.0f32);
+        let t2_local_x = (*h).chrome.at[0].st.tabs.at[2].rect.x - 4.0f32;
+        assert(t2_local_x > cx0 + 200.0f32);
 
         // Switch active tab to t2 -> contour MUST glide over 240ms!
         let sc2 = "{\"version\":1,\"revision\":4,\"activeTabId\":\"t2\",\"preferences\":{\"layout\":\"horizontal\",\"theme\":\"dark\",\"chromeLayout\":{\"preset\":\"classic\",\"side\":\"left\",\"address\":\"top\",\"autoHide\":false}},\"tabs\":[{\"id\":\"t0\",\"url\":\"https://a.test\",\"title\":\"Alpha\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false},{\"id\":\"t1\",\"url\":\"https://b.test\",\"title\":\"Beta\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false},{\"id\":\"t2\",\"url\":\"https://c.test\",\"title\":\"Gamma\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false}]}";
         assert(derpbird_ui_push_json(ptr, PUSH_SNAPSHOT, raw_ptr(sc2[0]), sc2.len()) == 0i32);
         assert(derpbird_ui_update(ptr) == 1u8);
         assert((*h).chrome.at[0].st.contour_animating);
-        // Mid-glide at 120ms -> strictly between cx0 and t2x
+        // Mid-glide at 120ms -> strictly between cx0 and t2_local_x
         (*h).chrome.at[0].st.contour_start_ns = (*h).chrome.at[0].st.contour_start_ns - 120000000u64;
         derpbird_ui_tick(ptr);
         let _ = derpbird_ui_update(ptr);
         let cx_mid = (*h).chrome.at[0].st.contour_x;
-        assert(cx_mid > cx0 + 50.0f32 && cx_mid < t2x - 10.0f32);
-        // End of glide at 260ms -> landed cleanly at t2x
+        assert(cx_mid > cx0 + 50.0f32 && cx_mid < t2_local_x - 10.0f32);
+        // End of glide at 260ms -> landed cleanly at t2_local_x
         (*h).chrome.at[0].st.contour_start_ns = (*h).chrome.at[0].st.contour_start_ns - 200000000u64;
         derpbird_ui_tick(ptr);
         let _ = derpbird_ui_update(ptr);
         assert(!(*h).chrome.at[0].st.contour_animating);
-        let dx_end = (*h).chrome.at[0].st.contour_x - t2x;
+        let dx_end = (*h).chrome.at[0].st.contour_x - t2_local_x;
         assert(dx_end > -1.0f32 && dx_end < 1.0f32);
+
+        derpbird_ui_destroy(ptr);
+    }
+}
+
+@test
+fn smoke_wrap_tabs_overflow_and_keyboard_focus() can(Alloc, Ffi, Block, Panic) {
+    trust(RawPtr) {
+        let ptr = derpbird_ui_create(UI_KIND_CHROME, 1000.0f32, 760.0f32, 1.6f32);
+        assert(!ptr_is_null(ptr));
+        let h = ptr as *mut UiHost;
+
+        // 1. Horizontal wrapTabs=true with 10 tabs -> wraps into multiple rows and shifts content viewport down
+        var snap_wrap = StrBuf.new();
+        defer (move snap_wrap).dispose();
+        let _ = snap_wrap.push_slice("{\"version\":1,\"revision\":1,\"activeTabId\":\"t2\",\"preferences\":{\"layout\":\"horizontal\",\"theme\":\"dark\",\"wrapTabs\":true,\"chromeLayout\":{\"preset\":\"classic\",\"side\":\"left\",\"address\":\"top\",\"autoHide\":false}},\"tabs\":[");
+        for i in 0usize..10usize {
+            if i > 0usize { let _ = snap_wrap.push_slice(","); }
+            let _ = snap_wrap.push_slice("{\"id\":\"t");
+            let _ = snap_wrap.push_u64(i as u64);
+            let _ = snap_wrap.push_slice("\",\"url\":\"https://example.com/");
+            let _ = snap_wrap.push_u64(i as u64);
+            let _ = snap_wrap.push_slice("\",\"title\":\"Wrapped Tab ");
+            let _ = snap_wrap.push_u64(i as u64);
+            let _ = snap_wrap.push_slice("\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false}");
+        }
+        let _ = snap_wrap.push_slice("]}");
+        let sw = snap_wrap.as_slice();
+        assert(derpbird_ui_push_json(ptr, PUSH_SNAPSHOT, raw_ptr(sw[0]), sw.len()) == 0i32);
+        assert(derpbird_ui_update(ptr) == 1u8);
+        // 10 tabs at 200px in 1000px window -> 3 rows (4 + 4 + 2) => tabs_h = 8 + 3*34 + 2*4 = 118px; nav = 40px -> viewport.y = 158px
+        assert((*h).chrome.at[0].st.viewport.y > 120.0f32);
+        assert((*h).chrome.at[0].st.tabs.at[4].rect.y > (*h).chrome.at[0].st.tabs.at[0].rect.y + 30.0f32);
+
+        // 2. Horizontal !wrapTabs with 14 tabs -> single row, horizontal overflow scrolling + wheel
+        var snap_ov = StrBuf.new();
+        defer (move snap_ov).dispose();
+        let _ = snap_ov.push_slice("{\"version\":1,\"revision\":2,\"activeTabId\":\"t0\",\"preferences\":{\"layout\":\"horizontal\",\"theme\":\"dark\",\"wrapTabs\":false,\"chromeLayout\":{\"preset\":\"classic\",\"side\":\"left\",\"address\":\"top\",\"autoHide\":false}},\"tabs\":[");
+        for i in 0usize..14usize {
+            if i > 0usize { let _ = snap_ov.push_slice(","); }
+            let _ = snap_ov.push_slice("{\"id\":\"t");
+            let _ = snap_ov.push_u64(i as u64);
+            let _ = snap_ov.push_slice("\",\"url\":\"https://example.com/");
+            let _ = snap_ov.push_u64(i as u64);
+            let _ = snap_ov.push_slice("\",\"title\":\"Overflow Tab ");
+            let _ = snap_ov.push_u64(i as u64);
+            let _ = snap_ov.push_slice("\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false}");
+        }
+        let _ = snap_ov.push_slice("]}");
+        let sov = snap_ov.as_slice();
+        assert(derpbird_ui_push_json(ptr, PUSH_SNAPSHOT, raw_ptr(sov[0]), sov.len()) == 0i32);
+        assert(derpbird_ui_update(ptr) == 1u8);
+        assert((*h).chrome.at[0].st.viewport.y > 77.0f32 && (*h).chrome.at[0].st.viewport.y < 79.0f32);
+        assert((*h).chrome.at[0].st.horiz_max_scroll_x > 200.0f32);
+        assert((*h).chrome.at[0].st.tabs.at[0].rect.height > 37.0f32); // Full 38px height (top=0.5px)
+
+        // Mouse wheel over horizontal tab bar scrolls horiz_scroll_x
+        derpbird_ui_pointer_move(ptr, 200.0f32, 18.0f32, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        derpbird_ui_pointer_wheel(ptr, 200.0f32, 18.0f32, 0.0f32, 240.0f32, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        assert((*h).chrome.at[0].st.horiz_scroll_x > 200.0f32);
+
+        // 3. Keyboard tab navigation: Tab to focus first tab t0, then press ArrowRight (65363) -> emits tab.activate for t1 with focus="tab"
+        derpbird_ui_focus_changed(ptr, 1u8);
+        let _ = derpbird_ui_update(ptr);
+        let t0_id = (*h).chrome.at[0].st.tabs.at[0].tab_target.id();
+        for _ in 0usize..20usize {
+            if (*h).chrome.at[0].surf.focused_id() == Some(t0_id) { break; }
+            derpbird_ui_key(ptr, 0u32, 65289u32, 1u8, 0u8, 0u32, raw_ptr(sov[0]), 0usize);
+            let _ = derpbird_ui_update(ptr);
+        }
+        assert((*h).chrome.at[0].surf.focused_id() == Some(t0_id));
+        derpbird_ui_commands_clear(ptr);
+        derpbird_ui_key(ptr, 0u32, 65363u32, 1u8, 0u8, 0u32, raw_ptr(sov[0]), 0usize);
+        let _ = derpbird_ui_update(ptr);
+        let cmds = (*h).out_commands.as_slice();
+        assert(str_contains_ci(cmds, "\"tab.activate\""));
+        assert(str_contains_ci(cmds, "\"t1\""));
+        assert(str_contains_ci(cmds, "\"focus\":\"tab\""));
+
+        // 4. Compact mode vertical overscroll with pinned tabs & 25 regular tabs
+        var snap_cmp = StrBuf.new();
+        defer (move snap_cmp).dispose();
+        let _ = snap_cmp.push_slice("{\"version\":1,\"revision\":3,\"activeTabId\":\"t20\",\"preferences\":{\"layout\":\"vertical\",\"theme\":\"dark\",\"sidebarWidth\":300,\"chromeLayout\":{\"preset\":\"compact\",\"side\":\"left\",\"address\":\"top\",\"autoHide\":false}},\"tabs\":[");
+        for i in 0usize..28usize {
+            if i > 0usize { let _ = snap_cmp.push_slice(","); }
+            let _ = snap_cmp.push_slice("{\"id\":\"t");
+            let _ = snap_cmp.push_u64(i as u64);
+            let _ = snap_cmp.push_slice("\",\"url\":\"https://example.com/");
+            let _ = snap_cmp.push_u64(i as u64);
+            let _ = snap_cmp.push_slice("\",\"title\":\"Compact Tab ");
+            let _ = snap_cmp.push_u64(i as u64);
+            let _ = snap_cmp.push_slice("\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":");
+            let _ = snap_cmp.push_slice(if i < 3usize { "true" } else { "false" });
+            let _ = snap_cmp.push_slice(",\"audible\":false,\"muted\":false,\"private\":false}");
+        }
+        let _ = snap_cmp.push_slice("],\"workspaces\":{\"active\":\"default\",\"items\":[{\"id\":\"default\",\"name\":\"Entertainment\",\"icon\":\"research\",\"color\":\"lilac\"}]}}");
+        let scmp = snap_cmp.as_slice();
+        assert(derpbird_ui_push_json(ptr, PUSH_SNAPSHOT, raw_ptr(scmp[0]), scmp.len()) == 0i32);
+        assert(derpbird_ui_update(ptr) == 1u8);
+        derpbird_ui_pointer_move(ptr, 120.0f32, 300.0f32, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        for _ in 0usize..12usize {
+            derpbird_ui_pointer_wheel(ptr, 120.0f32, 300.0f32, 0.0f32, 200.0f32, 0u32);
+            let _ = derpbird_ui_update(ptr);
+        }
+        let cmp_scrolled = (*h).chrome.at[0].st.tab_last_scroll_y;
+        let cmp_content_h = (*h).chrome.at[0].st.tab_prev_content_h;
+        // list_h = 760 - 82 - 45 = 633 -> base_os = round(633 * 0.32) = 203px
+        assert(cmp_scrolled > cmp_content_h - 633.0f32 + 160.0f32);
 
         derpbird_ui_destroy(ptr);
     }

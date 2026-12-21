@@ -3,8 +3,8 @@ import std.alloc.vec.{Vec};
 import std.core.registration.{Target};
 import std.linux.time.{monotonic};
 import std.codec.json_dom.{JsonWriter};
-import rune.{Frame, Event, UiStyle, UiError};
-import rune.scene.{Point, Rect, FontWeight, CornerRadii, CursorShape};
+import rune.{Frame, Event, UiStyle, UiError, ScrollFade};
+import rune.scene.{Point, Rect, FontWeight, CornerRadii, CursorShape, ColorRgba, GradientSpec};
 import theme.{
     Palette, palette, pad, radii_top, workspace_tone,
     NAV_HEIGHT, CLASSIC_TAB_HEIGHT, COMPACT_NAV_HEIGHT, TAB_ROW_HEIGHT, PIN_ROW_HEIGHT,
@@ -26,9 +26,55 @@ import chrome_dialogs.{render_dialogs};
 import icon_data.{
     ICON_ARROW_LEFT, ICON_ARROW_RIGHT, ICON_ROTATE_CW, ICON_X, ICON_SLIDERS_HORIZONTAL,
     ICON_DOWNLOAD, ICON_GLOBE, ICON_SPARKLES, ICON_MENU, ICON_PLUS, ICON_LAYERS,
-    ICON_CHEVRON_DOWN, ICON_CHEVRON_UP, ICON_VOLUME_2, ICON_VOLUME_X, ICON_FILE,
+    ICON_CHEVRON_DOWN, ICON_CHEVRON_UP, ICON_CHEVRON_LEFT, ICON_CHEVRON_RIGHT, ICON_VOLUME_2, ICON_VOLUME_X, ICON_FILE,
     ICON_SEARCH, ICON_MINUS, ICON_SQUARE
 };
+
+fn compute_wrapped_tabs_height(s: ChromeState) -> f32 {
+    let w = s.width;
+    let right_res = 34.0f32
+        + (if s.workspaces.len() > 0usize { 130.0f32 } else { 0.0f32 })
+        + (if s.win_client_frame { 92.0f32 } else { 0.0f32 });
+    let avail = if w > right_res + 64.0f32 { w - right_res - 12.0f32 } else { 200.0f32 };
+    var rows: usize = 1usize;
+    var row_x = 0.0f32;
+    // Pinned tabs first (40px + 4px gap)
+    for i in 0usize..s.tabs.len() {
+        if !s.tabs.at[i].pinned { continue; }
+        let iw = 40.0f32;
+        if row_x > 0.0f32 && row_x + 4.0f32 + iw > avail {
+            rows = rows + 1usize;
+            row_x = iw;
+        } else {
+            row_x = if row_x > 0.0f32 { row_x + 4.0f32 + iw } else { iw };
+        }
+    }
+    // Regular & split tabs (200px or 400px for split pair)
+    var i = 0usize;
+    while i < s.tabs.len() {
+        if s.tabs.at[i].pinned { i = i + 1usize; continue; }
+        var is_split_second = false;
+        var iw = 200.0f32;
+        if let Some(si) = s.split_index_for_tab(i) {
+            if str_eq(s.splits.at[si].second_tab_id.as_slice(), s.tabs.at[i].id.as_slice()) {
+                is_split_second = true;
+            } else {
+                iw = 400.0f32;
+            }
+        }
+        if is_split_second { i = i + 1usize; continue; }
+        if row_x > 0.0f32 && row_x + 4.0f32 + iw > avail {
+            rows = rows + 1usize;
+            row_x = iw;
+        } else {
+            row_x = if row_x > 0.0f32 { row_x + 4.0f32 + iw } else { iw };
+        }
+        i = i + 1usize;
+    }
+    let natural_h = 8.0f32 + (rows as f32) * 34.0f32 + (if rows > 1usize { ((rows - 1usize) as f32) * 4.0f32 } else { 0.0f32 });
+    let max_h = if s.height * 0.45f32 > 42.0f32 { s.height * 0.45f32 } else { 42.0f32 };
+    return if natural_h > max_h { max_h } else { natural_h };
+}
 
 struct ChromeGeom {
     pub nav: Rect,
@@ -82,12 +128,13 @@ fn compute_geom(s: ChromeState) -> ChromeGeom {
         return ChromeGeom { nav: nav, tabs: tabs, content: content, sidebar_w: sw, chrome_shown: shown, slide_t: slide_t };
     }
 
-    // Horizontal (classic or bottom)
+    // Horizontal (classic or bottom, single-row contour or multi-row wrap-tabs)
+    let tabs_h = if s.wrap_tabs { compute_wrapped_tabs_height(s) } else { CLASSIC_TAB_HEIGHT };
     if bottom_addr {
-        let tabs_y = if s.auto_hide { -(1.0f32 - slide_t) * CLASSIC_TAB_HEIGHT } else { 0.0f32 };
-        let tabs = Rect { x: 0.0f32, y: tabs_y, width: w, height: CLASSIC_TAB_HEIGHT };
+        let tabs_y = if s.auto_hide { -(1.0f32 - slide_t) * tabs_h } else { 0.0f32 };
+        let tabs = Rect { x: 0.0f32, y: tabs_y, width: w, height: tabs_h };
         let nav = Rect { x: 0.0f32, y: h - NAV_HEIGHT, width: w, height: NAV_HEIGHT };
-        let cy = if s.auto_hide { 0.0f32 } else { CLASSIC_TAB_HEIGHT };
+        let cy = if s.auto_hide { 0.0f32 } else { tabs_h };
         let ch = if h > cy + NAV_HEIGHT { h - cy - NAV_HEIGHT } else { 0.0f32 };
         let content = Rect { x: 0.0f32, y: cy, width: w, height: ch };
         return ChromeGeom { nav: nav, tabs: tabs, content: content, sidebar_w: sw, chrome_shown: shown, slide_t: slide_t };
@@ -95,15 +142,15 @@ fn compute_geom(s: ChromeState) -> ChromeGeom {
 
     if s.auto_hide {
         let nav = Rect { x: 0.0f32, y: 0.0f32, width: w, height: NAV_HEIGHT };
-        let tabs_y = NAV_HEIGHT - (1.0f32 - slide_t) * CLASSIC_TAB_HEIGHT;
-        let tabs = Rect { x: 0.0f32, y: tabs_y, width: w, height: CLASSIC_TAB_HEIGHT };
+        let tabs_y = NAV_HEIGHT - (1.0f32 - slide_t) * tabs_h;
+        let tabs = Rect { x: 0.0f32, y: tabs_y, width: w, height: tabs_h };
         let content = Rect { x: 0.0f32, y: NAV_HEIGHT, width: w, height: if h > NAV_HEIGHT { h - NAV_HEIGHT } else { 0.0f32 } };
         return ChromeGeom { nav: nav, tabs: tabs, content: content, sidebar_w: sw, chrome_shown: shown, slide_t: slide_t };
     }
 
-    let tabs = Rect { x: 0.0f32, y: 0.0f32, width: w, height: CLASSIC_TAB_HEIGHT };
-    let nav = Rect { x: 0.0f32, y: CLASSIC_TAB_HEIGHT, width: w, height: NAV_HEIGHT };
-    let content = Rect { x: 0.0f32, y: CLASSIC_TAB_HEIGHT + NAV_HEIGHT, width: w, height: if h > CLASSIC_TAB_HEIGHT + NAV_HEIGHT { h - CLASSIC_TAB_HEIGHT - NAV_HEIGHT } else { 0.0f32 } };
+    let tabs = Rect { x: 0.0f32, y: 0.0f32, width: w, height: tabs_h };
+    let nav = Rect { x: 0.0f32, y: tabs_h, width: w, height: NAV_HEIGHT };
+    let content = Rect { x: 0.0f32, y: tabs_h + NAV_HEIGHT, width: w, height: if h > tabs_h + NAV_HEIGHT { h - tabs_h - NAV_HEIGHT } else { 0.0f32 } };
     return ChromeGeom { nav: nav, tabs: tabs, content: content, sidebar_w: sw, chrome_shown: shown, slide_t: slide_t };
 }
 
@@ -366,11 +413,35 @@ fn update_animations(inout s: ChromeState, now_ns: u64) can(Alloc) {
         s.next_deadline_ms = 0i32;
     }
 
-    // 8. Classic tab contour 240ms glide
+    // 8. Classic tab contour 240ms glide & custom vertical scrollbar fade-out
     if s.contour_animating {
         s.animating_custom = true;
         s.next_deadline_ms = 0i32;
     }
+    if s.tab_scroll_active_until_ns > 0u64 {
+        let fade_end = s.tab_scroll_active_until_ns + 160000000u64;
+        if now_ns >= fade_end {
+            s.tab_scroll_active_until_ns = 0u64;
+        } else if now_ns >= s.tab_scroll_active_until_ns {
+            s.animating_custom = true;
+            s.next_deadline_ms = 0i32;
+        } else {
+            let rem = ((s.tab_scroll_active_until_ns - now_ns) / 1000000u64) as i32;
+            if s.next_deadline_ms < 0i32 || rem < s.next_deadline_ms {
+                s.next_deadline_ms = if rem < 16i32 { 16i32 } else { rem };
+            }
+        }
+    }
+}
+
+fn emit_tab_activate_keyboard(inout s: ChromeState, tab_id: Slice[u8]) can(Alloc) {
+    var w = JsonWriter.new();
+    w.begin_object();
+    w.field_str("type", "tab.activate");
+    w.field_str("tabId", tab_id);
+    w.field_str("focus", "tab");
+    w.end_object();
+    if let Ok(line) = (move w).finish() { defer (move line).dispose(); s.emit_raw(line.as_slice()); }
 }
 
 fn emit_navigate_input(inout s: ChromeState, text: Slice[u8], explicit: bool, force_new_tab: bool) can(Alloc) {
@@ -640,6 +711,26 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64, now_ns: u64) can(Alloc,
     if id == s.t.lay_compact.id() { s.close_popovers(); s.emit_layout(PRESET_COMPACT, s.side_right, false, s.auto_hide, false); return; }
     if id == s.t.lay_left.id() { s.close_popovers(); s.emit_layout(s.preset, false, s.address_bottom, s.auto_hide, false); return; }
     if id == s.t.lay_right.id() { s.close_popovers(); s.emit_layout(s.preset, true, s.address_bottom, s.auto_hide, false); return; }
+    if id == s.t.lay_wrap_tabs.id() {
+        let next = !s.wrap_tabs;
+        s.wrap_tabs = next;
+        s.close_popovers();
+        var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "shell.set-wrap-tabs"); w.field_bool("value", next); w.end_object();
+        if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+        return;
+    }
+    if id == s.t.tab_scroll_left.id() {
+        let next = s.horiz_scroll_x - 200.0f32;
+        s.horiz_scroll_x = if next < 0.0f32 { 0.0f32 } else { next };
+        f.blur();
+        return;
+    }
+    if id == s.t.tab_scroll_right.id() {
+        let next = s.horiz_scroll_x + 200.0f32;
+        s.horiz_scroll_x = if next > s.horiz_max_scroll_x { s.horiz_max_scroll_x } else { next };
+        f.blur();
+        return;
+    }
     if id == s.t.lay_addr_top.id() { s.close_popovers(); s.emit_layout(s.preset, s.side_right, false, s.auto_hide, false); return; }
     if id == s.t.lay_addr_bottom.id() { s.close_popovers(); s.emit_layout(s.preset, s.side_right, true, s.auto_hide, false); return; }
     if id == s.t.lay_set_default.id() { s.close_popovers(); s.emit_layout(s.preset, s.side_right, s.address_bottom, s.auto_hide, true); return; }
@@ -895,17 +986,22 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64, now_ns: u64) can(Alloc,
     for i in 0usize..s.tabs.len() {
         if s.tabs.at[i].tab_target.id() == id {
             if !s.drag_active && !s.drag_landing {
+                s.tab_close_guard_until_ns = 0u64;
+                s.tab_locked_scroll_y = None;
                 var tid = StrBuf.new(); defer (move tid).dispose();
                 let _ = tid.push_slice(s.tabs.at[i].id.as_slice());
+                f.blur();
                 s.emit_tab_cmd("tab.activate", tid.as_slice());
             }
             return;
         }
         if s.tabs.at[i].close_target.id() == id {
             s.tab_close_guard_until_ns = now_ns + 450000000u64;
+            s.tab_locked_scroll_y = Some(s.tab_last_scroll_y);
             s.tab_overscroll_settling = false;
             var tid = StrBuf.new(); defer (move tid).dispose();
             let _ = tid.push_slice(s.tabs.at[i].id.as_slice());
+            f.blur();
             s.emit_tab_cmd("tab.close", tid.as_slice());
             return;
         }
@@ -1199,6 +1295,8 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
             let now_in_rail = s.is_vertical() && rect_contains(g_before.tabs, hx, hy);
             s.tab_pointer_in_rail = now_in_rail;
             if was_in_rail && !now_in_rail {
+                s.tab_close_guard_until_ns = 0u64;
+                s.tab_locked_scroll_y = None;
                 let ws_h = if s.workspaces.len() > 0usize { 45.0f32 } else { 0.0f32 };
                 let list_h = if g_before.tabs.height > ws_h { g_before.tabs.height - ws_h } else { 0.0f32 };
                 start_overscroll_settle(inout s, list_h, now_ns);
@@ -1468,12 +1566,28 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
             s.pointer_inside = false;
             if s.tab_pointer_in_rail {
                 s.tab_pointer_in_rail = false;
+                s.tab_close_guard_until_ns = 0u64;
+                s.tab_locked_scroll_y = None;
                 let ws_h = if s.workspaces.len() > 0usize { 45.0f32 } else { 0.0f32 };
                 let list_h = if g_before.tabs.height > ws_h { g_before.tabs.height - ws_h } else { 0.0f32 };
                 start_overscroll_settle(inout s, list_h, now_ns);
             }
             if s.auto_hide && s.chrome_revealed && !s.chrome_locked() && s.hide_grace_start_ns == 0u64 {
                 s.hide_grace_start_ns = now_ns;
+            }
+        },
+        Wheel(wdx, wdy) => {
+            if s.is_vertical() && rect_contains(g_before.tabs, s.pointer_x, s.pointer_y) {
+                s.tab_close_guard_until_ns = 0u64;
+                s.tab_locked_scroll_y = None;
+                s.tab_overscroll_settling = false;
+                s.tab_scroll_active_until_ns = now_ns + 700000000u64;
+            } else if !s.is_vertical() && !s.wrap_tabs && s.horiz_max_scroll_x > 0.5f32 && rect_contains(g_before.tabs, s.pointer_x, s.pointer_y) {
+                let delta = if wdx > 0.01f32 || wdx < -0.01f32 { wdx } else { wdy };
+                var next_x = s.horiz_scroll_x + delta;
+                if next_x < 0.0f32 { next_x = 0.0f32; }
+                if next_x > s.horiz_max_scroll_x { next_x = s.horiz_max_scroll_x; }
+                s.horiz_scroll_x = next_x;
             }
         },
         PointerDown(hit_id, btn, px, py) => {
@@ -1524,10 +1638,13 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
                     for i in 0usize..s.tabs.len() {
                         if s.tabs.at[i].close_target.id() == hit_id {
                             s.tab_close_guard_until_ns = now_ns + 450000000u64;
+                            s.tab_locked_scroll_y = Some(s.tab_last_scroll_y);
                             s.tab_overscroll_settling = false;
                             break;
                         }
                         if s.tabs.at[i].tab_target.id() == hit_id {
+                            s.tab_close_guard_until_ns = 0u64;
+                            s.tab_locked_scroll_y = None;
                             var tid = StrBuf.new(); defer (move tid).dispose();
                             let _ = tid.push_slice(s.tabs.at[i].id.as_slice());
                             str_set(inout s.drag_candidate_id, tid.as_slice());
@@ -1543,6 +1660,7 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
                 for i in 0usize..s.tabs.len() {
                     if s.tabs.at[i].tab_target.id() == hit_id || rect_contains(s.tabs.at[i].rect, px, py) {
                         s.tab_close_guard_until_ns = now_ns + 450000000u64;
+                        s.tab_locked_scroll_y = Some(s.tab_last_scroll_y);
                         s.tab_overscroll_settling = false;
                         var tid = StrBuf.new(); defer (move tid).dispose();
                         let _ = tid.push_slice(s.tabs.at[i].id.as_slice());
@@ -1715,6 +1833,58 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
                 handle_press(inout s, f, s.t.m_bookmark.id(), now_ns); f.consume_key();
             } else if sym == 65481u32 { // F12
                 handle_press(inout s, f, s.t.m_inspect.id(), now_ns); f.consume_key();
+            } else if let Some(foc_id) = f.focused_id() {
+                // Keyboard tab navigation & context menu (1:1 port of Shell.tsx:163-175)
+                var foc_tab: usize = s.tabs.len();
+                for i in 0usize..s.tabs.len() {
+                    if s.tabs.at[i].tab_target.id() == foc_id {
+                        foc_tab = i;
+                        break;
+                    }
+                }
+                if foc_tab < s.tabs.len() {
+                    if sym == 65383u32 || (sym == 65479u32 && shift) {
+                        // Menu key or Shift+F10 -> open tab context menu anchored to focused tab
+                        let r = s.tabs.at[foc_tab].rect;
+                        var tid = StrBuf.new(); defer (move tid).dispose();
+                        let _ = tid.push_slice(s.tabs.at[foc_tab].id.as_slice());
+                        s.close_popovers_animated(now_ns);
+                        s.tab_menu_open = true;
+                        s.panel_open_ns = now_ns;
+                        str_set(inout s.tab_menu_tab_id, tid.as_slice());
+                        s.tab_menu_x = r.x;
+                        s.tab_menu_y = r.y + r.height;
+                        f.consume_key();
+                    } else if mods == 0u32 {
+                        let prev_key: u32 = if s.is_vertical() { 65362u32 } else { 65361u32 };
+                        let next_key: u32 = if s.is_vertical() { 65364u32 } else { 65363u32 };
+                        if sym == prev_key || sym == next_key || sym == 65360u32 || sym == 65367u32 {
+                            // Visual tab order: pinned first, then regular
+                            var vis = Vec::[usize].new();
+                            defer (move vis).dispose();
+                            for i in 0usize..s.tabs.len() { if s.tabs.at[i].pinned { let _ = vis.push(i); } }
+                            for i in 0usize..s.tabs.len() { if !s.tabs.at[i].pinned { let _ = vis.push(i); } }
+                            let vn = vis.len();
+                            if vn > 0usize {
+                                var cur_pos = 0usize;
+                                for vi in 0usize..vn {
+                                    if vis.as_slice()[vi] == foc_tab { cur_pos = vi; break; }
+                                }
+                                let dst_pos = if sym == 65360u32 { 0usize }
+                                    else if sym == 65367u32 { vn - 1usize }
+                                    else if sym == prev_key { (cur_pos + vn - 1usize) % vn }
+                                    else { (cur_pos + 1usize) % vn };
+                                let dst_i = vis.as_slice()[dst_pos];
+                                f.focus(s.tabs.at[dst_i].tab_target);
+                                s.want_reveal_active_tab = true;
+                                var tid = StrBuf.new(); defer (move tid).dispose();
+                                let _ = tid.push_slice(s.tabs.at[dst_i].id.as_slice());
+                                emit_tab_activate_keyboard(inout s, tid.as_slice());
+                                f.consume_key();
+                            }
+                        }
+                    }
+                }
             }
         },
         _ => {},
@@ -1947,9 +2117,56 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
     return Ok(());
 }
 
+fn render_sidebar_inset_shadow(f: Frame, p: Palette, sw: f32, sh: f32, side_right: bool) -> Result[(), UiError] can(Alloc, Ffi) {
+    if sw <= 12.0f32 || sh <= 0.0f32 { return Ok(()); }
+    let edge_col = if p.dark { 0xffffff12u32 } else { 0x00000014u32 };
+    let depth_w = if p.dark { 10.0f32 } else { 8.0f32 };
+    let depth_col = ColorRgba.from_srgb(if p.dark { 0x00000073u32 } else { 0x00000029u32 });
+    let clear = ColorRgba.from_srgb(0u32);
+    if side_right {
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: 0.0f32, y: 0.0f32 }),
+            width: depth_w, height: sh,
+            gradient: Some(GradientSpec {
+                start: Point { x: 0.0f32, y: 0.0f32 },
+                end: Point { x: depth_w, y: 0.0f32 },
+                start_color: depth_col,
+                end_color: clear,
+            }),
+            ..default
+        });
+        try f.end();
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: 0.0f32, y: 0.0f32 }),
+            width: 1.0f32, height: sh, bg_rgba: edge_col, ..default
+        });
+        try f.end();
+    } else {
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: sw - depth_w, y: 0.0f32 }),
+            width: depth_w, height: sh,
+            gradient: Some(GradientSpec {
+                start: Point { x: 0.0f32, y: 0.0f32 },
+                end: Point { x: depth_w, y: 0.0f32 },
+                start_color: clear,
+                end_color: depth_col,
+            }),
+            ..default
+        });
+        try f.end();
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: sw - 1.0f32, y: 0.0f32 }),
+            width: 1.0f32, height: sh, bg_rgba: edge_col, ..default
+        });
+        try f.end();
+    }
+    return Ok(());
+}
+
 fn render_nav_bar(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeom) -> Result[(), UiError] can(Alloc, Ffi) {
     let compact = s.is_compact();
     let horiz = !s.is_vertical();
+    let classic_fused = horiz && !s.wrap_tabs;
     let active_opt = s.active_tab_index();
     let can_back = if let Some(i) = active_opt { s.tabs.at[i].can_go_back } else { false };
     let can_fwd = if let Some(i) = active_opt { s.tabs.at[i].can_go_forward } else { false };
@@ -1958,7 +2175,7 @@ fn render_nav_bar(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeom) -> 
     let is_http = if let Some(i) = active_opt {
         str_starts_with(s.tabs.at[i].url.as_slice(), "http://") || str_starts_with(s.tabs.at[i].url.as_slice(), "https://")
     } else { false };
-    let nav_bg = if horiz { p.tab_surface } else { p.bg };
+    let nav_bg = if classic_fused { p.tab_surface } else { p.bg };
 
     if compact {
         let tight = g.nav.width < 228.0f32;
@@ -1970,6 +2187,12 @@ fn render_nav_bar(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeom) -> 
             width: g.nav.width, height: g.nav.height,
             align: 3u8,
             bg_rgba: p.bg,
+            clip: true,
+            ..default
+        });
+        try f.begin_styled(UiStyle {
+            width: g.nav.width, height: g.nav.height,
+            align: 3u8,
             padding: Some(pad(6.0f32, 6.0f32, 4.0f32, 6.0f32)),
             gap: 6.0f32,
             ..default
@@ -2008,6 +2231,10 @@ fn render_nav_bar(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeom) -> 
         try f.label_styled(host_lbl.as_slice(), UiStyle { fg_rgba: p.text, font_size: 12.5f32, font_weight: Some(FontWeight.Medium), flex_grow: 1.0f32, ellipsis: true, ..default });
         try draw_kbd(f, p, "Ctrl L");
         try f.end();
+        try f.end(); // compact nav inner padded container
+        if !s.auto_hide {
+            try render_sidebar_inset_shadow(f, p, g.nav.width, g.nav.height, s.side_right);
+        }
         try f.end();
         return Ok(());
     }
@@ -2026,7 +2253,7 @@ fn render_nav_bar(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeom) -> 
     try draw_nav_icon_btn(f, s, p, s.t.reload, if is_loading { "Stop" } else { "Reload" }, if is_loading { ICON_X } else { ICON_ROTATE_CW }, active_opt == None, false, false);
 
     // Address capsule
-    let addr_bg = if horiz { p.bg } else { p.panel };
+    let addr_bg = if classic_fused { p.bg } else { p.panel };
     try f.begin_styled(UiStyle {
         flex_grow: 1.0f32, height: 30.0f32, dir: 1u8, align: 1u8, gap: 2.0f32,
         padding: Some(pad(0.0f32, 6.0f32, 0.0f32, 3.0f32)),
@@ -2178,7 +2405,7 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
         if s.tabs.at[i].pinned { pin_count = pin_count + 1usize; }
     }
 
-    // Scrollable tab list region (invisible scrollbar matching EffectWeb scrollbar-width: none)
+    // Scrollable tab list region with 18px top/bottom fade shadow (tabs.css:686-694)
     let ws_h = if s.workspaces.len() > 0usize { 45.0f32 } else { 0.0f32 };
     let list_h = if th > ws_h + (list_top - ty) { th - ws_h - (list_top - ty) } else { 0.0f32 };
     let cur_scroll_y = match f.scroll_position(s.t.tab_list_scroll) { Some(sp) => sp.offset, None => 0.0f32 };
@@ -2190,15 +2417,31 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
         gap: 2.0f32,
         overlay_scrollbar: true,
         scrollbar_rgba: None,
+        scroll_fade: Some(ScrollFade {
+            color: p.bg,
+            top: 18.0f32,
+            bottom: 18.0f32,
+            top_threshold: 2.0f32,
+            bottom_threshold: 4.0f32,
+            bottom_alpha: 0.92f32,
+            stop: 0.48f32,
+            stop_alpha: 0.35f32,
+        }),
         ..default
     });
     if s.drag_active && (s.drag_auto_scroll_speed > 0.01f32 || s.drag_auto_scroll_speed < -0.01f32) {
         let next_sc = cur_scroll_y + s.drag_auto_scroll_speed;
         let _ = f.scroll_to(s.t.tab_list_scroll, if next_sc < 0.0f32 { 0.0f32 } else { next_sc });
     }
-    let tab_scroll_y = match f.scroll_position(s.t.tab_list_scroll) { Some(sp) => sp.offset, None => 0.0f32 };
+    var tab_scroll_y = match f.scroll_position(s.t.tab_list_scroll) { Some(sp) => sp.offset, None => 0.0f32 };
     var cur_y = list_top + 2.0f32 - tab_scroll_y;
     let slot_bg = if p.dark { 0xffffff14u32 } else { 0x0000000du32 };
+    if pin_count == 0usize {
+        // tabs.css:259 .tab-list > .tab-unit:first-child { margin-top: 4px; }
+        try f.begin_styled(UiStyle { width: sw, height: 2.0f32, ..default });
+        try f.end();
+        cur_y = cur_y + 4.0f32;
+    }
 
     // Pinned tabs balanced grid
     if pin_count > 0usize {
@@ -2255,8 +2498,16 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
                             try f.hover_button_begin(s.tabs.at[i].tab_target, s.tabs.at[i].title.as_slice(), UiStyle {
                                 width: r_w, height: PIN_ROW_HEIGHT, radius: RADIUS_ITEM, align: 1u8, justify: 1u8,
                                 bg_rgba: if active { p.hover } else { p.panel },
+                                focus_rgba: Some(p.accent), focus_width: 1.5f32,
                                 hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
                             }, p.raised, p.hover);
+                            if active && p.dark && r_w > 12.0f32 {
+                                try f.begin_styled(UiStyle {
+                                    absolute: Some(Point { x: 4.0f32, y: 0.0f32 }),
+                                    width: r_w - 8.0f32, height: 1.0f32, bg_rgba: 0xffffff12u32, ..default
+                                });
+                                try f.end();
+                            }
                             let drawn = try s.icons.draw_dynamic(f, s.tabs.at[i].favicon_key, 16.0f32, 2.0f32);
                             if !drawn { try s.icons.draw(f, ICON_FILE, 16.0f32, p.muted); }
                             try f.end();
@@ -2479,16 +2730,22 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
     let content_h = (cur_y + tab_scroll_y) - list_top + 4.0f32;
     let base_os = compute_overscroll_base(content_h, list_h);
     let shrank = s.tab_prev_content_h > content_h + 1.0f32;
-    let guard_active = s.tab_pointer_in_rail || now_ns < s.tab_close_guard_until_ns;
-    if shrank && tab_scroll_y > 0.5f32 && guard_active {
-        let needed_raw = tab_scroll_y + list_h - content_h;
+    let in_close_guard = now_ns < s.tab_close_guard_until_ns;
+    let target_scroll = if in_close_guard {
+        match s.tab_locked_scroll_y { Some(v) => v, None => tab_scroll_y }
+    } else {
+        tab_scroll_y
+    };
+    let guard_active = s.tab_pointer_in_rail || in_close_guard;
+    if shrank && target_scroll > 0.5f32 && guard_active {
+        let needed_raw = target_scroll + list_h - content_h;
         let needed = if needed_raw > 0.0f32 { ((needed_raw + 0.999f32) as i32) as f32 } else { 0.0f32 };
         if needed > s.tab_overscroll_hold {
             s.tab_overscroll_hold = needed;
         }
         s.tab_overscroll_settling = false;
     }
-    if !s.tab_overscroll_settling && now_ns >= s.tab_close_guard_until_ns && s.tab_overscroll_hold > base_os {
+    if !s.tab_overscroll_settling && !in_close_guard && s.tab_overscroll_hold > base_os {
         if tab_scroll_y < s.tab_last_scroll_y - 0.5f32 {
             let max_with_base = if content_h + base_os > list_h { content_h + base_os - list_h } else { 0.0f32 };
             if tab_scroll_y <= max_with_base + 1.0f32 {
@@ -2500,15 +2757,57 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
             }
         }
     }
+    let spacer_h = if s.tab_overscroll_hold > base_os { s.tab_overscroll_hold } else { base_os };
+    if in_close_guard {
+        if let Some(locked) = s.tab_locked_scroll_y {
+            let max_sc = if content_h + spacer_h > list_h { content_h + spacer_h - list_h } else { 0.0f32 };
+            let clamped = if locked > max_sc { max_sc } else if locked < 0.0f32 { 0.0f32 } else { locked };
+            let diff = if tab_scroll_y > clamped { tab_scroll_y - clamped } else { clamped - tab_scroll_y };
+            if diff > 0.5f32 {
+                let _ = f.scroll_to(s.t.tab_list_scroll, clamped);
+                tab_scroll_y = clamped;
+            }
+        }
+    } else if s.tab_locked_scroll_y != None {
+        s.tab_locked_scroll_y = None;
+    }
     s.tab_prev_content_h = content_h;
     s.tab_last_scroll_y = tab_scroll_y;
-    let spacer_h = if s.tab_overscroll_hold > base_os { s.tab_overscroll_hold } else { base_os };
     if spacer_h > 0.5f32 {
         try f.begin_styled(UiStyle { width: sw, height: spacer_h, ..default });
         try f.end();
     }
 
     try f.scroll_end(); // tab_list_scroll
+
+    // Subtle 4px vertical scroll thumb overlay while actively scrolling (tabs.css:695-728)
+    let total_h = content_h + spacer_h;
+    if total_h > list_h + 1.0f32 && s.tab_scroll_active_until_ns > 0u64 {
+        let fade_end = s.tab_scroll_active_until_ns + 160000000u64;
+        if now_ns < fade_end {
+            let alpha_mul = if now_ns <= s.tab_scroll_active_until_ns {
+                1.0f32
+            } else {
+                1.0f32 - clamp01(((now_ns - s.tab_scroll_active_until_ns) as f32) / 160000000.0f32)
+            };
+            let base_a = if p.dark { 41.0f32 } else { 46.0f32 };
+            let thumb_a = ((base_a * alpha_mul) as u32) & 0xffu32;
+            let thumb_rgb = if p.dark { 0xffffff00u32 } else { 0x00000000u32 };
+            let track_h = if list_h > 8.0f32 { list_h - 8.0f32 } else { 1.0f32 };
+            let thumb_h_raw = track_h * (list_h / total_h);
+            let thumb_h = if thumb_h_raw < 24.0f32 { 24.0f32 } else if thumb_h_raw > track_h { track_h } else { thumb_h_raw };
+            let max_sc = total_h - list_h;
+            let ratio = if max_sc > 0.0f32 { clamp01(tab_scroll_y / max_sc) } else { 0.0f32 };
+            let thumb_y = (list_top - ty) + 4.0f32 + ratio * (track_h - thumb_h);
+            let thumb_x = if s.side_right { 2.0f32 } else { sw - 6.0f32 };
+            try f.begin_styled(UiStyle {
+                absolute: Some(Point { x: thumb_x, y: thumb_y }),
+                width: 4.0f32, height: thumb_h, radius: 2.0f32,
+                bg_rgba: thumb_rgb | thumb_a, ..default
+            });
+            try f.end();
+        }
+    }
 
     // Bottom workspace switcher bar
     if s.workspaces.len() > 0usize {
@@ -2532,6 +2831,11 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
         try s.icons.draw(f, ICON_CHEVRON_DOWN, 14.0f32, p.muted);
         try f.end();
         try f.end();
+    }
+
+    // Sidebar content-edge inset depth shadow (dbca918:tabs.css:217-245)
+    if !s.auto_hide {
+        try render_sidebar_inset_shadow(f, p, sw, th, s.side_right);
     }
 
     try f.end(); // sidebar container
@@ -2558,9 +2862,22 @@ fn render_vertical_tab_row(inout s: ChromeState, f: Frame, p: Palette, idx: usiz
         ..default
     }, if active { p.raised } else { p.tab_hover });
 
+    if active && p.dark && row_w > 12.0f32 {
+        let hi_x = if in_split { 0.0f32 } else { 4.0f32 };
+        let hi_w = if in_split { row_w } else { row_w - 8.0f32 };
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: hi_x, y: 0.0f32 }),
+            width: hi_w, height: 1.0f32, bg_rgba: 0xffffff0fu32, ..default
+        });
+        try f.end();
+    }
+
     try f.button_begin(s.tabs.at[idx].tab_target, s.tabs.at[idx].title.as_slice(), UiStyle {
         dir: 1u8, flex_grow: 1.0f32, height: TAB_ROW_HEIGHT, align: 1u8, gap: 8.0f32,
-        padding: Some(pad(0.0f32, 4.0f32, 0.0f32, 8.0f32)), clip: true, ..default
+        padding: Some(pad(0.0f32, 4.0f32, 0.0f32, 8.0f32)),
+        radius: if in_split { RADIUS_CONTROL } else { RADIUS_ITEM },
+        focus_rgba: Some(p.accent), focus_width: 1.5f32,
+        clip: true, ..default
     });
     let drawn = try s.icons.draw_dynamic(f, s.tabs.at[idx].favicon_key, 16.0f32, 2.0f32);
     if !drawn { try s.icons.draw(f, ICON_FILE, 16.0f32, p.muted); }
@@ -2578,6 +2895,7 @@ fn render_vertical_tab_row(inout s: ChromeState, f: Frame, p: Palette, idx: usiz
 
     try f.hover_button_begin(s.tabs.at[idx].close_target, "Close tab", UiStyle {
         width: 22.0f32, height: 22.0f32, radius: 5.0f32, align: 1u8, justify: 1u8,
+        focus_rgba: Some(p.accent), focus_width: 1.5f32,
         hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
     }, p.close_hover, p.hover);
     try s.icons.draw(f, ICON_X, 13.0f32, (p.muted & 0xffffff00u32) | 0xb3u32);
@@ -2588,11 +2906,299 @@ fn render_vertical_tab_row(inout s: ChromeState, f: Frame, p: Palette, idx: usiz
     return Ok(());
 }
 
-fn render_horizontal_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeom, now_ns: u64) -> Result[(), UiError] can(Alloc, Ffi) {
+fn render_horizontal_tab_inner(
+    inout s: ChromeState,
+    f: Frame,
+    p: Palette,
+    idx: usize,
+    tab_h: f32,
+    active: bool,
+    wrapped: bool,
+) -> Result[(), UiError] can(Alloc, Ffi) {
+    try f.button_begin(s.tabs.at[idx].tab_target, s.tabs.at[idx].title.as_slice(), UiStyle {
+        dir: 1u8, flex_grow: 1.0f32, height: if wrapped { tab_h } else { tab_h - 6.0f32 }, align: 1u8, gap: 8.0f32,
+        padding: Some(pad(0.0f32, 4.0f32, 0.0f32, 10.0f32)),
+        radius: RADIUS_ITEM,
+        focus_rgba: Some(p.accent), focus_width: 1.5f32,
+        clip: true, ..default
+    });
+    let drawn = try s.icons.draw_dynamic(f, s.tabs.at[idx].favicon_key, 16.0f32, 2.0f32);
+    if !drawn { try s.icons.draw(f, ICON_FILE, 16.0f32, p.muted); }
+    let fg = if active { p.text } else { p.muted };
+    if s.tabs.at[idx].title.is_empty() {
+        try f.label_styled("New tab", UiStyle { fg_rgba: fg, font_size: 13.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
+    } else {
+        try f.label_styled(s.tabs.at[idx].title.as_slice(), UiStyle { fg_rgba: fg, font_size: 13.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
+    }
+    if s.tabs.at[idx].muted { try s.icons.draw(f, ICON_VOLUME_X, 13.0f32, p.muted); }
+    else if s.tabs.at[idx].audible { try s.icons.draw(f, ICON_VOLUME_2, 13.0f32, p.muted); }
+    try f.end();
+
+    try f.hover_button_begin(s.tabs.at[idx].close_target, "Close tab", UiStyle {
+        width: 22.0f32, height: 22.0f32, radius: 5.0f32, align: 1u8, justify: 1u8,
+        focus_rgba: Some(p.accent), focus_width: 1.5f32,
+        hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
+    }, p.close_hover, p.hover);
+    try s.icons.draw(f, ICON_X, 13.0f32, (p.muted & 0xffffff00u32) | 0xb3u32);
+    try f.end();
+    try f.begin_styled(UiStyle { width: 6.0f32, ..default }); try f.end();
+    return Ok(());
+}
+
+fn render_horizontal_wrapped_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeom, now_ns: u64) -> Result[(), UiError] can(Alloc, Ffi) {
     let w = g.tabs.width;
-    let h = CLASSIC_TAB_HEIGHT;
-    let tab_top = 6.0f32;
-    let tab_h = h - tab_top; // 32px
+    let h = g.tabs.height;
+    let row_h = 34.0f32;
+    let row_gap = 4.0f32;
+    let item_gap = 4.0f32;
+    s.horiz_max_scroll_x = 0.0f32;
+    s.horiz_scroll_x = 0.0f32;
+    s.contour_animating = false;
+
+    // Right controls width reservation
+    var right_x = w - 6.0f32;
+    let has_csd = s.win_client_frame;
+    let has_ws = s.workspaces.len() > 0usize;
+    let ws_w = 122.0f32;
+    if has_csd { right_x = right_x - 88.0f32; }
+    let csd_x = right_x;
+    if has_ws { right_x = right_x - ws_w - 8.0f32; }
+    let ws_x = right_x + 4.0f32;
+    let plus_x = if right_x > 36.0f32 { right_x - 32.0f32 } else { 6.0f32 };
+    let list_w = if plus_x > 16.0f32 { plus_x - 10.0f32 } else { 120.0f32 };
+
+    // Build projected order
+    let projecting = (s.drag_active || s.drag_landing) && !s.drag_candidate_id.is_empty();
+    var order = Vec::[usize].new();
+    defer (move order).dispose();
+    var src_idx: usize = s.tabs.len();
+    if projecting {
+        src_idx = s.find_tab_index(s.drag_candidate_id.as_slice()) ?? s.tabs.len();
+        if src_idx < s.tabs.len() && s.drag_drop_mode != 0u8 && !s.drag_drop_target_id.is_empty() && !s.drag_landing_cancel {
+            if let Some(tgt_idx) = s.find_tab_index(s.drag_drop_target_id.as_slice()) {
+                let _ = project_tab_move(s, src_idx, tgt_idx, s.drag_drop_mode, inout order);
+            } else {
+                for oi in 0usize..s.tabs.len() { let _ = order.push(oi); }
+            }
+        } else {
+            for oi in 0usize..s.tabs.len() { let _ = order.push(oi); }
+        }
+    } else {
+        for oi in 0usize..s.tabs.len() { let _ = order.push(oi); }
+    }
+
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: g.tabs.x, y: g.tabs.y }),
+        width: w, height: h,
+        bg_rgba: p.bg,
+        clip: true,
+        ..default
+    });
+
+    // Scrollable wrapped tab list region (scrolls vertically if rows exceed max cap)
+    let scroll_y = match f.scroll_position(s.t.tab_list_scroll) { Some(sp) => sp.offset, None => 0.0f32 };
+    try f.scroll_begin(s.t.tab_list_scroll, UiStyle {
+        absolute: Some(Point { x: 6.0f32, y: 0.0f32 }),
+        width: list_w, height: h,
+        padding: Some(pad(4.0f32, 0.0f32, 4.0f32, 0.0f32)),
+        overlay_scrollbar: true,
+        scrollbar_rgba: None,
+        ..default
+    });
+
+    // Compute total wrapped height first for absolute row canvas inside scroll
+    var sim_x = 0.0f32;
+    var sim_y = 0.0f32;
+    for oi in 0usize..order.len() {
+        let i = order.as_slice()[oi];
+        if !s.tabs.at[i].pinned { continue; }
+        let iw = 40.0f32;
+        if sim_x > 0.0f32 && sim_x + item_gap + iw > list_w { sim_x = iw; sim_y = sim_y + row_h + row_gap; }
+        else { sim_x = if sim_x > 0.0f32 { sim_x + item_gap + iw } else { iw }; }
+    }
+    for oi in 0usize..order.len() {
+        let i = order.as_slice()[oi];
+        if s.tabs.at[i].pinned { continue; }
+        var iw = 200.0f32;
+        if let Some(si) = s.split_index_for_tab(i) {
+            if str_eq(s.splits.at[si].second_tab_id.as_slice(), s.tabs.at[i].id.as_slice()) { continue; }
+            iw = 400.0f32;
+        }
+        if sim_x > 0.0f32 && sim_x + item_gap + iw > list_w { sim_x = iw; sim_y = sim_y + row_h + row_gap; }
+        else { sim_x = if sim_x > 0.0f32 { sim_x + item_gap + iw } else { iw }; }
+    }
+    let canvas_h = sim_y + row_h;
+
+    try f.begin_styled(UiStyle { width: list_w, height: canvas_h, ..default });
+    let slot_bg = if p.dark { 0xffffff14u32 } else { 0x0000000du32 };
+    var rx = 0.0f32;
+    var ry = 0.0f32;
+
+    // Pinned wrapped tabs (40x34, radius 7px, active p.raised)
+    for oi in 0usize..order.len() {
+        let i = order.as_slice()[oi];
+        if !s.tabs.at[i].pinned { continue; }
+        let iw = 40.0f32;
+        if rx > 0.0f32 && rx + item_gap + iw > list_w { rx = 0.0f32; ry = ry + row_h + row_gap; }
+        else if rx > 0.0f32 { rx = rx + item_gap; }
+        let active = str_eq(s.tabs.at[i].id.as_slice(), s.active_tab_id.as_slice());
+        let abs_x = g.tabs.x + 6.0f32 + rx;
+        let abs_y = g.tabs.y + 4.0f32 + ry - scroll_y;
+        if !projecting { s.tabs.at[i].rect = Rect { x: abs_x, y: abs_y, width: iw, height: row_h }; }
+        s.tabs.at[i].visual_x = abs_x; s.tabs.at[i].visual_y = abs_y; s.tabs.at[i].visual_w = iw;
+        if projecting && i == src_idx {
+            s.drag_slot_rect = Rect { x: abs_x, y: abs_y, width: iw, height: row_h };
+            try f.begin_styled(UiStyle {
+                absolute: Some(Point { x: rx, y: ry }), width: iw, height: row_h, radius: 7.0f32,
+                bg_rgba: slot_bg, border_rgba: p.line, border_width: 1.0f32, ..default
+            });
+            try f.end();
+        } else {
+            try f.hover_button_begin(s.tabs.at[i].tab_target, s.tabs.at[i].title.as_slice(), UiStyle {
+                absolute: Some(Point { x: rx, y: ry }),
+                width: iw, height: row_h, radius: 7.0f32, align: 1u8, justify: 1u8,
+                bg_rgba: if active { p.raised } else { 0u32 },
+                focus_rgba: Some(p.accent), focus_width: 1.5f32,
+                hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
+            }, if active { p.raised } else { p.tab_hover }, p.hover);
+            let drawn = try s.icons.draw_dynamic(f, s.tabs.at[i].favicon_key, 16.0f32, 2.0f32);
+            if !drawn { try s.icons.draw(f, ICON_FILE, 16.0f32, p.muted); }
+            try f.end();
+        }
+        rx = rx + iw;
+    }
+
+    // Regular & split wrapped tabs (200x34 or 400x34 split pair, radius 7px, active p.panel)
+    for oi in 0usize..order.len() {
+        let i = order.as_slice()[oi];
+        if s.tabs.at[i].pinned { continue; }
+        var split_second: Option[usize] = None;
+        if let Some(si) = s.split_index_for_tab(i) {
+            if str_eq(s.splits.at[si].second_tab_id.as_slice(), s.tabs.at[i].id.as_slice()) { continue; }
+            split_second = s.find_tab_index(s.splits.at[si].second_tab_id.as_slice());
+        }
+        let iw = if split_second != None { 400.0f32 } else { 200.0f32 };
+        if rx > 0.0f32 && rx + item_gap + iw > list_w { rx = 0.0f32; ry = ry + row_h + row_gap; }
+        else if rx > 0.0f32 { rx = rx + item_gap; }
+
+        if let Some(j) = split_second {
+            let act_i = str_eq(s.tabs.at[i].id.as_slice(), s.active_tab_id.as_slice());
+            let act_j = str_eq(s.tabs.at[j].id.as_slice(), s.active_tab_id.as_slice());
+            let abs_x = g.tabs.x + 6.0f32 + rx;
+            let abs_y = g.tabs.y + 4.0f32 + ry - scroll_y;
+            if !projecting {
+                s.tabs.at[i].rect = Rect { x: abs_x, y: abs_y, width: 200.0f32, height: row_h };
+                s.tabs.at[j].rect = Rect { x: abs_x + 200.0f32, y: abs_y, width: 200.0f32, height: row_h };
+            }
+            s.tabs.at[i].visual_x = abs_x; s.tabs.at[i].visual_y = abs_y; s.tabs.at[i].visual_w = 200.0f32;
+            s.tabs.at[j].visual_x = abs_x + 200.0f32; s.tabs.at[j].visual_y = abs_y; s.tabs.at[j].visual_w = 200.0f32;
+            try f.begin_styled(UiStyle {
+                absolute: Some(Point { x: rx, y: ry }), dir: 1u8, width: iw, height: row_h, radius: 7.0f32,
+                bg_rgba: if act_i || act_j { p.panel } else { 0u32 },
+                border_rgba: p.line, border_width: 1.0f32, clip: true, ..default
+            });
+            try f.hover_group_begin(UiStyle {
+                dir: 1u8, width: 199.0f32, height: row_h, align: 1u8,
+                bg_rgba: if act_i { p.panel } else { 0u32 },
+                hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
+            }, if act_i { p.panel } else { p.tab_hover });
+            try render_horizontal_tab_inner(inout s, f, p, i, row_h, act_i, true);
+            try f.end();
+            try f.begin_styled(UiStyle { width: 1.0f32, height: row_h, bg_rgba: p.line, ..default }); try f.end();
+            try f.hover_group_begin(UiStyle {
+                dir: 1u8, width: 199.0f32, height: row_h, align: 1u8,
+                bg_rgba: if act_j { p.panel } else { 0u32 },
+                hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
+            }, if act_j { p.panel } else { p.tab_hover });
+            try render_horizontal_tab_inner(inout s, f, p, j, row_h, act_j, true);
+            try f.end();
+            try f.end();
+        } else {
+            let active = str_eq(s.tabs.at[i].id.as_slice(), s.active_tab_id.as_slice());
+            let abs_x = g.tabs.x + 6.0f32 + rx;
+            let abs_y = g.tabs.y + 4.0f32 + ry - scroll_y;
+            if !projecting { s.tabs.at[i].rect = Rect { x: abs_x, y: abs_y, width: iw, height: row_h }; }
+            s.tabs.at[i].visual_x = abs_x; s.tabs.at[i].visual_y = abs_y; s.tabs.at[i].visual_w = iw;
+            if projecting && i == src_idx {
+                s.drag_slot_rect = Rect { x: abs_x, y: abs_y, width: iw, height: row_h };
+                try f.begin_styled(UiStyle {
+                    absolute: Some(Point { x: rx, y: ry }), width: iw, height: row_h, radius: 7.0f32,
+                    bg_rgba: slot_bg, border_rgba: p.line, border_width: 1.0f32, ..default
+                });
+                try f.end();
+            } else {
+                try f.hover_group_begin(UiStyle {
+                    absolute: Some(Point { x: rx, y: ry }),
+                    dir: 1u8, width: iw, height: row_h, align: 1u8, radius: 7.0f32,
+                    bg_rgba: if active { p.panel } else { 0u32 },
+                    hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
+                }, if active { p.panel } else { p.tab_hover });
+                try render_horizontal_tab_inner(inout s, f, p, i, row_h, active, true);
+                try f.end();
+            }
+        }
+        rx = rx + iw;
+    }
+    try f.end(); // canvas
+    try f.scroll_end();
+
+    // '+' new tab button, workspace switcher, and optional CSD
+    try f.hover_button_begin(s.t.new_tab_btn, "New tab", UiStyle {
+        absolute: Some(Point { x: plus_x, y: 7.0f32 }),
+        width: 28.0f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8,
+        focus_rgba: Some(p.accent), focus_width: 1.5f32,
+        hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
+    }, p.raised, p.hover);
+    try s.icons.draw(f, ICON_PLUS, 16.0f32, p.muted);
+    try f.end();
+
+    if has_ws {
+        var ws_idx: usize = 0usize;
+        for wi in 0usize..s.workspaces.len() {
+            if str_eq(s.workspaces.at[wi].id.as_slice(), s.active_workspace_id.as_slice()) { ws_idx = wi; break; }
+        }
+        let ws_col = workspace_tone(s.workspaces.at[ws_idx].color.as_slice());
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: ws_x - 5.0f32, y: 14.0f32 }),
+            width: 1.0f32, height: 14.0f32, bg_rgba: p.line, ..default
+        });
+        try f.end();
+        try f.hover_button_begin(s.t.workspace_btn, s.workspaces.at[ws_idx].name.as_slice(), UiStyle {
+            absolute: Some(Point { x: ws_x, y: 6.0f32 }),
+            dir: 1u8, width: ws_w, height: 30.0f32, align: 1u8, gap: 8.0f32, pad_x: 9.0f32, radius: RADIUS_ITEM,
+            bg_rgba: if s.panel == PANEL_WORKSPACES { p.raised } else { 0u32 },
+            focus_rgba: Some(p.accent), focus_width: 1.5f32,
+            hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
+        }, p.raised, p.hover);
+        try s.icons.draw(f, ICON_LAYERS, 16.0f32, ws_col);
+        try f.label_styled(s.workspaces.at[ws_idx].name.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 13.0f32, font_weight: Some(FontWeight.Medium), flex_grow: 1.0f32, ellipsis: true, ..default });
+        try s.icons.draw(f, ICON_CHEVRON_DOWN, 14.0f32, p.muted);
+        try f.end();
+    }
+    if has_csd {
+        try f.begin_styled(UiStyle { absolute: Some(Point { x: csd_x, y: 5.0f32 }), ..default });
+        try render_csd_strip(f, s, p);
+        try f.end();
+    }
+    // 1px bottom border separating wrapped tabs from navigation bar
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: 0.0f32, y: h - 1.0f32 }),
+        width: w, height: 1.0f32, bg_rgba: p.line, ..default
+    });
+    try f.end();
+    try f.end();
+    return Ok(());
+}
+
+fn render_horizontal_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeom, now_ns: u64) -> Result[(), UiError] can(Alloc, Ffi) {
+    if s.wrap_tabs {
+        return render_horizontal_wrapped_tabs(inout s, f, p, g, now_ns);
+    }
+
+    let w = g.tabs.width;
+    let h = CLASSIC_TAB_HEIGHT; // 38px (tabs.css:407, 492-506)
+    let tab_top = 0.5f32;       // chrome.ts:180 observeContour(..., () => tabs.clientHeight - 0.5, 0.5)
+    let tab_h = h;              // 38px full tab height
     let (l_fillet_k, r_fillet_k) = ensure_contour_fillets(inout s, p);
 
     // Build projected tab order when dragging/landing
@@ -2616,22 +3222,58 @@ fn render_horizontal_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeG
         for oi in 0usize..s.tabs.len() { let _ = order.push(oi); }
     }
 
-    // Calculate regular tab width (max 200px, min 112px)
+    // Right controls geometry
+    var right_x = w - 4.0f32;
+    let has_csd = s.win_client_frame;
+    let has_ws = s.workspaces.len() > 0usize;
+    let ws_w = 122.0f32;
+    if has_csd { right_x = right_x - 88.0f32; }
+    let csd_x = right_x;
+    if has_ws { right_x = right_x - ws_w - 8.0f32; }
+    let ws_x = right_x + 4.0f32;
+
+    // Clipped tab-list viewport [list_left, list_right] matching tabs.css:470, 493
+    let list_left = 4.0f32;
+    let list_right = if right_x > list_left + 80.0f32 { right_x - 36.0f32 } else { w - 40.0f32 };
+    let view_w = if list_right > list_left { list_right - list_left } else { 80.0f32 };
+
+    // Count pinned tabs, regular units & split panes (1 unit = tab_w, split unit = tab_w * 2)
     var pin_count = 0usize;
-    var reg_count = 0usize;
-    for i in 0usize..s.tabs.len() {
-        if s.tabs.at[i].pinned { pin_count = pin_count + 1usize; } else { reg_count = reg_count + 1usize; }
+    var reg_slots = 0usize;
+    var reg_units = 0usize;
+    for oi in 0usize..order.len() {
+        let i = order.as_slice()[oi];
+        if s.tabs.at[i].pinned {
+            pin_count = pin_count + 1usize;
+        } else {
+            var skip_second = false;
+            var is_split = false;
+            if !projecting {
+                if let Some(si) = s.split_index_for_tab(i) {
+                    if str_eq(s.splits.at[si].second_tab_id.as_slice(), s.tabs.at[i].id.as_slice()) {
+                        skip_second = true;
+                    } else if s.find_tab_index(s.splits.at[si].second_tab_id.as_slice()) != None {
+                        is_split = true;
+                    }
+                }
+            }
+            if !skip_second {
+                reg_units = reg_units + 1usize;
+                reg_slots = reg_slots + (if is_split { 2usize } else { 1usize });
+            }
+        }
     }
-    let reserved = (pin_count as f32) * 44.0f32 + 44.0f32 + (if s.workspaces.len() > 0usize { 128.0f32 } else { 0.0f32 }) + (if s.win_client_frame { 96.0f32 } else { 0.0f32 });
-    let avail = if w > reserved + 24.0f32 { w - reserved - 24.0f32 } else { 200.0f32 };
-    let raw_tw = if reg_count > 0usize { (avail - ((reg_count - 1usize) as f32) * 4.0f32) / (reg_count as f32) } else { 200.0f32 };
+    let pin_w = if pin_count > 0usize { (pin_count as f32) * 44.0f32 + 4.0f32 } else { 0.0f32 };
+    let avail_for_reg = if view_w > pin_w + 16.0f32 { view_w - pin_w - 11.0f32 } else { 112.0f32 };
+    let gaps_w = if reg_units > 1usize { ((reg_units - 1usize) as f32) * 4.0f32 } else { 0.0f32 };
+    let raw_tw = if reg_slots > 0usize { (avail_for_reg - gaps_w) / (reg_slots as f32) } else { 200.0f32 };
     let tab_w = if raw_tw > 200.0f32 { 200.0f32 } else if raw_tw < 112.0f32 { 112.0f32 } else { raw_tw };
 
-    // Pre-pass: compute exact strip-local X coordinates & locate active tab for connected contour + 240ms glide
+    // Pre-pass: compute unscrolled viewport-local X coordinates & locate active contour target (supports split-tab!)
     var has_active_contour = false;
-    var target_cx = 12.0f32;
+    var target_cx = 8.0f32;
     var target_cw = tab_w;
-    var scan_x = 12.0f32;
+    var scan_x = 8.0f32;
     for oi in 0usize..order.len() {
         let i = order.as_slice()[oi];
         if !s.tabs.at[i].pinned { continue; }
@@ -2639,15 +3281,55 @@ fn render_horizontal_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeG
         if active { has_active_contour = true; target_cx = scan_x; target_cw = 40.0f32; }
         scan_x = scan_x + 44.0f32;
     }
+    if pin_count > 0usize { scan_x = scan_x + 4.0f32; }
     for oi in 0usize..order.len() {
         let i = order.as_slice()[oi];
         if s.tabs.at[i].pinned { continue; }
-        let active = str_eq(s.tabs.at[i].id.as_slice(), s.active_tab_id.as_slice());
-        if active { has_active_contour = true; target_cx = scan_x; target_cw = tab_w; }
-        scan_x = scan_x + tab_w + 4.0f32;
+        var split_second: Option[usize] = None;
+        if !projecting {
+            if let Some(si) = s.split_index_for_tab(i) {
+                if str_eq(s.splits.at[si].second_tab_id.as_slice(), s.tabs.at[i].id.as_slice()) { continue; }
+                split_second = s.find_tab_index(s.splits.at[si].second_tab_id.as_slice());
+            }
+        }
+        if let Some(j) = split_second {
+            let uw = tab_w * 2.0f32;
+            let active = str_eq(s.tabs.at[i].id.as_slice(), s.active_tab_id.as_slice())
+                || str_eq(s.tabs.at[j].id.as_slice(), s.active_tab_id.as_slice());
+            if active { has_active_contour = true; target_cx = scan_x; target_cw = uw; }
+            scan_x = scan_x + uw + 4.0f32;
+        } else {
+            let active = str_eq(s.tabs.at[i].id.as_slice(), s.active_tab_id.as_slice());
+            if active { has_active_contour = true; target_cx = scan_x; target_cw = tab_w; }
+            scan_x = scan_x + tab_w + 4.0f32;
+        }
+    }
+    let total_w = scan_x + 3.0f32;
+    let max_scroll_x = if total_w > view_w + 1.0f32 { total_w - view_w } else { 0.0f32 };
+    s.horiz_max_scroll_x = max_scroll_x;
+    if s.horiz_scroll_x > max_scroll_x { s.horiz_scroll_x = max_scroll_x; }
+    if s.horiz_scroll_x < 0.0f32 { s.horiz_scroll_x = 0.0f32; }
+
+    // Auto-reveal active tab when active tab changes (scroll-padding: 38px)
+    if s.want_reveal_active_tab && has_active_contour && max_scroll_x > 0.5f32 {
+        s.want_reveal_active_tab = false;
+        let pad_x = 38.0f32;
+        if target_cx - pad_x < s.horiz_scroll_x {
+            let ns = target_cx - pad_x;
+            s.horiz_scroll_x = if ns < 0.0f32 { 0.0f32 } else { ns };
+        } else if target_cx + target_cw + pad_x > s.horiz_scroll_x + view_w {
+            let ns = target_cx + target_cw + pad_x - view_w;
+            s.horiz_scroll_x = if ns > max_scroll_x { max_scroll_x } else { ns };
+        }
+    } else {
+        s.want_reveal_active_tab = false;
     }
 
-    // Advance 240ms ease-out cubic contour glide on active tab switch (1:1 with contour.ts)
+    let scx = s.horiz_scroll_x;
+    let can_scroll_left = scx > 1.0f32;
+    let can_scroll_right = max_scroll_x > 1.0f32 && scx < max_scroll_x - 1.0f32;
+
+    // Advance 240ms ease-out cubic contour glide in unscrolled coordinates (1:1 with contour.ts)
     if has_active_contour {
         if !s.contour_initialized {
             s.contour_x = target_cx;
@@ -2689,7 +3371,7 @@ fn render_horizontal_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeG
         }
     }
 
-    // Outer tab strip container (absolute child positioning for exact connected contour + FLIP)
+    // Outer tab strip container
     try f.begin_styled(UiStyle {
         absolute: Some(Point { x: g.tabs.x, y: g.tabs.y }),
         width: w, height: h,
@@ -2698,9 +3380,31 @@ fn render_horizontal_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeG
         ..default
     });
 
-    // Connected SVG-like contour behind the tabs (top=6px, r=12px, zero bottom seam, fused into nav_bg=p.tab_surface)
+    // Outer 1px baseline segments left of list_left and right of list_right (contour.ts:47-49)
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: 0.0f32, y: h - 1.0f32 }),
+        width: list_left, height: 1.0f32, bg_rgba: p.tab_line, ..default
+    });
+    try f.end();
+    if w > list_right {
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: list_right, y: h - 1.0f32 }),
+            width: w - list_right, height: 1.0f32, bg_rgba: p.tab_line, ..default
+        });
+        try f.end();
+    }
+
+    // Clipped tab viewport [list_left, list_right] containing contour + tabs + 38px overflow fades
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: list_left, y: 0.0f32 }),
+        width: view_w, height: h,
+        clip: true,
+        ..default
+    });
+
+    // Connected SVG-like contour behind tabs (top=0.5px, r=12px, fused seamlessly into nav_bg=p.tab_surface)
     if has_active_contour {
-        let cx = s.contour_x;
+        let cx = s.contour_x - scx;
         let cw = s.contour_w;
         // 1. Left & right 1px baselines at y = 37px
         let left_base_w = if cx > 11.0f32 { cx - 11.0f32 } else { 0.0f32 };
@@ -2712,21 +3416,22 @@ fn render_horizontal_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeG
             try f.end();
         }
         let right_base_x = cx + cw + 11.0f32;
-        if w > right_base_x {
+        if view_w > right_base_x {
+            let rb_x = if right_base_x < 0.0f32 { 0.0f32 } else { right_base_x };
             try f.begin_styled(UiStyle {
-                absolute: Some(Point { x: right_base_x, y: h - 1.0f32 }),
-                width: w - right_base_x, height: 1.0f32, bg_rgba: p.tab_line, ..default
+                absolute: Some(Point { x: rb_x, y: h - 1.0f32 }),
+                width: view_w - rb_x, height: 1.0f32, bg_rgba: p.tab_line, ..default
             });
             try f.end();
         }
-        // 2. Top rounded cap clipped cleanly at y = 6..26 so lower side borders never bleed into fillets
+        // 2. Top rounded cap clipped cleanly at y = 0..26 (top=0.5px per chrome.ts:180)
         try f.begin_styled(UiStyle {
-            absolute: Some(Point { x: cx, y: tab_top }),
-            width: cw, height: tab_h - 12.0f32,
+            absolute: Some(Point { x: cx, y: 0.0f32 }),
+            width: cw, height: h - 12.0f32,
             clip: true, ..default
         });
         try f.begin_styled(UiStyle {
-            width: cw, height: tab_h + 2.0f32,
+            width: cw, height: h + 2.0f32,
             radii: Some(radii_top(12.0f32)),
             bg_rgba: p.tab_surface,
             border_rgba: p.tab_line,
@@ -2753,21 +3458,22 @@ fn render_horizontal_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeG
     } else {
         try f.begin_styled(UiStyle {
             absolute: Some(Point { x: 0.0f32, y: h - 1.0f32 }),
-            width: w, height: 1.0f32, bg_rgba: p.tab_line, ..default
+            width: view_w, height: 1.0f32, bg_rgba: p.tab_line, ..default
         });
         try f.end();
     }
 
     let slot_bg = if p.dark { 0xffffff14u32 } else { 0x0000000du32 };
-    var cur_x = 12.0f32;
+    var cur_x = 8.0f32;
 
-    // Pinned tabs first
+    // Pinned tabs (40x38, radii_top(12px))
     for oi in 0usize..order.len() {
         let i = order.as_slice()[oi];
         if !s.tabs.at[i].pinned { continue; }
         let active = str_eq(s.tabs.at[i].id.as_slice(), s.active_tab_id.as_slice());
-        let abs_x = g.tabs.x + cur_x;
-        let abs_y = g.tabs.y + tab_top;
+        let local_x = cur_x - scx;
+        let abs_x = g.tabs.x + list_left + local_x;
+        let abs_y = g.tabs.y;
         if !projecting {
             s.tabs.at[i].rect = Rect { x: abs_x, y: abs_y, width: 40.0f32, height: tab_h };
         }
@@ -2781,8 +3487,8 @@ fn render_horizontal_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeG
         if projecting && i == src_idx {
             s.drag_slot_rect = Rect { x: abs_x, y: abs_y, width: 40.0f32, height: tab_h };
             try f.begin_styled(UiStyle {
-                absolute: Some(Point { x: cur_x, y: tab_top }),
-                width: 40.0f32, height: tab_h, radii: Some(radii_top(10.0f32)),
+                absolute: Some(Point { x: local_x, y: tab_top }),
+                width: 40.0f32, height: tab_h - tab_top, radii: Some(radii_top(12.0f32)),
                 bg_rgba: slot_bg, border_rgba: p.line, border_width: 1.0f32, ..default
             });
             try f.end();
@@ -2790,10 +3496,11 @@ fn render_horizontal_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeG
             let hide_pin = s.pin_anim_active && s.tabs.at[i].was_pinned != s.tabs.at[i].pinned;
             if !hide_pin {
                 try f.hover_button_begin(s.tabs.at[i].tab_target, s.tabs.at[i].title.as_slice(), UiStyle {
-                    absolute: Some(Point { x: vx - g.tabs.x, y: tab_top }),
+                    absolute: Some(Point { x: vx - g.tabs.x - list_left, y: 0.0f32 }),
                     width: 40.0f32, height: tab_h, align: 1u8, justify: 1u8,
-                    radii: Some(radii_top(10.0f32)),
+                    radii: Some(radii_top(12.0f32)),
                     bg_rgba: 0u32,
+                    focus_rgba: Some(p.accent), focus_width: 1.5f32,
                     hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
                 }, if active { 0u32 } else { p.tab_hover }, if active { 0u32 } else { p.hover });
                 let drawn = try s.icons.draw_dynamic(f, s.tabs.at[i].favicon_key, 16.0f32, 2.0f32);
@@ -2803,24 +3510,81 @@ fn render_horizontal_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeG
         }
         cur_x = cur_x + 44.0f32;
     }
+    if pin_count > 0usize { cur_x = cur_x + 4.0f32; }
 
-    // Regular tabs with 14px inactive separators (hidden adjacent to active tab & during glide)
+    // Regular & split tabs (38px full height, 14px inactive dividers centered at y=12px)
     var prev_was_inactive = false;
     for oi in 0usize..order.len() {
         let i = order.as_slice()[oi];
         if s.tabs.at[i].pinned { continue; }
+        var split_second: Option[usize] = None;
+        if !projecting {
+            if let Some(si) = s.split_index_for_tab(i) {
+                if str_eq(s.splits.at[si].second_tab_id.as_slice(), s.tabs.at[i].id.as_slice()) { continue; }
+                split_second = s.find_tab_index(s.splits.at[si].second_tab_id.as_slice());
+            }
+        }
+        if let Some(j) = split_second {
+            let act_i = str_eq(s.tabs.at[i].id.as_slice(), s.active_tab_id.as_slice());
+            let act_j = str_eq(s.tabs.at[j].id.as_slice(), s.active_tab_id.as_slice());
+            let unit_active = act_i || act_j;
+            let local_x = cur_x - scx;
+            if prev_was_inactive && !unit_active && !s.contour_animating && !projecting {
+                try f.begin_styled(UiStyle {
+                    absolute: Some(Point { x: local_x - 2.0f32, y: (h - 14.0f32) * 0.5f32 }),
+                    width: 1.0f32, height: 14.0f32, bg_rgba: p.tab_line, ..default
+                });
+                try f.end();
+            }
+            prev_was_inactive = !unit_active;
+            let uw = tab_w * 2.0f32;
+            let abs_x = g.tabs.x + list_left + local_x;
+            let abs_y = g.tabs.y;
+            s.tabs.at[i].rect = Rect { x: abs_x, y: abs_y, width: tab_w, height: tab_h };
+            s.tabs.at[j].rect = Rect { x: abs_x + tab_w, y: abs_y, width: tab_w, height: tab_h };
+            s.tabs.at[i].visual_x = abs_x; s.tabs.at[i].visual_y = abs_y; s.tabs.at[i].visual_w = tab_w;
+            s.tabs.at[j].visual_x = abs_x + tab_w; s.tabs.at[j].visual_y = abs_y; s.tabs.at[j].visual_w = tab_w;
+            try f.begin_styled(UiStyle {
+                absolute: Some(Point { x: local_x, y: 0.0f32 }),
+                dir: 1u8, width: uw, height: tab_h, align: 1u8, ..default
+            });
+            try f.hover_group_begin(UiStyle {
+                dir: 1u8, width: tab_w, height: tab_h, align: 1u8,
+                hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
+            }, if act_i { 0u32 } else { p.tab_hover });
+            try render_horizontal_tab_inner(inout s, f, p, i, tab_h, act_i, false);
+            try f.end();
+            if !s.contour_animating {
+                try f.begin_styled(UiStyle {
+                    absolute: Some(Point { x: tab_w, y: (h - 14.0f32) * 0.5f32 }),
+                    width: 1.0f32, height: 14.0f32, bg_rgba: p.tab_line, ..default
+                });
+                try f.end();
+            }
+            try f.hover_group_begin(UiStyle {
+                dir: 1u8, width: tab_w, height: tab_h, align: 1u8,
+                hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
+            }, if act_j { 0u32 } else { p.tab_hover });
+            try render_horizontal_tab_inner(inout s, f, p, j, tab_h, act_j, false);
+            try f.end();
+            try f.end();
+            cur_x = cur_x + uw + 4.0f32;
+            continue;
+        }
+
         let active = str_eq(s.tabs.at[i].id.as_slice(), s.active_tab_id.as_slice());
+        let local_x = cur_x - scx;
         if prev_was_inactive && !active && !s.contour_animating && !projecting {
             try f.begin_styled(UiStyle {
-                absolute: Some(Point { x: cur_x - 2.0f32, y: tab_top + (tab_h - 14.0f32) * 0.5f32 }),
+                absolute: Some(Point { x: local_x - 2.0f32, y: (h - 14.0f32) * 0.5f32 }),
                 width: 1.0f32, height: 14.0f32, bg_rgba: p.tab_line, ..default
             });
             try f.end();
         }
         prev_was_inactive = !active;
 
-        let abs_x = g.tabs.x + cur_x;
-        let abs_y = g.tabs.y + tab_top;
+        let abs_x = g.tabs.x + list_left + local_x;
+        let abs_y = g.tabs.y;
         if !projecting {
             s.tabs.at[i].rect = Rect { x: abs_x, y: abs_y, width: tab_w, height: tab_h };
         }
@@ -2835,8 +3599,8 @@ fn render_horizontal_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeG
         if projecting && i == src_idx {
             s.drag_slot_rect = Rect { x: abs_x, y: abs_y, width: tab_w, height: tab_h };
             try f.begin_styled(UiStyle {
-                absolute: Some(Point { x: cur_x, y: tab_top }),
-                width: tab_w, height: tab_h, radii: Some(radii_top(10.0f32)),
+                absolute: Some(Point { x: local_x, y: tab_top }),
+                width: tab_w, height: tab_h - tab_top, radii: Some(radii_top(12.0f32)),
                 bg_rgba: slot_bg, border_rgba: p.line, border_width: 1.0f32, ..default
             });
             try f.end();
@@ -2845,62 +3609,101 @@ fn render_horizontal_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeG
             if !hide_pin {
                 let is_parent_hi = s.drag_active && s.drag_drop_mode == 2u8 && i == proj_parent;
                 try f.hover_group_begin(UiStyle {
-                    absolute: Some(Point { x: vx - g.tabs.x, y: tab_top }),
+                    absolute: Some(Point { x: vx - g.tabs.x - list_left, y: 0.0f32 }),
                     dir: 1u8, width: tab_w, height: tab_h, align: 1u8,
-                    radii: Some(radii_top(10.0f32)),
+                    radii: Some(radii_top(12.0f32)),
                     bg_rgba: if is_parent_hi { p.accent_soft } else { 0u32 },
                     border_rgba: if is_parent_hi { p.accent } else { 0u32 },
                     border_width: if is_parent_hi { 1.5f32 } else { 0.0f32 },
                     hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER),
                     ..default
                 }, if active { 0u32 } else { p.tab_hover });
-
-                try f.button_begin(s.tabs.at[i].tab_target, s.tabs.at[i].title.as_slice(), UiStyle {
-                    dir: 1u8, flex_grow: 1.0f32, height: tab_h, align: 1u8, gap: 8.0f32,
-                    padding: Some(pad(0.0f32, 4.0f32, 0.0f32, 10.0f32)), clip: true, ..default
-                });
-                let drawn = try s.icons.draw_dynamic(f, s.tabs.at[i].favicon_key, 16.0f32, 2.0f32);
-                if !drawn { try s.icons.draw(f, ICON_FILE, 16.0f32, p.muted); }
-                if s.tabs.at[i].title.is_empty() {
-                    try f.label_styled("New tab", UiStyle { fg_rgba: if active { p.text } else { p.muted }, font_size: 13.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
-                } else {
-                    try f.label_styled(s.tabs.at[i].title.as_slice(), UiStyle { fg_rgba: if active { p.text } else { p.muted }, font_size: 13.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
-                }
-                if s.tabs.at[i].muted { try s.icons.draw(f, ICON_VOLUME_X, 13.0f32, p.muted); }
-                else if s.tabs.at[i].audible { try s.icons.draw(f, ICON_VOLUME_2, 13.0f32, p.muted); }
-                try f.end();
-
-                try f.hover_button_begin(s.tabs.at[i].close_target, "Close tab", UiStyle {
-                    width: 22.0f32, height: 22.0f32, radius: 5.0f32, align: 1u8, justify: 1u8,
-                    hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
-                }, p.close_hover, p.hover);
-                try s.icons.draw(f, ICON_X, 13.0f32, (p.muted & 0xffffff00u32) | 0xb3u32);
-                try f.end();
-                try f.begin_styled(UiStyle { width: 6.0f32, ..default }); try f.end();
+                try render_horizontal_tab_inner(inout s, f, p, i, tab_h, active, false);
                 try f.end();
             }
         }
         cur_x = cur_x + tab_w + 4.0f32;
     }
 
-    // '+' new tab button aligned with tabs
+    // 38px horizontal overflow edge fades (tabs.css:22-35)
+    let fade_solid = ColorRgba.from_srgb(p.tab_bg);
+    let fade_clear = ColorRgba.from_srgb(p.tab_bg & 0xffffff00u32);
+    if can_scroll_left {
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: 0.0f32, y: 0.0f32 }),
+            width: 38.0f32, height: h - 1.0f32,
+            gradient: Some(GradientSpec {
+                start: Point { x: 0.0f32, y: 0.0f32 },
+                end: Point { x: 38.0f32, y: 0.0f32 },
+                start_color: fade_solid,
+                end_color: fade_clear,
+            }),
+            ..default
+        });
+        try f.end();
+    }
+    if can_scroll_right {
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: view_w - 38.0f32, y: 0.0f32 }),
+            width: 38.0f32, height: h - 1.0f32,
+            gradient: Some(GradientSpec {
+                start: Point { x: 0.0f32, y: 0.0f32 },
+                end: Point { x: 38.0f32, y: 0.0f32 },
+                start_color: fade_clear,
+                end_color: fade_solid,
+            }),
+            ..default
+        });
+        try f.end();
+    }
+
+    try f.end(); // clipped tab viewport
+
+    // Floating '<' / '>' overflow scroll controls (tabs.css:37-91)
+    if can_scroll_left {
+        try f.hover_button_begin(s.t.tab_scroll_left, "Scroll tabs left", UiStyle {
+            absolute: Some(Point { x: list_left + 4.0f32, y: 5.0f32 }),
+            width: 28.0f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8,
+            bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+            shadow: Some(p.shadow_popover),
+            focus_rgba: Some(p.accent), focus_width: 1.5f32,
+            hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
+        }, p.raised, p.hover);
+        try s.icons.draw(f, ICON_CHEVRON_LEFT, 16.0f32, p.text);
+        try f.end();
+    }
+    if can_scroll_right {
+        try f.hover_button_begin(s.t.tab_scroll_right, "Scroll tabs right", UiStyle {
+            absolute: Some(Point { x: list_right - 32.0f32, y: 5.0f32 }),
+            width: 28.0f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8,
+            bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+            shadow: Some(p.shadow_popover),
+            focus_rgba: Some(p.accent), focus_width: 1.5f32,
+            hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
+        }, p.raised, p.hover);
+        try s.icons.draw(f, ICON_CHEVRON_RIGHT, 16.0f32, p.text);
+        try f.end();
+    }
+
+    // '+' new tab button aligned vertically at y=5px (28x28 centered in 38px)
+    let natural_plus_x = list_left + cur_x + 2.0f32;
+    let clamped_plus_x = if natural_plus_x > list_right + 4.0f32 { list_right + 4.0f32 } else { natural_plus_x };
     try f.hover_button_begin(s.t.new_tab_btn, "New tab", UiStyle {
-        absolute: Some(Point { x: cur_x + 4.0f32, y: tab_top + 2.0f32 }),
+        absolute: Some(Point { x: clamped_plus_x, y: 5.0f32 }),
         width: 28.0f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8,
+        focus_rgba: Some(p.accent), focus_width: 1.5f32,
         hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
     }, p.raised, p.hover);
     try s.icons.draw(f, ICON_PLUS, 16.0f32, p.muted);
     try f.end();
 
     // Right-aligned workspace switcher & CSD controls
-    var right_x = w - 6.0f32;
-    if s.win_client_frame {
-        right_x = right_x - 88.0f32;
-        try f.begin_styled(UiStyle { absolute: Some(Point { x: right_x, y: 3.0f32 }), ..default });
+    if has_csd {
+        try f.begin_styled(UiStyle { absolute: Some(Point { x: csd_x, y: 3.0f32 }), ..default });
         try render_csd_strip(f, s, p);
         try f.end();
     }
-    if s.workspaces.len() > 0usize {
+    if has_ws {
         var ws_idx: usize = 0usize;
         for wi in 0usize..s.workspaces.len() {
             if str_eq(s.workspaces.at[wi].id.as_slice(), s.active_workspace_id.as_slice()) {
@@ -2909,17 +3712,16 @@ fn render_horizontal_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeG
             }
         }
         let ws_col = workspace_tone(s.workspaces.at[ws_idx].color.as_slice());
-        let ws_w = 122.0f32;
-        let ws_x = if right_x > ws_w + 8.0f32 { right_x - ws_w } else { cur_x + 40.0f32 };
         try f.begin_styled(UiStyle {
-            absolute: Some(Point { x: ws_x - 5.0f32, y: tab_top + (tab_h - 14.0f32) * 0.5f32 }),
+            absolute: Some(Point { x: ws_x - 5.0f32, y: (h - 14.0f32) * 0.5f32 }),
             width: 1.0f32, height: 14.0f32, bg_rgba: p.tab_line, ..default
         });
         try f.end();
         try f.hover_button_begin(s.t.workspace_btn, s.workspaces.at[ws_idx].name.as_slice(), UiStyle {
-            absolute: Some(Point { x: ws_x, y: tab_top + 1.0f32 }),
+            absolute: Some(Point { x: ws_x, y: 4.0f32 }),
             dir: 1u8, width: ws_w, height: 30.0f32, align: 1u8, gap: 8.0f32, pad_x: 9.0f32, radius: RADIUS_ITEM,
             bg_rgba: if s.panel == PANEL_WORKSPACES { p.raised } else { 0u32 },
+            focus_rgba: Some(p.accent), focus_width: 1.5f32,
             hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
         }, p.raised, p.hover);
         try s.icons.draw(f, ICON_LAYERS, 16.0f32, ws_col);

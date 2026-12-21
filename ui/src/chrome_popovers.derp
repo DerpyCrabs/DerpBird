@@ -961,6 +961,9 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
                 try draw_hr(f, p);
                 try draw_menu_check_row(f, s, p, s.t.lay_left, "Tabs on left", !s.side_right);
                 try draw_menu_check_row(f, s, p, s.t.lay_right, "Tabs on right", s.side_right);
+            } else {
+                try draw_hr(f, p);
+                try draw_menu_check_row(f, s, p, s.t.lay_wrap_tabs, "Wrap tabs", s.wrap_tabs);
             }
             if s.preset == PRESET_SIDEBAR {
                 try draw_hr(f, p);
