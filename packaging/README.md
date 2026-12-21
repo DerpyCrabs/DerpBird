@@ -2,7 +2,7 @@
 
 Run `makepkg -si` from this checkout with its initialized Ladybird submodule,
 Bun, and the engine build prerequisites installed (see the project build docs).
-The UI currently also uses EffectWeb 0.16.1 from npm and the adjacent DerpDesign workspace. This is a local workspace PKGBUILD, not an AUR source release.
+The UI uses EffectWeb from npm. This is a local workspace PKGBUILD, not an AUR source release.
 
 To package an already built and verified engine without rebuilding it:
 
