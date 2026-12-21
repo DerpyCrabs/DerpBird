@@ -752,6 +752,42 @@ fn smoke_devtools() can(Alloc, Ffi, Block, Panic) {
         assert(derpbird_ui_update(ptr) == 1u8);
         assert((*h).devtools.at[0].st.requests.len() == 502usize);
 
+        // Positive wheel dy scrolls Network list DOWN (matching Ladybird WheelInput.cpp sign)
+        derpbird_ui_pointer_wheel(ptr, 120.0f32, 200.0f32, 0.0f32, 260.0f32, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        // Click row at top of list (y=142) after scrolling down -> must NOT be r1 or r2!
+        derpbird_ui_pointer_button(ptr, 120.0f32, 142.0f32, 0u32, 1u8, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        derpbird_ui_pointer_button(ptr, 120.0f32, 142.0f32, 0u32, 0u8, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        assert((*h).devtools.at[0].st.selected_req_id.as_slice() != "r1" && (*h).devtools.at[0].st.selected_req_id.as_slice() != "r2");
+
+        // Stress test: 2000 DOM nodes must NOT squash rows; wheel scrolls down cleanly
+        (*h).devtools.at[0].st.panel = 0u8;
+        var dom_big = StrBuf.new();
+        defer (move dom_big).dispose();
+        let _ = dom_big.push_slice("{\"nodeId\":\"2\",\"dom\":{\"id\":1,\"type\":\"document\",\"name\":\"#document\",\"children\":[{\"id\":2,\"type\":\"element\",\"name\":\"div\",\"children\":[");
+        for i in 0usize..2000usize {
+            if i > 0usize { let _ = dom_big.push_slice(","); }
+            let _ = dom_big.push_slice("{\"id\":");
+            let _ = dom_big.push_u64((i + 10usize) as u64);
+            let _ = dom_big.push_slice(",\"type\":\"element\",\"name\":\"li\",\"attributes\":{\"class\":\"row-item\"}}");
+        }
+        let _ = dom_big.push_slice("]}]}}");
+        let dsl = dom_big.as_slice();
+        assert(derpbird_ui_push_json(ptr, PUSH_DT_PACKET, raw_ptr(dsl[0]), dsl.len()) == 0i32);
+        assert(derpbird_ui_update(ptr) == 1u8);
+        assert((*h).devtools.at[0].st.elements.len() == 2002usize);
+        // Wheel scroll DOWN on DOM tree
+        derpbird_ui_pointer_wheel(ptr, 120.0f32, 200.0f32, 0.0f32, 280.0f32, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        // Click a scrolled DOM row and verify selection moves past index 10
+        derpbird_ui_pointer_button(ptr, 120.0f32, 138.0f32, 0u32, 1u8, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        derpbird_ui_pointer_button(ptr, 120.0f32, 138.0f32, 0u32, 0u8, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        assert((*h).devtools.at[0].st.selected_elem_idx >= 10usize);
+
         // Switch through Console and Sources panels too
         (*h).devtools.at[0].st.panel = 1u8;
         (*h).dirty_state = true;
@@ -759,6 +795,86 @@ fn smoke_devtools() can(Alloc, Ffi, Block, Panic) {
         (*h).devtools.at[0].st.panel = 2u8;
         (*h).dirty_state = true;
         assert(derpbird_ui_update(ptr) == 1u8);
+
+        derpbird_ui_destroy(ptr);
+    }
+}
+
+@test
+fn smoke_menu_submenu_and_scroll() can(Alloc, Ffi, Block, Panic) {
+    trust(RawPtr) {
+        let ptr = derpbird_ui_create(UI_KIND_CHROME, 1280.0f32, 800.0f32, 1.6f32);
+        assert(!ptr_is_null(ptr));
+        // Build snapshot with 40 tabs (to test vertical tab wheel scroll) + windows + long recent closed URL
+        var snap = StrBuf.new();
+        defer (move snap).dispose();
+        let _ = snap.push_slice("{\"version\":1,\"revision\":1,\"activeTabId\":\"t0\",\"preferences\":{\"layout\":\"vertical\",\"theme\":\"dark\",\"sidebarWidth\":196,\"chromeLayout\":{\"preset\":\"sidebar\",\"side\":\"left\",\"address\":\"top\",\"autoHide\":false}},\"window\":{\"id\":\"w1\",\"name\":\"main\",\"canName\":true,\"primary\":true,\"open\":[{\"id\":\"w2\",\"name\":\"left\",\"current\":false},{\"id\":\"w1\",\"name\":\"main\",\"current\":true}],\"closedNamed\":[{\"id\":\"w3\",\"name\":\"right\"}],\"recentClosed\":[{\"id\":\"w4\",\"title\":\"gitlab.gitlab.bcs.ru/SP/sp-front-v2/-/merge_requests/3924/diffs\"}]},\"tabs\":[");
+        for i in 0usize..40usize {
+            if i > 0usize { let _ = snap.push_slice(","); }
+            let _ = snap.push_slice("{\"id\":\"t");
+            let _ = snap.push_u64(i as u64);
+            let _ = snap.push_slice("\",\"url\":\"http://127.0.0.1/page/");
+            let _ = snap.push_u64(i as u64);
+            let _ = snap.push_slice("\",\"title\":\"Tab ");
+            let _ = snap.push_u64(i as u64);
+            let _ = snap.push_slice("\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false}");
+        }
+        let _ = snap.push_slice("],\"workspaces\":{\"active\":\"default\",\"items\":[{\"id\":\"default\",\"name\":\"Default\",\"icon\":\"search\",\"color\":\"sage\"}]}}");
+        let ssl = snap.as_slice();
+        assert(derpbird_ui_push_json(ptr, PUSH_SNAPSHOT, raw_ptr(ssl[0]), ssl.len()) == 0i32);
+        assert(derpbird_ui_update(ptr) == 1u8);
+        let h = ptr as *mut UiHost;
+
+        // 1. Test vertical tab scroll speed & sign: positive dy=+120px (1 mouse notch down) scrolls tabs down
+        let y0_before = (*h).chrome.at[0].st.tabs.at[0].rect.y;
+        derpbird_ui_pointer_wheel(ptr, 90.0f32, 220.0f32, 0.0f32, 120.0f32, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        let y0_after = (*h).chrome.at[0].st.tabs.at[0].rect.y;
+        assert(y0_after < y0_before - 100.0f32); // scrolled down by ~120px!
+
+        // 2. Open Browser Menu
+        (*h).chrome.at[0].st.panel = 1u8; // PANEL_MENU
+        (*h).dirty_state = true;
+        assert(derpbird_ui_update(ptr) == 1u8);
+        assert((*h).chrome.at[0].st.submenu == 0u8);
+
+        // 3. Hover "Windows" row (mx = 1280 - 280 - 6 = 994, my = 42, row 3 => y ≈ 42 + 6 + 3*32 + 16 = 160)
+        // Must NOT open immediately at t=0, only sets hover_submenu_pending and schedules timer!
+        derpbird_ui_pointer_move(ptr, 1100.0f32, 160.0f32, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        assert((*h).chrome.at[0].st.submenu == 0u8);
+        assert((*h).chrome.at[0].st.hover_submenu_pending == 1u8);
+        var info = zero_info();
+        derpbird_ui_info(ptr, raw_mut(inout info));
+        assert(info.next_timer_ms > 0i32);
+
+        // Simulate 200ms elapsed -> timer opens submenu
+        (*h).chrome.at[0].st.hover_submenu_start_ns = (*h).chrome.at[0].st.hover_submenu_start_ns - 200000000u64;
+        derpbird_ui_tick(ptr);
+        let _ = derpbird_ui_update(ptr);
+        assert((*h).chrome.at[0].st.submenu == 1u8);
+
+        // 4. Move pointer across the 4px bridge (mx - 2 = 992, y = 160) into submenu -> submenu MUST stay open!
+        derpbird_ui_pointer_move(ptr, 992.0f32, 160.0f32, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        assert((*h).chrome.at[0].st.submenu == 1u8);
+
+        // 5. Move pointer onto sibling main-menu row "Find in page" (y ≈ 42 + 6 + 5*32 + 11 + 34 + 16 = 269) -> submenu MUST close immediately!
+        derpbird_ui_pointer_move(ptr, 1100.0f32, 269.0f32, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        assert((*h).chrome.at[0].st.submenu == 0u8);
+
+        // 6. Click on divider / non-button area INSIDE menu (y ≈ 42 + 6 + 5*32 + 5 = 213) -> menu MUST stay open!
+        derpbird_ui_pointer_button(ptr, 1100.0f32, 213.0f32, 0u32, 1u8, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        derpbird_ui_pointer_button(ptr, 1100.0f32, 213.0f32, 0u32, 0u8, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        assert((*h).chrome.at[0].st.panel == 1u8);
+
+        // 7. Click OUTSIDE menu (over tabs sidebar at x=90, y=220) -> menu MUST close immediately!
+        derpbird_ui_pointer_button(ptr, 90.0f32, 220.0f32, 0u32, 1u8, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        assert((*h).chrome.at[0].st.panel == 0u8);
 
         derpbird_ui_destroy(ptr);
     }

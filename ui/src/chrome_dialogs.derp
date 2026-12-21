@@ -177,7 +177,7 @@ pub fn render_dialogs(inout s: ChromeState, f: Frame, p: Palette) -> Result[(), 
         // Permission choices
         if is_perm {
             try f.begin_styled(UiStyle {
-                bg_rgba: p.bg, border_rgba: p.line, border_width: 1.0f32, radius: 12.0f32,
+                align: 3u8, bg_rgba: p.bg, border_rgba: p.line, border_width: 1.0f32, radius: 12.0f32,
                 pad_x: 5.0f32, pad_y: 5.0f32, gap: 2.0f32, ..default
             });
             if s.dlg_once {

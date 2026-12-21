@@ -498,6 +498,8 @@ pub struct ChromeTargets {
     pub cred_cap_cancel: Target,
     // Error toast dismiss
     pub err_dismiss: Target,
+    // Invisible backdrop behind open popovers/menus for reliable outside-click dismiss
+    pub popover_backdrop: Target,
 }
 
 fn fresh(slot: usize) -> Result[Target, UiError] {
@@ -559,6 +561,7 @@ impl ChromeTargets {
             cred_delete: try fresh(133usize), cred_confirm_del: try fresh(134usize), cred_cancel_del: try fresh(135usize),
             cred_cap_save: try fresh(136usize), cred_cap_never: try fresh(137usize), cred_cap_cancel: try fresh(138usize),
             err_dismiss: try fresh(139usize),
+            popover_backdrop: try fresh(140usize),
         });
     }
 }
@@ -638,6 +641,8 @@ pub linear struct ChromeState {
     // Active panels / context menus / popovers
     pub panel: u8,
     pub submenu: u8,
+    pub hover_submenu_pending: u8,
+    pub hover_submenu_start_ns: u64,
     pub submenu_y: f32,
     pub tab_menu_open: bool,
     pub tab_menu_tab_id: StrBuf,
@@ -777,6 +782,9 @@ pub linear struct ChromeState {
     pub viewport: Rect,
     pub overlay_count: u32,
     pub overlays: [f32; 32],
+    pub popover_box_count: u32,
+    pub popover_boxes: [f32; 32],
+    pub submenu_rect: Rect,
     pub capture_input: bool,
     pub animating_custom: bool,
     pub next_deadline_ms: i32,
@@ -803,7 +811,7 @@ impl ChromeState {
             suggestion_query_id: 0u64, suggestions: LinearVec::[SuggestionItem].new(), suggestion_sel: -1i32,
             want_focus_address: false, want_select_all_address: false, want_focus_find: false, want_select_all_find: false,
             find_open: false, find_tab_id: StrBuf.new(), find_query: StrBuf.new(), find_case_sensitive: false, find_current_match: 0u32, find_total_matches: None,
-            panel: PANEL_NONE, submenu: SUBMENU_NONE, submenu_y: 0.0f32,
+            panel: PANEL_NONE, submenu: SUBMENU_NONE, hover_submenu_pending: SUBMENU_NONE, hover_submenu_start_ns: 0u64, submenu_y: 0.0f32,
             tab_menu_open: false, tab_menu_tab_id: StrBuf.new(), tab_menu_x: 0.0f32, tab_menu_y: 0.0f32,
             chrome_menu_open: false, chrome_menu_x: 0.0f32, chrome_menu_y: 0.0f32,
             dl_action_id: StrBuf.new(), dl_action_x: 0.0f32, dl_action_y: 0.0f32,
@@ -840,7 +848,9 @@ impl ChromeState {
             contour_x: 0.0f32, contour_w: 0.0f32, contour_from_x: 0.0f32, contour_from_w: 0.0f32, contour_start_ns: 0u64, contour_initialized: false,
             last_active_tab_id: StrBuf.new(),
             viewport: Rect { x: 196.0f32, y: 40.0f32, width: if w > 196.0f32 { w - 196.0f32 } else { 1.0f32 }, height: if h > 40.0f32 { h - 40.0f32 } else { 1.0f32 } },
-            overlay_count: 0u32, overlays: [0.0f32; 32], capture_input: false, animating_custom: false, next_deadline_ms: -1i32,
+            overlay_count: 0u32, overlays: [0.0f32; 32], popover_box_count: 0u32, popover_boxes: [0.0f32; 32],
+            submenu_rect: Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 },
+            capture_input: false, animating_custom: false, next_deadline_ms: -1i32,
         });
     }
 
@@ -855,7 +865,7 @@ impl ChromeState {
             address_focused: _, address_dirty: _, address_text, address_palette_open: _, suggestion_query_id: _, suggestions, suggestion_sel: _,
             want_focus_address: _, want_select_all_address: _, want_focus_find: _, want_select_all_find: _,
             find_open: _, find_tab_id, find_query, find_case_sensitive: _, find_current_match: _, find_total_matches: _,
-            panel: _, submenu: _, submenu_y: _, tab_menu_open: _, tab_menu_tab_id, tab_menu_x: _, tab_menu_y: _,
+            panel: _, submenu: _, hover_submenu_pending: _, hover_submenu_start_ns: _, submenu_y: _, tab_menu_open: _, tab_menu_tab_id, tab_menu_x: _, tab_menu_y: _,
             chrome_menu_open: _, chrome_menu_x: _, chrome_menu_y: _, dl_action_id, dl_action_x: _, dl_action_y: _,
             proxy_busy: _, proxy_active, proxy_revision: _, proxy_profiles, proxy_has_site: _, proxy_site_host, proxy_site_profile, proxy_site_proxied: _,
             proxy_failures_open: _, proxy_failures, proxy_undo_msg, proxy_has_undo: _, proxy_error,
@@ -875,7 +885,7 @@ impl ChromeState {
             chrome_revealed: _, reveal_progress: _, reveal_from: _, reveal_to: _, reveal_anim_start_ns: _, reveal_dwell_start_ns: _, hide_grace_start_ns: _,
             pin_anim_start_ns: _, pin_anim_active: _,
             contour_x: _, contour_w: _, contour_from_x: _, contour_from_w: _, contour_start_ns: _, contour_initialized: _, last_active_tab_id,
-            viewport: _, overlay_count: _, overlays: _, capture_input: _, animating_custom: _, next_deadline_ms: _,
+            viewport: _, overlay_count: _, overlays: _, popover_box_count: _, popover_boxes: _, submenu_rect: _, capture_input: _, animating_custom: _, next_deadline_ms: _,
         } = move self;
         (move icons).dispose(); (move commands).dispose();
         (move win_id).dispose(); (move win_name).dispose();
@@ -988,6 +998,8 @@ impl ChromeState {
     pub fn close_popovers(inout self) {
         self.panel = PANEL_NONE;
         self.submenu = SUBMENU_NONE;
+        self.hover_submenu_pending = SUBMENU_NONE;
+        self.hover_submenu_start_ns = 0u64;
         self.tab_menu_open = false;
         self.chrome_menu_open = false;
         self.dl_action_id.clear();
@@ -997,7 +1009,34 @@ impl ChromeState {
 
     pub fn reset_overlays(inout self) {
         self.overlay_count = 0u32;
+        self.popover_box_count = 0u32;
+        self.submenu_rect = Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 };
         self.capture_input = false;
+    }
+
+    pub fn add_popover_box(inout self, x: f32, y: f32, w: f32, h: f32) {
+        if w <= 0.0f32 || h <= 0.0f32 || self.popover_box_count >= 8u32 { return; }
+        let base = (self.popover_box_count as usize) * 4usize;
+        self.popover_boxes[base + 0usize] = x;
+        self.popover_boxes[base + 1usize] = y;
+        self.popover_boxes[base + 2usize] = w;
+        self.popover_boxes[base + 3usize] = h;
+        self.popover_box_count = self.popover_box_count + 1u32;
+    }
+
+    pub fn point_in_popover_box(self, px: f32, py: f32) -> bool {
+        let count = self.popover_box_count as usize;
+        for i in 0usize..count {
+            let base = i * 4usize;
+            let x = self.popover_boxes[base + 0usize];
+            let y = self.popover_boxes[base + 1usize];
+            let w = self.popover_boxes[base + 2usize];
+            let h = self.popover_boxes[base + 3usize];
+            if px >= x && py >= y && px <= x + w && py <= y + h {
+                return true;
+            }
+        }
+        return false;
     }
 
     pub fn add_overlay(inout self, x: f32, y: f32, w: f32, h: f32) {

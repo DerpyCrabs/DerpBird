@@ -1467,7 +1467,7 @@ fn draw_mono(f: Frame, text: Slice[u8], color: u32, size: f32, lh: f32, fgrow: f
     var sp = Vec::[TextSpan].new();
     defer (move sp).dispose();
     let _ = sp.push(TextSpan { start: 0usize, end: text.len(), color: color, monospace: true, ..default });
-    return f.label_spans(text, sp.as_slice(), UiStyle { font_size: size, line_height: lh, flex_grow: fgrow, ..default });
+    return f.label_spans(text, sp.as_slice(), UiStyle { font_size: size, line_height: lh, flex_grow: fgrow, ellipsis: true, ..default });
 }
 
 fn draw_hline(f: Frame, rgba: u32) -> Result[(), UiError] can(Alloc, Ffi) {
@@ -1879,7 +1879,7 @@ fn render_dock_opt(s: DevToolsState, f: Frame, p: Palette, tgt: Target, lbl: Sli
 }
 
 fn render_elements_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
-    let aside_w = if s.width <= 850.0f32 { 250.0f32 } else { 310.0f32 };
+    let aside_w = if s.width <= 520.0f32 { s.width * 0.45f32 } else if s.width <= 850.0f32 { 250.0f32 } else { 310.0f32 };
     let body_h = if s.height > 34.0f32 { s.height - 34.0f32 } else { 1.0f32 };
     let tree_w = if s.width > aside_w + 80.0f32 { s.width - aside_w } else { s.width * 0.5f32 };
     let right_w = if s.width > tree_w + 1.0f32 { s.width - tree_w - 1.0f32 } else { 1.0f32 };
@@ -1896,21 +1896,22 @@ fn render_elements_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), U
     try draw_hline(f, p.line);
 
     let list_h = if body_h > 34.0f32 { body_h - 34.0f32 } else { 1.0f32 };
-    try f.scroll_begin(s.t.dom_scroll, UiStyle { height: list_h, align: 3u8, clip: true, ..default });
     if s.elements.len() == 0usize {
+        try f.scroll_begin(s.t.dom_scroll, UiStyle { height: list_h, align: 3u8, clip: true, ..default });
         try f.begin_styled(UiStyle { align: 1u8, padding: Some(pad(35.0f32, 15.0f32, 35.0f32, 15.0f32)), ..default });
         try f.label_styled("Waiting for the document…", UiStyle { fg_rgba: p.muted, font_size: 12.0f32, ..default });
         try f.end();
+        try f.scroll_end();
     } else {
         let dom_fg = if p.dark { 0xb8a7c6ffu32 } else { 0x5c3c7affu32 };
         let sel_tag_fg = if p.dark { 0x9aa59effu32 } else { 0x4b6352ffu32 };
         let row_h = 28.0f32;
         let total = s.elements.len();
-        let (v_start, v_end) = virt_window(scroll_y_of(f, s.t.dom_scroll), list_h, row_h, total);
-        if v_start > 0usize {
-            try f.begin_styled(UiStyle { height: (v_start as f32) * row_h, ..default });
-            try f.end();
-        }
+        let dom_off = scroll_y_of(f, s.t.dom_scroll);
+        let (v_start, v_end) = visible_range(dom_off, list_h, row_h, total);
+        try f.virtual_list_begin(s.t.dom_scroll, total, row_h, dom_off, UiStyle {
+            height: list_h, align: 3u8, ..default
+        });
         var row_buf = StrBuf.new();
         defer (move row_buf).dispose();
         var spans = Vec::[TextSpan].new();
@@ -1918,7 +1919,8 @@ fn render_elements_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), U
         for i in v_start..v_end {
             let tgt = s.elements.at[i].target;
             let is_sel = i == s.selected_elem_idx;
-            let pl = 12.0f32 + (s.elements.at[i].depth as f32) * 18.0f32;
+            let eff_d = if s.elements.at[i].depth > 16u32 { 16u32 } else { s.elements.at[i].depth };
+            let pl = 10.0f32 + (eff_d as f32) * 14.0f32;
             set_capped(inout row_buf, s.elements.at[i].text.as_slice(), 320usize);
             try f.hover_button_begin(tgt, row_buf.as_slice(), UiStyle {
                 dir: 1u8, height: row_h, align: 1u8, justify: 0u8,
@@ -1932,18 +1934,14 @@ fn render_elements_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), U
                 spans.clear();
                 let _ = spans.push(TextSpan { start: 0usize, end: tlen, color: p.text, monospace: true, ..default });
                 let _ = spans.push(TextSpan { start: tlen, end: row_buf.len(), color: sel_tag_fg, font_size: Some(10.0f32), ..default });
-                try f.label_spans(row_buf.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, ellipsis: true, ..default });
+                try f.label_spans(row_buf.as_slice(), spans.as_slice(), UiStyle { flex_grow: 1.0f32, font_size: 12.0f32, ellipsis: true, ..default });
             } else {
-                try draw_mono(f, row_buf.as_slice(), dom_fg, 12.0f32, 0.0f32, 0.0f32);
+                try draw_mono(f, row_buf.as_slice(), dom_fg, 12.0f32, 0.0f32, 1.0f32);
             }
             try f.end();
         }
-        if v_end < total {
-            try f.begin_styled(UiStyle { height: ((total - v_end) as f32) * row_h, ..default });
-            try f.end();
-        }
+        try f.scroll_end();
     }
-    try f.scroll_end(); // scroll
     try f.end(); // left pane
 
     try draw_vline(f, p.line);
@@ -1957,58 +1955,58 @@ fn render_elements_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), U
     try f.end();
     try draw_hline(f, p.line);
 
-    try f.scroll_begin(s.t.styles_scroll, UiStyle {
-        height: list_h, align: 3u8, clip: true, padding: Some(pad(14.0f32, 14.0f32, 14.0f32, 14.0f32)), ..default
-    });
     let key_fg = if p.dark { 0xbdabcaffu32 } else { 0x6b3a8effu32 };
     let val_fg = if p.dark { 0xaac6a2ffu32 } else { 0x2e6b36ffu32 };
     var hdr = StrBuf.new();
     defer (move hdr).dispose();
     if s.selected_elem_idx < s.elements.len() {
         push_capped(inout hdr, s.elements.at[s.selected_elem_idx].text.as_slice(), 160usize);
-        let _ = hdr.push_slice(" ");
+        let _ = hdr.push_slice(" {");
+    } else {
+        let _ = hdr.push_slice("{");
     }
-    let _ = hdr.push_slice("{");
-    try draw_mono(f, hdr.as_slice(), p.muted, 12.0f32, 24.0f32, 0.0f32);
+    try f.begin_styled(UiStyle {
+        height: 28.0f32, align: 1u8, dir: 1u8, padding: Some(pad(0.0f32, 12.0f32, 0.0f32, 14.0f32)), clip: true, ..default
+    });
+    try draw_mono(f, hdr.as_slice(), p.muted, 12.0f32, 0.0f32, 1.0f32);
+    try f.end();
 
+    let st_list_h = if list_h > 28.0f32 { list_h - 28.0f32 } else { 1.0f32 };
     let st_total = s.selected_styles.len();
     let st_row_h = 24.0f32;
     let st_off = scroll_y_of(f, s.t.styles_scroll);
-    let (st_start, st_end) = virt_window(if st_off > 38.0f32 { st_off - 38.0f32 } else { 0.0f32 }, list_h, st_row_h, st_total);
-    if st_start > 0usize {
-        try f.begin_styled(UiStyle { height: (st_start as f32) * st_row_h, ..default });
-        try f.end();
+    if st_total == 0usize {
+        try f.scroll_begin(s.t.styles_scroll, UiStyle { height: st_list_h, align: 3u8, clip: true, ..default });
+        try f.scroll_end();
+    } else {
+        let (st_start, st_end) = visible_range(st_off, st_list_h, st_row_h, st_total);
+        try f.virtual_list_begin(s.t.styles_scroll, st_total, st_row_h, st_off, UiStyle {
+            height: st_list_h, align: 3u8, ..default
+        });
+        var line = StrBuf.new();
+        defer (move line).dispose();
+        var spans = Vec::[TextSpan].new();
+        defer (move spans).dispose();
+        for i in st_start..st_end {
+            line.clear();
+            let _ = line.push_slice(s.selected_styles.at[i].key.as_slice());
+            let k_end = line.len();
+            let _ = line.push_slice(": ");
+            let v_start = line.len();
+            push_capped(inout line, s.selected_styles.at[i].val.as_slice(), 200usize);
+            let v_end = line.len();
+            let _ = line.push_slice(";");
+            spans.clear();
+            let _ = spans.push(TextSpan { start: 0usize, end: k_end, color: key_fg, monospace: true, ..default });
+            let _ = spans.push(TextSpan { start: k_end, end: v_start, color: p.muted, monospace: true, ..default });
+            let _ = spans.push(TextSpan { start: v_start, end: v_end, color: val_fg, monospace: true, ..default });
+            let _ = spans.push(TextSpan { start: v_end, end: line.len(), color: p.muted, monospace: true, ..default });
+            try f.begin_styled(UiStyle { dir: 1u8, height: st_row_h, align: 1u8, padding: Some(pad(0.0f32, 10.0f32, 0.0f32, 22.0f32)), clip: true, ..default });
+            try f.label_spans(line.as_slice(), spans.as_slice(), UiStyle { flex_grow: 1.0f32, font_size: 12.0f32, ellipsis: true, ..default });
+            try f.end();
+        }
+        try f.scroll_end();
     }
-    var line = StrBuf.new();
-    defer (move line).dispose();
-    var spans = Vec::[TextSpan].new();
-    defer (move spans).dispose();
-    for i in st_start..st_end {
-        line.clear();
-        let _ = line.push_slice(s.selected_styles.at[i].key.as_slice());
-        let k_end = line.len();
-        let _ = line.push_slice(": ");
-        let v_start = line.len();
-        push_capped(inout line, s.selected_styles.at[i].val.as_slice(), 200usize);
-        let v_end = line.len();
-        let _ = line.push_slice(";");
-        spans.clear();
-        let _ = spans.push(TextSpan { start: 0usize, end: k_end, color: key_fg, monospace: true, ..default });
-        let _ = spans.push(TextSpan { start: k_end, end: v_start, color: p.muted, monospace: true, ..default });
-        let _ = spans.push(TextSpan { start: v_start, end: v_end, color: val_fg, monospace: true, ..default });
-        let _ = spans.push(TextSpan { start: v_end, end: line.len(), color: p.muted, monospace: true, ..default });
-        try f.begin_styled(UiStyle { height: st_row_h, padding: Some(pad(0.0f32, 0.0f32, 0.0f32, 14.0f32)), ..default });
-        try f.label_spans(line.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, line_height: st_row_h, ..default });
-        try f.end();
-    }
-    if st_end < st_total {
-        try f.begin_styled(UiStyle { height: ((st_total - st_end) as f32) * st_row_h, ..default });
-        try f.end();
-    }
-
-    try draw_mono(f, "}", p.muted, 12.0f32, 24.0f32, 0.0f32);
-
-    try f.scroll_end(); // scroll
     try f.end(); // right aside
     try f.end(); // row
     return Ok(());
@@ -2053,7 +2051,6 @@ fn render_console_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
     try draw_hline(f, p.line);
 
     let con_h = if body_h > 74.0f32 { body_h - 74.0f32 } else { 1.0f32 };
-    try f.scroll_begin(s.t.console_scroll, UiStyle { height: con_h, align: 3u8, clip: true, ..default });
     let q = s.console_filter.as_slice();
     var vis_msgs = Vec::[usize].new();
     defer (move vis_msgs).dispose();
@@ -2063,43 +2060,46 @@ fn render_console_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
     }
     let con_row_h = 30.0f32;
     let con_total = vis_msgs.len();
-    let (c_start, c_end) = virt_window(scroll_y_of(f, s.t.console_scroll), con_h, con_row_h, con_total);
-    if c_start > 0usize {
-        try f.begin_styled(UiStyle { height: (c_start as f32) * con_row_h, ..default });
-        try f.end();
-    }
-    var msg_buf = StrBuf.new();
-    defer (move msg_buf).dispose();
-    for vi in c_start..c_end {
-        let i = vis_msgs.as_slice()[vi];
-        let lvl = s.messages.at[i].level;
-        let bg = if lvl == LEVEL_ERROR { p.error_soft } else if lvl == LEVEL_WARNING { p.warn_soft } else { 0u32 };
-        let fg = if lvl == LEVEL_ERROR { p.error } else if lvl == LEVEL_WARNING { p.warn } else if lvl == LEVEL_RESULT { result_fg } else { p.text };
-        let ic = if lvl == LEVEL_ERROR { ICON_CIRCLE_ALERT } else if lvl == LEVEL_WARNING { ICON_TRIANGLE_ALERT } else if lvl == LEVEL_RESULT { ICON_CHEVRON_LEFT } else { ICON_INFO };
-
-        try f.begin_styled(UiStyle {
-            dir: 1u8, height: 29.0f32, align: 1u8, gap: 12.0f32,
-            padding: Some(pad(0.0f32, 14.0f32, 0.0f32, 14.0f32)),
-            bg_rgba: bg, clip: true, ..default
+    let con_off = scroll_y_of(f, s.t.console_scroll);
+    if con_total == 0usize {
+        try f.scroll_begin(s.t.console_scroll, UiStyle { height: con_h, align: 3u8, clip: true, ..default });
+        try f.scroll_end();
+    } else {
+        let (c_start, c_end) = visible_range(con_off, con_h, con_row_h, con_total);
+        try f.virtual_list_begin(s.t.console_scroll, con_total, con_row_h, con_off, UiStyle {
+            height: con_h, align: 3u8, ..default
         });
-        try s.icons.draw(f, ic, 14.0f32, fg);
-        if !s.messages.at[i].text.is_empty() {
-            set_capped(inout msg_buf, s.messages.at[i].text.as_slice(), 400usize);
-            try draw_mono(f, msg_buf.as_slice(), fg, 12.0f32, 0.0f32, 1.0f32);
-        } else {
-            try f.spacer(1.0f32);
+        var msg_buf = StrBuf.new();
+        defer (move msg_buf).dispose();
+        for vi in c_start..c_end {
+            let i = vis_msgs.as_slice()[vi];
+            let lvl = s.messages.at[i].level;
+            let bg = if lvl == LEVEL_ERROR { p.error_soft } else if lvl == LEVEL_WARNING { p.warn_soft } else { 0u32 };
+            let fg = if lvl == LEVEL_ERROR { p.error } else if lvl == LEVEL_WARNING { p.warn } else if lvl == LEVEL_RESULT { result_fg } else { p.text };
+            let ic = if lvl == LEVEL_ERROR { ICON_CIRCLE_ALERT } else if lvl == LEVEL_WARNING { ICON_TRIANGLE_ALERT } else if lvl == LEVEL_RESULT { ICON_CHEVRON_LEFT } else { ICON_INFO };
+
+            try f.begin_styled(UiStyle { height: con_row_h, align: 3u8, ..default });
+            try f.begin_styled(UiStyle {
+                dir: 1u8, height: 29.0f32, align: 1u8, gap: 12.0f32,
+                padding: Some(pad(0.0f32, 14.0f32, 0.0f32, 14.0f32)),
+                bg_rgba: bg, clip: true, ..default
+            });
+            try s.icons.draw(f, ic, 14.0f32, fg);
+            if !s.messages.at[i].text.is_empty() {
+                set_capped(inout msg_buf, s.messages.at[i].text.as_slice(), 400usize);
+                try draw_mono(f, msg_buf.as_slice(), fg, 12.0f32, 0.0f32, 1.0f32);
+            } else {
+                try f.spacer(1.0f32);
+            }
+            if !s.messages.at[i].source.is_empty() {
+                try f.label_styled(s.messages.at[i].source.as_slice(), UiStyle { fg_rgba: p.subtle, font_size: 10.0f32, ..default });
+            }
+            try f.end();
+            try draw_hline(f, row_border);
+            try f.end();
         }
-        if !s.messages.at[i].source.is_empty() {
-            try f.label_styled(s.messages.at[i].source.as_slice(), UiStyle { fg_rgba: p.subtle, font_size: 10.0f32, ..default });
-        }
-        try f.end();
-        try draw_hline(f, row_border);
+        try f.scroll_end();
     }
-    if c_end < con_total {
-        try f.begin_styled(UiStyle { height: ((con_total - c_end) as f32) * con_row_h, ..default });
-        try f.end();
-    }
-    try f.scroll_end(); // scroll
 
     try draw_hline(f, p.line);
     try f.begin_styled(UiStyle {
@@ -2138,52 +2138,50 @@ fn render_sources_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
 
     try f.begin_styled(UiStyle { dir: 1u8, height: body_h, align: 3u8, bg_rgba: p.bg, ..default });
 
-    try f.scroll_begin(s.t.sources_list_scroll, UiStyle {
-        width: aside_w, height: body_h, align: 3u8, clip: true,
-        padding: Some(pad(10.0f32, 0.0f32, 10.0f32, 0.0f32)),
-        bg_rgba: p.bg, ..default
-    });
+    try f.begin_styled(UiStyle { width: aside_w, height: body_h, align: 3u8, bg_rgba: p.bg, ..default });
     try f.label_styled("Page", UiStyle {
-        fg_rgba: p.muted, font_size: 12.0f32, font_weight: Some(FontWeight.Medium),
-        padding: Some(pad(0.0f32, 12.0f32, 14.0f32, 12.0f32)), ..default
+        height: 34.0f32, fg_rgba: p.muted, font_size: 12.0f32, font_weight: Some(FontWeight.Medium),
+        padding: Some(pad(10.0f32, 12.0f32, 8.0f32, 12.0f32)), ..default
     });
+    let src_list_h = if body_h > 34.0f32 { body_h - 34.0f32 } else { 1.0f32 };
     let src_row_h = 28.0f32;
     let src_total = s.sources.len();
     let src_off = scroll_y_of(f, s.t.sources_list_scroll);
-    let (sl_start, sl_end) = virt_window(if src_off > 30.0f32 { src_off - 30.0f32 } else { 0.0f32 }, body_h, src_row_h, src_total);
-    if sl_start > 0usize {
-        try f.begin_styled(UiStyle { height: (sl_start as f32) * src_row_h, ..default });
-        try f.end();
-    }
-    var disp_buf = StrBuf.new();
-    defer (move disp_buf).dispose();
-    for i in sl_start..sl_end {
-        let tgt = s.sources.at[i].target;
-        let is_sel = i == s.selected_source_idx;
-        disp_buf.clear();
-        let _ = disp_buf.push_slice(url_basename(s.sources.at[i].name.as_slice()));
-        if disp_buf.is_empty() || str_eq(disp_buf.as_slice(), "/") {
-            disp_buf.clear();
-            let _ = disp_buf.push_slice(s.sources.at[i].name.as_slice());
-        }
-        let ic = if ends_with(s.sources.at[i].name.as_slice(), ".js") || ends_with(s.sources.at[i].name.as_slice(), ".css") { ICON_FILE_CODE } else { ICON_FILE_TEXT };
-        try f.hover_button_begin(tgt, disp_buf.as_slice(), UiStyle {
-            dir: 1u8, height: src_row_h, align: 1u8, justify: 0u8, gap: 6.0f32,
-            padding: Some(pad(0.0f32, 12.0f32, 0.0f32, 30.0f32)),
-            radius: RADIUS_CONTROL,
-            bg_rgba: if is_sel { p.accent_soft } else { 0u32 }, ..default
-        }, if is_sel { p.accent_soft } else { p.raised }, p.hover);
-        try s.icons.draw(f, ic, 14.0f32, icon_fg);
-        try f.label_styled(disp_buf.as_slice(), UiStyle {
-            flex_grow: 1.0f32, fg_rgba: p.text, font_size: 11.0f32, ellipsis: true, ..default
+    if src_total == 0usize {
+        try f.scroll_begin(s.t.sources_list_scroll, UiStyle { height: src_list_h, align: 3u8, clip: true, ..default });
+        try f.scroll_end();
+    } else {
+        let (sl_start, sl_end) = visible_range(src_off, src_list_h, src_row_h, src_total);
+        try f.virtual_list_begin(s.t.sources_list_scroll, src_total, src_row_h, src_off, UiStyle {
+            height: src_list_h, align: 3u8, ..default
         });
-        try f.end();
+        var disp_buf = StrBuf.new();
+        defer (move disp_buf).dispose();
+        for i in sl_start..sl_end {
+            let tgt = s.sources.at[i].target;
+            let is_sel = i == s.selected_source_idx;
+            disp_buf.clear();
+            let _ = disp_buf.push_slice(url_basename(s.sources.at[i].name.as_slice()));
+            if disp_buf.is_empty() || str_eq(disp_buf.as_slice(), "/") {
+                disp_buf.clear();
+                let _ = disp_buf.push_slice(s.sources.at[i].name.as_slice());
+            }
+            let ic = if ends_with(s.sources.at[i].name.as_slice(), ".js") || ends_with(s.sources.at[i].name.as_slice(), ".css") { ICON_FILE_CODE } else { ICON_FILE_TEXT };
+            try f.hover_button_begin(tgt, disp_buf.as_slice(), UiStyle {
+                dir: 1u8, height: src_row_h, align: 1u8, justify: 0u8, gap: 6.0f32,
+                padding: Some(pad(0.0f32, 12.0f32, 0.0f32, 22.0f32)),
+                radius: RADIUS_CONTROL, clip: true,
+                bg_rgba: if is_sel { p.accent_soft } else { 0u32 }, ..default
+            }, if is_sel { p.accent_soft } else { p.raised }, p.hover);
+            try s.icons.draw(f, ic, 14.0f32, icon_fg);
+            try f.label_styled(disp_buf.as_slice(), UiStyle {
+                flex_grow: 1.0f32, fg_rgba: p.text, font_size: 11.0f32, ellipsis: true, ..default
+            });
+            try f.end();
+        }
+        try f.scroll_end();
     }
-    if sl_end < src_total {
-        try f.begin_styled(UiStyle { height: ((src_total - sl_end) as f32) * src_row_h, ..default });
-        try f.end();
-    }
-    try f.scroll_end(); // aside scroll
+    try f.end(); // aside column
 
     try draw_vline(f, p.line);
 
@@ -2213,29 +2211,32 @@ fn render_sources_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
     try draw_hline(f, p.line);
 
     let code_h = if body_h > 69.0f32 { body_h - 69.0f32 } else { 1.0f32 };
-    try f.scroll_begin(s.t.source_code_scroll, UiStyle {
-        height: code_h, align: 3u8, clip: true, pad_y: 12.0f32, ..default
-    });
     if s.source_loading {
+        try f.scroll_begin(s.t.source_code_scroll, UiStyle { height: code_h, align: 3u8, clip: true, ..default });
         try f.begin_styled(UiStyle { align: 1u8, padding: Some(pad(35.0f32, 15.0f32, 35.0f32, 15.0f32)), ..default });
         try f.label_styled("Loading source…", UiStyle { fg_rgba: p.muted, font_size: 12.0f32, ..default });
         try f.end();
+        try f.scroll_end();
     } else if !s.source_error.is_empty() {
+        try f.scroll_begin(s.t.source_code_scroll, UiStyle { height: code_h, align: 3u8, clip: true, ..default });
         try f.begin_styled(UiStyle { align: 1u8, padding: Some(pad(35.0f32, 15.0f32, 35.0f32, 15.0f32)), ..default });
         try f.label_styled(s.source_error.as_slice(), UiStyle { fg_rgba: p.error, font_size: 12.0f32, ..default });
         try f.end();
-    } else if s.sources.len() == 0usize {
+        try f.scroll_end();
+    } else if s.sources.len() == 0usize || s.source_lines.len() == 0usize {
+        try f.scroll_begin(s.t.source_code_scroll, UiStyle { height: code_h, align: 3u8, clip: true, ..default });
         try f.begin_styled(UiStyle { align: 1u8, padding: Some(pad(35.0f32, 15.0f32, 35.0f32, 15.0f32)), ..default });
         try f.label_styled("No script sources available.", UiStyle { fg_rgba: p.muted, font_size: 12.0f32, ..default });
         try f.end();
+        try f.scroll_end();
     } else {
         let code_row_h = 24.0f32;
         let line_total = s.source_lines.len();
-        let (ln_start, ln_end) = virt_window(scroll_y_of(f, s.t.source_code_scroll), code_h, code_row_h, line_total);
-        if ln_start > 0usize {
-            try f.begin_styled(UiStyle { height: (ln_start as f32) * code_row_h, ..default });
-            try f.end();
-        }
+        let code_off = scroll_y_of(f, s.t.source_code_scroll);
+        let (ln_start, ln_end) = visible_range(code_off, code_h, code_row_h, line_total);
+        try f.virtual_list_begin(s.t.source_code_scroll, line_total, code_row_h, code_off, UiStyle {
+            height: code_h, align: 3u8, ..default
+        });
         var ln_buf = StrBuf.new();
         defer (move ln_buf).dispose();
         var code_buf = StrBuf.new();
@@ -2246,7 +2247,7 @@ fn render_sources_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
         for i in ln_start..ln_end {
             ln_buf.clear();
             push_u64_dec(inout ln_buf, (i + 1usize) as u64);
-            try f.begin_styled(UiStyle { dir: 1u8, height: code_row_h, align: 1u8, ..default });
+            try f.begin_styled(UiStyle { dir: 1u8, height: code_row_h, align: 1u8, clip: true, ..default });
             try f.begin_styled(UiStyle {
                 dir: 1u8, width: 50.0f32, justify: 2u8,
                 padding: Some(pad(0.0f32, 18.0f32, 0.0f32, 0.0f32)), ..default
@@ -2257,16 +2258,12 @@ fn render_sources_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
             if !s.source_lines.at[i].text.is_empty() {
                 set_capped(inout code_buf, s.source_lines.at[i].text.as_slice(), 512usize);
                 build_highlight_spans(code_buf.as_slice(), sq, false, code_fg, mark_bg, p.text, true, inout spans);
-                try f.label_spans(code_buf.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, ..default });
+                try f.label_spans(code_buf.as_slice(), spans.as_slice(), UiStyle { flex_grow: 1.0f32, font_size: 12.0f32, ellipsis: true, ..default });
             }
             try f.end();
         }
-        if ln_end < line_total {
-            try f.begin_styled(UiStyle { height: ((line_total - ln_end) as f32) * code_row_h, ..default });
-            try f.end();
-        }
+        try f.scroll_end();
     }
-    try f.scroll_end(); // code scroll
     try f.end(); // right section
     try f.end(); // row
     return Ok(());
@@ -2389,20 +2386,21 @@ fn render_network_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
     try f.end(); // header
     try draw_hline(f, p.line);
 
-    try f.scroll_begin(s.t.net_requests_scroll, UiStyle { height: req_scroll_h, align: 3u8, clip: true, ..default });
     if s.filtered_indices.is_empty() {
+        try f.scroll_begin(s.t.net_requests_scroll, UiStyle { height: req_scroll_h, align: 3u8, clip: true, ..default });
         try f.begin_styled(UiStyle { align: 1u8, padding: Some(pad(35.0f32, 15.0f32, 35.0f32, 15.0f32)), ..default });
         let msg = if s.requests.len() > 0usize { "No requests match this filter." } else { "No requests in this session." };
         try f.label_styled(msg, UiStyle { fg_rgba: p.muted, font_size: 12.0f32, ..default });
         try f.end();
+        try f.scroll_end();
     } else {
         let req_row_h = 26.0f32;
         let req_total = s.filtered_indices.len();
-        let (r_start, r_end) = virt_window(scroll_y_of(f, s.t.net_requests_scroll), req_scroll_h, req_row_h, req_total);
-        if r_start > 0usize {
-            try f.begin_styled(UiStyle { height: (r_start as f32) * req_row_h, ..default });
-            try f.end();
-        }
+        let req_off = scroll_y_of(f, s.t.net_requests_scroll);
+        let (r_start, r_end) = visible_range(req_off, req_scroll_h, req_row_h, req_total);
+        try f.virtual_list_begin(s.t.net_requests_scroll, req_total, req_row_h, req_off, UiStyle {
+            height: req_scroll_h, align: 3u8, ..default
+        });
         var st_buf = StrBuf.new();
         defer (move st_buf).dispose();
         var sz_buf = StrBuf.new();
@@ -2441,6 +2439,7 @@ fn render_network_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
             let raw_wf_bar = ((s.requests.at[ri].duration / s.total_time) * (wf_w as f64)) as f32;
             let wf_bar = if raw_wf_bar < 2.0f32 { 2.0f32 } else if wf_left + raw_wf_bar > wf_w { wf_w - wf_left } else { raw_wf_bar };
 
+            try f.begin_styled(UiStyle { height: req_row_h, align: 3u8, ..default });
             try f.hover_button_begin(tgt, base_buf.as_slice(), UiStyle {
                 dir: 1u8, height: 25.0f32, align: 3u8, bg_rgba: row_bg, ..default
             }, if is_sel { p.accent_soft } else { row_hover }, p.hover);
@@ -2477,13 +2476,10 @@ fn render_network_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
 
             try f.end();
             try draw_hline(f, row_border);
-        }
-        if r_end < req_total {
-            try f.begin_styled(UiStyle { height: ((req_total - r_end) as f32) * req_row_h, ..default });
             try f.end();
         }
+        try f.scroll_end();
     }
-    try f.scroll_end(); // requests scroll
     try f.end(); // request pane
 
     if let Some(ri) = sel_idx_opt {
@@ -2757,10 +2753,10 @@ fn render_detail_body(s: DevToolsState, f: Frame, p: Palette, ri: usize, inner_h
         let q = s.resp_query.as_slice();
         let mark_bg = 0xe2b07a47u32;
 
-        try f.scroll_begin(s.t.detail_preview_scroll, UiStyle { height: body_scroll_h, align: 3u8, clip: true, ..default });
         var spans = Vec::[TextSpan].new();
         defer (move spans).dispose();
         let row_h = 26.0f32;
+        let prev_off = scroll_y_of(f, s.t.detail_preview_scroll);
         if s.detail_tab == DETAIL_PREVIEW && s.resp_json.len() > 0usize {
             var vis_json = Vec::[usize].new();
             defer (move vis_json).dispose();
@@ -2772,23 +2768,23 @@ fn render_detail_body(s: DevToolsState, f: Frame, p: Palette, ri: usize, inner_h
                 idx = if branch && !exp { s.resp_json.at[idx].end_idx } else { idx + 1usize };
             }
             let j_total = vis_json.len();
-            let (j_start, j_end) = virt_window(scroll_y_of(f, s.t.detail_preview_scroll), body_scroll_h, row_h, j_total);
-            if j_start > 0usize {
-                try f.begin_styled(UiStyle { height: (j_start as f32) * row_h, ..default });
-                try f.end();
-            }
+            let (j_start, j_end) = visible_range(prev_off, body_scroll_h, row_h, j_total);
+            try f.virtual_list_begin(s.t.detail_preview_scroll, j_total, row_h, prev_off, UiStyle {
+                height: body_scroll_h, align: 3u8, ..default
+            });
             var kv_buf = StrBuf.new();
             defer (move kv_buf).dispose();
             for vi in j_start..j_end {
                 let jidx = vis_json.as_slice()[vi];
                 let is_cur = match active_match { Some(m) => m == jidx, None => false };
-                let pl = 10.0f32 + (s.resp_json.at[jidx].depth as f32) * 16.0f32;
+                let eff_d = if s.resp_json.at[jidx].depth > 14u32 { 14u32 } else { s.resp_json.at[jidx].depth };
+                let pl = 10.0f32 + (eff_d as f32) * 14.0f32;
                 let branch = s.resp_json.at[jidx].branch;
                 let exp = s.resp_json.at[jidx].expanded;
                 let is_str = s.resp_json.at[jidx].is_string;
 
                 try f.begin_styled(UiStyle {
-                    dir: 1u8, height: row_h, align: 1u8,
+                    dir: 1u8, height: row_h, align: 1u8, clip: true,
                     padding: Some(pad(0.0f32, 8.0f32, 0.0f32, pl)),
                     bg_rgba: if is_cur { p.warn_soft } else { 0u32 }, ..default
                 });
@@ -2813,21 +2809,17 @@ fn render_detail_body(s: DevToolsState, f: Frame, p: Palette, ri: usize, inner_h
                 let vcol = if branch { p.muted } else if is_str { str_fg } else { val_fg };
                 set_capped(inout kv_buf, s.resp_json.at[jidx].value.as_slice(), 320usize);
                 build_highlight_spans(kv_buf.as_slice(), q, s.resp_sensitive, vcol, mark_bg, p.text, true, inout spans);
-                try f.label_spans(kv_buf.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, ..default });
+                try f.label_spans(kv_buf.as_slice(), spans.as_slice(), UiStyle { flex_grow: 1.0f32, font_size: 12.0f32, ellipsis: true, ..default });
 
                 try f.end();
             }
-            if j_end < j_total {
-                try f.begin_styled(UiStyle { height: ((j_total - j_end) as f32) * row_h, ..default });
-                try f.end();
-            }
-        } else {
+            try f.scroll_end();
+        } else if s.resp_raw.len() > 0usize {
             let raw_total = s.resp_raw.len();
-            let (rw_start, rw_end) = virt_window(scroll_y_of(f, s.t.detail_preview_scroll), body_scroll_h, row_h, raw_total);
-            if rw_start > 0usize {
-                try f.begin_styled(UiStyle { height: (rw_start as f32) * row_h, ..default });
-                try f.end();
-            }
+            let (rw_start, rw_end) = visible_range(prev_off, body_scroll_h, row_h, raw_total);
+            try f.virtual_list_begin(s.t.detail_preview_scroll, raw_total, row_h, prev_off, UiStyle {
+                height: body_scroll_h, align: 3u8, ..default
+            });
             var ln = StrBuf.new();
             defer (move ln).dispose();
             var raw_buf = StrBuf.new();
@@ -2837,7 +2829,7 @@ fn render_detail_body(s: DevToolsState, f: Frame, p: Palette, ri: usize, inner_h
                 ln.clear();
                 push_u64_dec(inout ln, (i + 1usize) as u64);
                 try f.begin_styled(UiStyle {
-                    dir: 1u8, height: row_h, align: 1u8,
+                    dir: 1u8, height: row_h, align: 1u8, clip: true,
                     padding: Some(pad(0.0f32, 8.0f32, 0.0f32, 10.0f32)),
                     bg_rgba: if is_cur { p.warn_soft } else { 0u32 }, ..default
                 });
@@ -2847,16 +2839,15 @@ fn render_detail_body(s: DevToolsState, f: Frame, p: Palette, ri: usize, inner_h
                 if !s.resp_raw.at[i].text.is_empty() {
                     set_capped(inout raw_buf, s.resp_raw.at[i].text.as_slice(), 512usize);
                     build_highlight_spans(raw_buf.as_slice(), q, s.resp_sensitive, val_fg, mark_bg, p.text, true, inout spans);
-                    try f.label_spans(raw_buf.as_slice(), spans.as_slice(), UiStyle { font_size: 12.0f32, ..default });
+                    try f.label_spans(raw_buf.as_slice(), spans.as_slice(), UiStyle { flex_grow: 1.0f32, font_size: 12.0f32, ellipsis: true, ..default });
                 }
                 try f.end();
             }
-            if rw_end < raw_total {
-                try f.begin_styled(UiStyle { height: ((raw_total - rw_end) as f32) * row_h, ..default });
-                try f.end();
-            }
+            try f.scroll_end();
+        } else {
+            try f.scroll_begin(s.t.detail_preview_scroll, UiStyle { height: body_scroll_h, align: 3u8, clip: true, ..default });
+            try f.scroll_end();
         }
-        try f.scroll_end(); // preview scroll
     }
 
     try draw_hline(f, p.line);

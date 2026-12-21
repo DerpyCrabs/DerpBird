@@ -5,6 +5,7 @@
 #include <AK/JsonValue.h>
 #include <AK/String.h>
 #include <AK/StringView.h>
+#include <UI/Qt/WheelInput.h>
 #include <QApplication>
 #include <QClipboard>
 #include <QCursor>
@@ -271,21 +272,15 @@ public:
         flush();
     }
 
-    void forward_wheel(QPointF pos, QPoint pixel_delta, QPoint angle_delta, Qt::KeyboardModifiers mods)
+    void forward_wheel(QPointF pos, QWheelEvent const& ev)
     {
         ensure_host();
         if (!m_host)
             return;
         drain_pending_move();
-        float dx = 0.0f, dy = 0.0f;
-        if (!pixel_delta.isNull()) {
-            dx = -static_cast<float>(pixel_delta.x());
-            dy = -static_cast<float>(pixel_delta.y());
-        } else {
-            dx = -static_cast<float>(angle_delta.x()) / 120.0f * 40.0f;
-            dy = -static_cast<float>(angle_delta.y()) / 120.0f * 40.0f;
-        }
-        derpbird_ui_pointer_wheel(m_host, static_cast<float>(pos.x()), static_cast<float>(pos.y()), dx, dy, qt_mods_to_rune(mods));
+        auto delta = wheel_delta_from_qt_event(ev);
+        derpbird_ui_pointer_wheel(m_host, static_cast<float>(pos.x()), static_cast<float>(pos.y()),
+            static_cast<float>(delta.delta.x()), static_cast<float>(delta.delta.y()), qt_mods_to_rune(ev.modifiers()));
         flush();
     }
 
@@ -473,7 +468,7 @@ protected:
 
     void wheelEvent(QWheelEvent* ev) override
     {
-        forward_wheel(ev->position(), ev->pixelDelta(), ev->angleDelta(), ev->modifiers());
+        forward_wheel(ev->position(), *ev);
         ev->accept();
     }
 
@@ -720,7 +715,7 @@ protected:
     void wheelEvent(QWheelEvent* ev) override
     {
         if (m_source)
-            m_source->forward_wheel(ev->position(), ev->pixelDelta(), ev->angleDelta(), ev->modifiers());
+            m_source->forward_wheel(ev->position(), *ev);
         ev->accept();
     }
 

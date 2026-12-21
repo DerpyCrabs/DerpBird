@@ -1,7 +1,7 @@
 import std.alloc.str.{StrBuf};
 import std.core.registration.{Target};
 import rune.{Frame, UiStyle, UiError};
-import rune.scene.{Point, FontWeight, CornerRadii, Edges};
+import rune.scene.{Point, Rect, FontWeight, CornerRadii, Edges};
 import theme.{Palette, pad, radii_all, workspace_tone, RADIUS_SURFACE, INSET_SURFACE, RADIUS_ITEM, RADIUS_CONTROL, RADIUS_INPUT};
 import chrome_state.{
     ChromeState, PANEL_MENU, PANEL_VSR, PANEL_PROXY, PANEL_DOWNLOADS, PANEL_WORKSPACES, PANEL_PAGE_SOURCES,
@@ -76,18 +76,19 @@ pub fn draw_switch(f: Frame, p: Palette, checked: bool) -> Result[(), UiError] c
 fn draw_menu_row(f: Frame, p: Palette, tgt: Target, label: Slice[u8], kbd: Slice[u8], disabled: bool) -> Result[(), UiError] can(Alloc, Ffi) {
     if disabled {
         try f.disabled_button_begin(tgt, label, UiStyle {
-            dir: 1u8, height: 32.0f32, align: 1u8, justify: 3u8,
-            pad_x: 10.0f32, radius: RADIUS_ITEM, ..default
+            dir: 1u8, height: 32.0f32, align: 1u8, justify: 3u8, gap: 10.0f32,
+            pad_x: 10.0f32, radius: RADIUS_ITEM, clip: true, ..default
         });
     } else {
         try f.hover_button_begin(tgt, label, UiStyle {
-            dir: 1u8, height: 32.0f32, align: 1u8, justify: 3u8,
-            pad_x: 10.0f32, radius: RADIUS_ITEM, ..default
+            dir: 1u8, height: 32.0f32, align: 1u8, justify: 3u8, gap: 10.0f32,
+            pad_x: 10.0f32, radius: RADIUS_ITEM, clip: true, ..default
         }, p.raised, p.hover);
     }
     try f.label_styled(label, UiStyle {
         fg_rgba: if disabled { p.subtle } else { p.text },
         font_size: 13.0f32,
+        flex_grow: 1.0f32,
         ellipsis: true,
         ..default
     });
@@ -100,10 +101,10 @@ fn draw_menu_row(f: Frame, p: Palette, tgt: Target, label: Slice[u8], kbd: Slice
 
 fn draw_menu_check_row(f: Frame, s: ChromeState, p: Palette, tgt: Target, label: Slice[u8], checked: bool) -> Result[(), UiError] can(Alloc, Ffi) {
     try f.hover_button_begin(tgt, label, UiStyle {
-        dir: 1u8, height: 30.0f32, align: 1u8, justify: 3u8,
-        pad_x: 10.0f32, radius: RADIUS_ITEM, ..default
+        dir: 1u8, height: 30.0f32, align: 1u8, justify: 3u8, gap: 8.0f32,
+        pad_x: 10.0f32, radius: RADIUS_ITEM, clip: true, ..default
     }, p.raised, p.hover);
-    try f.label_styled(label, UiStyle { fg_rgba: p.text, font_size: 13.0f32, ellipsis: true, ..default });
+    try f.label_styled(label, UiStyle { fg_rgba: p.text, font_size: 13.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
     if checked {
         try s.icons.draw(f, ICON_CHECK, 14.0f32, p.accent_text);
     }
@@ -139,6 +140,16 @@ pub fn workspace_icon_id(name: Slice[u8]) -> usize {
 }
 
 pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, nav_h: f32) -> Result[(), UiError] can(Alloc, Ffi) {
+    // Full-window invisible backdrop catches outside clicks above underlying tabs/chrome controls
+    let has_popover = s.panel != PANEL_NONE || s.tab_menu_open || s.chrome_menu_open || s.ws_editor_open;
+    if has_popover {
+        try f.button_begin(s.t.popover_backdrop, "", UiStyle {
+            absolute: Some(Point { x: 0.0f32, y: 0.0f32 }),
+            width: s.width, height: s.height, bg_rgba: 0u32, ..default
+        });
+        try f.end();
+    }
+
     // 1. Browser Menu
     if s.panel == PANEL_MENU {
         let mw = 280.0f32;
@@ -158,6 +169,7 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
         };
         let ov_h = if s.height > my { s.height - my } else { menu_est };
         s.add_overlay(mx - 4.0f32, my - 4.0f32, mw + 8.0f32, ov_h);
+        s.add_popover_box(mx, my, mw, ov_h);
         s.capture_input = true;
 
         try f.begin_styled(UiStyle {
@@ -165,6 +177,7 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
             width: mw,
             max_height: Some(s.height - 16.0f32),
             align: 3u8,
+            clip: true,
             bg_rgba: p.panel,
             border_rgba: p.line_strong,
             border_width: 1.0f32,
@@ -245,10 +258,10 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
 
         if s.submenu == SUBMENU_WINDOWS {
             let sx = if mx > 272.0f32 { mx - 268.0f32 } else { mx + mw + 4.0f32 };
-            try render_windows_submenu(inout s, f, p, sx, my + 96.0f32);
+            try render_windows_submenu(inout s, f, p, sx, my + 96.0f32, mx, mw);
         } else if s.submenu == SUBMENU_SCRIPTS {
             let sx = if mx > 288.0f32 { mx - 284.0f32 } else { mx + mw + 4.0f32 };
-            try render_scripts_submenu(inout s, f, p, sx, my + 340.0f32);
+            try render_scripts_submenu(inout s, f, p, sx, my + 340.0f32, mx, mw);
         }
     }
 
@@ -259,6 +272,7 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
         let vx = if s.is_compact() && !s.side_right { 6.0f32 } else if s.width > vw + 40.0f32 { s.width - vw - 40.0f32 } else { 8.0f32 };
         let vy = if s.is_bottom_address() { nav_y - vh - 6.0f32 } else { nav_y + nav_h + 2.0f32 };
         s.add_overlay(vx - 4.0f32, vy - 4.0f32, vw + 8.0f32, vh + 8.0f32);
+        s.add_popover_box(vx, vy, vw, vh);
         s.capture_input = true;
 
         try f.begin_styled(UiStyle {
@@ -347,7 +361,9 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
         let pw = 316.0f32;
         let px = if s.is_compact() && !s.side_right { 6.0f32 } else if s.width > pw + 72.0f32 { s.width - pw - 72.0f32 } else { 8.0f32 };
         let py = if s.is_bottom_address() { nav_y - 310.0f32 } else { nav_y + nav_h + 2.0f32 };
-        s.add_overlay(px - 4.0f32, py - 4.0f32, pw + 8.0f32, if s.height > py { s.height - py } else { 520.0f32 });
+        let ph_est = if s.height > py { s.height - py } else { 520.0f32 };
+        s.add_overlay(px - 4.0f32, py - 4.0f32, pw + 8.0f32, ph_est);
+        s.add_popover_box(px, py, pw, ph_est);
         s.capture_input = true;
 
         let active_name = if s.proxy_has_site && !s.proxy_site_profile.is_empty() {
@@ -488,7 +504,9 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
         let dw = 320.0f32;
         let dx = if s.is_compact() && !s.side_right { 6.0f32 } else if s.width > dw + 104.0f32 { s.width - dw - 104.0f32 } else { 8.0f32 };
         let dy = if s.is_bottom_address() { nav_y - 240.0f32 } else { nav_y + nav_h + 2.0f32 };
-        s.add_overlay(dx - 4.0f32, dy - 4.0f32, dw + 8.0f32, if s.height > dy { s.height - dy } else { 480.0f32 });
+        let dh_est = if s.height > dy { s.height - dy } else { 480.0f32 };
+        s.add_overlay(dx - 4.0f32, dy - 4.0f32, dw + 8.0f32, dh_est);
+        s.add_popover_box(dx, dy, dw, dh_est);
         s.capture_input = true;
 
         try f.begin_styled(UiStyle {
@@ -586,7 +604,9 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
         let sw = 320.0f32;
         let sx = if s.is_compact() && !s.side_right { 6.0f32 } else if s.width > sw + 10.0f32 { s.width - sw - 10.0f32 } else { 8.0f32 };
         let sy = if s.is_bottom_address() { nav_y - 200.0f32 } else { nav_y + nav_h + 4.0f32 };
-        s.add_overlay(sx - 4.0f32, sy - 4.0f32, sw + 8.0f32, if s.height > sy { s.height - sy } else { 480.0f32 });
+        let sh_est = if s.height > sy { s.height - sy } else { 480.0f32 };
+        s.add_overlay(sx - 4.0f32, sy - 4.0f32, sw + 8.0f32, sh_est);
+        s.add_popover_box(sx, sy, sw, sh_est);
         s.capture_input = true;
 
         try f.begin_styled(UiStyle {
@@ -657,6 +677,7 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
             CLASSIC_TAB_HEIGHT + 4.0f32
         };
         s.add_overlay(wx - 4.0f32, wy - 4.0f32, ww + 8.0f32, wh + 8.0f32);
+        s.add_popover_box(wx, wy, ww, wh);
         s.capture_input = true;
 
         try f.begin_styled(UiStyle {
@@ -700,6 +721,7 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
             CLASSIC_TAB_HEIGHT + 6.0f32
         };
         s.add_overlay(ex - 4.0f32, ey - 4.0f32, ew + 8.0f32, eh + 8.0f32);
+        s.add_popover_box(ex, ey, ew, eh);
         s.capture_input = true;
 
         try f.begin_styled(UiStyle {
@@ -771,7 +793,9 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
                 let above = s.tab_menu_y - 340.0f32;
                 if above < 8.0f32 { 8.0f32 } else { above }
             } else if s.tab_menu_y < 8.0f32 { 8.0f32 } else { s.tab_menu_y };
-            s.add_overlay(tx - 4.0f32, ty - 4.0f32, tw + 8.0f32, if s.height > ty { s.height - ty } else { 520.0f32 });
+            let th_est = if s.height > ty { s.height - ty } else { 520.0f32 };
+            s.add_overlay(tx - 4.0f32, ty - 4.0f32, tw + 8.0f32, th_est);
+            s.add_popover_box(tx, ty, tw, th_est);
             s.capture_input = true;
 
             let is_pinned = s.tabs.at[tidx].pinned;
@@ -825,11 +849,12 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
             if above < 8.0f32 { 8.0f32 } else { above }
         } else if s.chrome_menu_y < 8.0f32 { 8.0f32 } else { s.chrome_menu_y };
         s.add_overlay(cx - 4.0f32, cy - 4.0f32, cw + 8.0f32, 220.0f32);
+        s.add_popover_box(cx, cy, cw, 220.0f32);
         s.capture_input = true;
 
         try f.begin_styled(UiStyle {
             absolute: Some(Point { x: cx, y: cy }),
-            width: cw, align: 3u8, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+            width: cw, align: 3u8, clip: true, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
             radius: RADIUS_SURFACE, pad_x: INSET_SURFACE, pad_y: INSET_SURFACE,
             shadow: Some(p.shadow_popover), ..default
         });
@@ -842,13 +867,17 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
         try draw_submenu_trigger(f, s, p, s.t.cm_windows, "Windows", s.win_name.as_slice(), s.submenu == SUBMENU_WINDOWS);
         try f.end();
 
-        let sub_x = if cx + cw + 260.0f32 <= s.width { cx + cw + 4.0f32 } else { cx - 256.0f32 };
         if s.submenu == SUBMENU_LAYOUT {
+            let sub_x = if cx + cw + 256.0f32 <= s.width { cx + cw + 4.0f32 } else { cx - 252.0f32 };
             let ly = if cy + 360.0f32 > s.height { s.height - 368.0f32 } else { cy };
             s.add_overlay(sub_x - 4.0f32, ly - 4.0f32, 256.0f32, 372.0f32);
+            s.add_popover_box(sub_x, ly, 248.0f32, 368.0f32);
+            let bx = if sub_x < cx { sub_x } else { cx + cw - 2.0f32 };
+            let br = if sub_x < cx { cx + 2.0f32 } else { sub_x + 248.0f32 };
+            s.submenu_rect = Rect { x: bx, y: ly, width: br - bx, height: 368.0f32 };
             try f.begin_styled(UiStyle {
                 absolute: Some(Point { x: sub_x, y: ly }),
-                width: 248.0f32, align: 3u8, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+                width: 248.0f32, align: 3u8, clip: true, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
                 radius: RADIUS_SURFACE, pad_x: INSET_SURFACE, pad_y: INSET_SURFACE,
                 shadow: Some(p.shadow_popover), ..default
             });
@@ -876,7 +905,8 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
             }
             try f.end();
         } else if s.submenu == SUBMENU_WINDOWS {
-            try render_windows_submenu(inout s, f, p, sub_x, cy);
+            let sub_x = if cx + cw + 272.0f32 <= s.width { cx + cw + 4.0f32 } else { cx - 268.0f32 };
+            try render_windows_submenu(inout s, f, p, sub_x, cy, cx, cw);
         }
     }
 
@@ -932,8 +962,10 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
         let px = (s.width - pw) * 0.5f32;
         let py = if s.height * 0.10f32 < 96.0f32 { if s.height * 0.10f32 > 12.0f32 { s.height * 0.10f32 } else { 12.0f32 } } else { 96.0f32 };
 
-        // Backdrop
-        try f.begin_styled(UiStyle {
+        // Backdrop button (clicking outside palette card closes palette)
+        let pal_h = 56.0f32 + (s.suggestions.len() as f32) * 46.0f32 + (if s.suggestions.len() > 0usize { 44.0f32 } else { 0.0f32 });
+        s.add_popover_box(px, py, pw, pal_h);
+        try f.button_begin(s.t.popover_backdrop, "", UiStyle {
             absolute: Some(Point { x: 0.0f32, y: 0.0f32 }),
             width: s.width, height: s.height, bg_rgba: p.backdrop, ..default
         });
@@ -1040,13 +1072,18 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
     return Ok(());
 }
 
-fn render_windows_submenu(inout s: ChromeState, f: Frame, p: Palette, x: f32, y: f32) -> Result[(), UiError] can(Alloc, Ffi) {
+fn render_windows_submenu(inout s: ChromeState, f: Frame, p: Palette, x: f32, y: f32, parent_x: f32, parent_w: f32) -> Result[(), UiError] can(Alloc, Ffi) {
     let sw = 264.0f32;
     let sy = if y + 260.0f32 > s.height { s.height - 268.0f32 } else if y < 8.0f32 { 8.0f32 } else { y };
-    s.add_overlay(x - 4.0f32, sy - 4.0f32, sw + 8.0f32, 320.0f32);
+    let sh = 320.0f32;
+    s.add_overlay(x - 4.0f32, sy - 4.0f32, sw + 8.0f32, sh);
+    s.add_popover_box(x, sy, sw, sh);
+    let bx = if x < parent_x { x } else { parent_x + parent_w - 2.0f32 };
+    let br = if x < parent_x { parent_x + 2.0f32 } else { x + sw };
+    s.submenu_rect = Rect { x: bx, y: sy, width: br - bx, height: sh };
     try f.begin_styled(UiStyle {
         absolute: Some(Point { x: x, y: sy }),
-        width: sw, align: 3u8, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+        width: sw, align: 3u8, clip: true, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
         radius: RADIUS_SURFACE, pad_x: INSET_SURFACE, pad_y: INSET_SURFACE,
         shadow: Some(p.shadow_popover), ..default
     });
@@ -1105,13 +1142,18 @@ fn render_windows_submenu(inout s: ChromeState, f: Frame, p: Palette, x: f32, y:
     return Ok(());
 }
 
-fn render_scripts_submenu(inout s: ChromeState, f: Frame, p: Palette, x: f32, y: f32) -> Result[(), UiError] can(Alloc, Ffi) {
+fn render_scripts_submenu(inout s: ChromeState, f: Frame, p: Palette, x: f32, y: f32, parent_x: f32, parent_w: f32) -> Result[(), UiError] can(Alloc, Ffi) {
     let sw = 280.0f32;
     let sy = if y + 200.0f32 > s.height { s.height - 208.0f32 } else if y < 8.0f32 { 8.0f32 } else { y };
-    s.add_overlay(x - 4.0f32, sy - 4.0f32, sw + 8.0f32, 260.0f32);
+    let sh = 260.0f32;
+    s.add_overlay(x - 4.0f32, sy - 4.0f32, sw + 8.0f32, sh);
+    s.add_popover_box(x, sy, sw, sh);
+    let bx = if x < parent_x { x } else { parent_x + parent_w - 2.0f32 };
+    let br = if x < parent_x { parent_x + 2.0f32 } else { x + sw };
+    s.submenu_rect = Rect { x: bx, y: sy, width: br - bx, height: sh };
     try f.begin_styled(UiStyle {
         absolute: Some(Point { x: x, y: sy }),
-        width: sw, align: 3u8, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+        width: sw, align: 3u8, clip: true, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
         radius: RADIUS_SURFACE, pad_x: INSET_SURFACE, pad_y: INSET_SURFACE,
         shadow: Some(p.shadow_popover), ..default
     });

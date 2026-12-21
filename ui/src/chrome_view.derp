@@ -199,6 +199,21 @@ fn update_animations(inout s: ChromeState, now_ns: u64) can(Alloc) {
             if s.next_deadline_ms < 0i32 || rem < s.next_deadline_ms { s.next_deadline_ms = if rem < 16i32 { 16i32 } else { rem }; }
         }
     }
+
+    // 4. Submenu hover open delay (140ms so sweeping across triggers never flashes submenu open)
+    if s.hover_submenu_pending != SUBMENU_NONE && s.hover_submenu_start_ns > 0u64 {
+        let elapsed = if now_ns > s.hover_submenu_start_ns { now_ns - s.hover_submenu_start_ns } else { 0u64 };
+        if elapsed >= 140000000u64 {
+            s.submenu = s.hover_submenu_pending;
+            s.hover_submenu_pending = SUBMENU_NONE;
+            s.hover_submenu_start_ns = 0u64;
+        } else {
+            let rem = ((140000000u64 - elapsed) / 1000000u64) as i32;
+            if s.next_deadline_ms < 0i32 || rem < s.next_deadline_ms {
+                s.next_deadline_ms = if rem < 16i32 { 16i32 } else { rem };
+            }
+        }
+    }
 }
 
 fn emit_navigate_input(inout s: ChromeState, text: Slice[u8], explicit: bool) can(Alloc) {
@@ -978,18 +993,76 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
             }
         },
         Press(id) => {
-            handle_press(inout s, f, id);
+            if id == s.t.popover_backdrop.id() {
+                if !s.point_in_popover_box(s.pointer_x, s.pointer_y) {
+                    s.close_popovers();
+                    s.address_palette_open = false;
+                    s.address_focused = false;
+                    s.suggestions.clear();
+                    f.blur();
+                }
+            } else {
+                handle_press(inout s, f, id);
+            }
         },
         Hover(hit_id, hx, hy) => {
             s.pointer_x = hx; s.pointer_y = hy; s.pointer_inside = true;
 
-            // Hover submenu opening in chrome menu & browser menu
+            // Submenu hover intent: 140ms delay on trigger, keep open inside submenu+bridge,
+            // immediate close on sibling main-menu rows or when leaving menu/submenu area
             if s.chrome_menu_open {
-                if hit_id == s.t.cm_layout.id() { s.submenu = SUBMENU_LAYOUT; }
-                else if hit_id == s.t.cm_windows.id() { s.submenu = SUBMENU_WINDOWS; }
+                if hit_id == s.t.cm_layout.id() {
+                    if s.submenu != SUBMENU_LAYOUT && s.hover_submenu_pending != SUBMENU_LAYOUT {
+                        s.hover_submenu_pending = SUBMENU_LAYOUT;
+                        s.hover_submenu_start_ns = now_ns;
+                    }
+                } else if hit_id == s.t.cm_windows.id() {
+                    if s.submenu != SUBMENU_WINDOWS && s.hover_submenu_pending != SUBMENU_WINDOWS {
+                        s.hover_submenu_pending = SUBMENU_WINDOWS;
+                        s.hover_submenu_start_ns = now_ns;
+                    }
+                } else if s.submenu != SUBMENU_NONE && rect_contains(s.submenu_rect, hx, hy) {
+                    s.hover_submenu_pending = SUBMENU_NONE;
+                    s.hover_submenu_start_ns = 0u64;
+                } else if hit_id == s.t.cm_new_tab.id() || hit_id == s.t.cm_reopen_tab.id() || hit_id == s.t.cm_autohide.id()
+                    || !s.point_in_popover_box(hx, hy) {
+                    s.submenu = SUBMENU_NONE;
+                    s.hover_submenu_pending = SUBMENU_NONE;
+                    s.hover_submenu_start_ns = 0u64;
+                } else {
+                    s.hover_submenu_pending = SUBMENU_NONE;
+                    s.hover_submenu_start_ns = 0u64;
+                }
             } else if s.panel == PANEL_MENU {
-                if hit_id == s.t.m_windows.id() { s.submenu = SUBMENU_WINDOWS; }
-                else if hit_id == s.t.m_script_cmds.id() { s.submenu = SUBMENU_SCRIPTS; }
+                if hit_id == s.t.m_windows.id() {
+                    if s.submenu != SUBMENU_WINDOWS && s.hover_submenu_pending != SUBMENU_WINDOWS {
+                        s.hover_submenu_pending = SUBMENU_WINDOWS;
+                        s.hover_submenu_start_ns = now_ns;
+                    }
+                } else if hit_id == s.t.m_script_cmds.id() {
+                    if s.submenu != SUBMENU_SCRIPTS && s.hover_submenu_pending != SUBMENU_SCRIPTS {
+                        s.hover_submenu_pending = SUBMENU_SCRIPTS;
+                        s.hover_submenu_start_ns = now_ns;
+                    }
+                } else if s.submenu != SUBMENU_NONE && rect_contains(s.submenu_rect, hx, hy) {
+                    s.hover_submenu_pending = SUBMENU_NONE;
+                    s.hover_submenu_start_ns = 0u64;
+                } else if hit_id == s.t.m_new_window.id() || hit_id == s.t.m_private_window.id()
+                    || hit_id == s.t.m_reopen_tab.id() || hit_id == s.t.m_new_workspace.id()
+                    || hit_id == s.t.m_zoom_out.id() || hit_id == s.t.m_zoom_reset.id() || hit_id == s.t.m_zoom_in.id()
+                    || hit_id == s.t.m_find.id() || hit_id == s.t.m_bookmark.id() || hit_id == s.t.m_inspect.id()
+                    || hit_id == s.t.m_page_styles.id() || hit_id == s.t.m_page_scripts.id()
+                    || hit_id == s.t.m_history.id() || hit_id == s.t.m_downloads.id() || hit_id == s.t.m_bookmarks.id()
+                    || hit_id == s.t.m_passwords.id() || hit_id == s.t.m_settings.id()
+                    || hit_id == s.t.m_close_window.id() || hit_id == s.t.m_quit.id()
+                    || !s.point_in_popover_box(hx, hy) {
+                    s.submenu = SUBMENU_NONE;
+                    s.hover_submenu_pending = SUBMENU_NONE;
+                    s.hover_submenu_start_ns = 0u64;
+                } else {
+                    s.hover_submenu_pending = SUBMENU_NONE;
+                    s.hover_submenu_start_ns = 0u64;
+                }
             }
 
             // VSR drag
@@ -1114,7 +1187,9 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
                         s.address_focused = false;
                     }
                     // Check if clicking outside active popover/menu/palette -> dismiss!
-                    if (s.panel != PANEL_NONE || s.tab_menu_open || s.chrome_menu_open || s.ws_editor_open || s.address_palette_open) && hit_id == 0u64 {
+                    if (s.panel != PANEL_NONE || s.tab_menu_open || s.chrome_menu_open || s.ws_editor_open || s.address_palette_open)
+                        && (hit_id == 0u64 || hit_id == s.t.popover_backdrop.id())
+                        && !s.point_in_popover_box(px, py) {
                         s.close_popovers();
                         s.address_palette_open = false;
                         s.address_focused = false;
@@ -1653,7 +1728,8 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
         scrollbar_rgba: None,
         ..default
     });
-    cur_y = cur_y + 2.0f32;
+    let tab_scroll_y = match f.scroll_position(s.t.tab_list_scroll) { Some(sp) => sp.offset, None => 0.0f32 };
+    cur_y = cur_y + 2.0f32 - tab_scroll_y;
 
     // Pinned tabs balanced grid
     if pin_count > 0usize {
