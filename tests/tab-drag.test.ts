@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { Window } from 'happy-dom';
-import { createBirdFixture } from '../demos/derpdesign/fixture';
+import { createBirdFixture } from './helpers/bird-fixture';
 import type { ShellController } from '../src/browser/controller';
 import { canDropTab } from '../src/browser/tab-tree';
 import { tabDragPreview } from '../src/ui/design/tab-drag';

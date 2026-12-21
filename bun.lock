@@ -20,7 +20,6 @@
         "zod": "^4.6.7",
       },
       "devDependencies": {
-        "@derpdesign/harness": "file:../DerpDesign/packages/harness",
         "@effect/tsgo": "0.77.1",
         "@effectweb/compiler": "0.21.0",
         "@modelcontextprotocol/client": "^2.5.0",
@@ -40,8 +39,6 @@
     "vite@8.4.2": "patches/vite@8.4.2.patch",
   },
   "packages": {
-    "@derpdesign/harness": ["@derpdesign/harness@file:../DerpDesign/packages/harness", {}],
-
     "@derpycrabs/ui": ["@derpycrabs/ui@file:../DerpUI", { "devDependencies": { "@effect/tsgo": "0.77.1", "@effectweb/base-ui": "0.21.0", "@effectweb/compiler": "0.21.0", "@effectweb/lucide": "0.21.0", "@types/bun": "1.4.5", "effect": "4.2.1", "effectweb": "0.21.0", "happy-dom": "21.0.4", "oxfmt": "0.82.0", "oxlint": "1.97.0", "tsrs": "7.1.0-rc.3", "typescript": "7.0.2" }, "peerDependencies": { "@effectweb/base-ui": "0.21.0", "@effectweb/lucide": "0.21.0", "effectweb": "0.21.0" }, "optionalPeers": ["@effectweb/base-ui", "@effectweb/lucide", "effectweb"], "hasInstallScript": true }],
 
     "@effect/tsgo": ["@effect/tsgo@0.77.1", "", { "optionalDependencies": { "@effect/tsgo-darwin-arm64": "0.77.1", "@effect/tsgo-darwin-x64": "0.77.1", "@effect/tsgo-linux-arm": "0.77.1", "@effect/tsgo-linux-arm64": "0.77.1", "@effect/tsgo-linux-x64": "0.77.1", "@effect/tsgo-win32-arm64": "0.77.1", "@effect/tsgo-win32-x64": "0.77.1" }, "bin": { "effect-tsgo": "dist/effect-tsgo.cjs" } }, "sha512-q2R5JNJwHiSu8SL/M28mN3mA4NgDIBfza5ARYhMUmqt0VrRgEizOXim5CIMup60gueULI7gH78t8+38FIppOXA=="],

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { decodeWorkspaces } from '../src/browser/workspaces';
 import { createController } from '../src/browser/controller';
-import { createBirdFixture } from '../demos/derpdesign/fixture';
+import { createBirdFixture } from './helpers/bird-fixture';
 import { canDropTab } from '../src/browser/tab-tree';
 test('workspace snapshots reject invalid identities and selections',()=>{
  const state={active:'one',items:[{id:'one',name:'Work',icon:'code',color:'sage'}]};

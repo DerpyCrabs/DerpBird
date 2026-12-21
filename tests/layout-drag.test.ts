@@ -2,7 +2,7 @@ import {expect,test} from 'bun:test';
 import {Window} from 'happy-dom';
 import {observeSplitInteractions} from '../src/browser/splits';
 import {canDropTab} from '../src/browser/tab-tree';
-import {createBirdFixture} from '../demos/derpdesign/fixture';
+import {createBirdFixture} from './helpers/bird-fixture';
 import type {Command} from '../src/browser/protocol';
 import type {ShellController} from '../src/browser/controller';
 import type {ChromeLayout} from '../src/browser/chrome-layout';

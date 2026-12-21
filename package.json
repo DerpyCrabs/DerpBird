@@ -28,10 +28,8 @@
     "test:proxy": "python3 scripts/workflow.py proxy",
     "test:new-tab:background": "python3 scripts/test-new-tab-background.py",
     "test:rendering:unit": "python3 -m unittest discover -s tests/rendering -v",
-    "demo:register": "bun demos/derpdesign/register.ts",
     "test:workspaces:engine": "python3 scripts/workflow.py build && python3 scripts/test-browser-layouts.py --workspaces",
     "test:layouts:engine": "python3 scripts/workflow.py build && python3 scripts/test-browser-layouts.py",
-    "test:demos": "bun test demos/derpdesign/fixture.test.ts",
     "agent:mcp": "bun src/automation/server.ts",
     "test:perf": "python3 scripts/benchmark-performance.py",
     "test:perf:browser": "python3 scripts/benchmark-browser.py",
@@ -43,7 +41,7 @@
     "test:agent": "python3 scripts/test-agent-browser.py",
     "test:agent:captures": "bun scripts/test-agent-captures.ts",
     "prepare": "effect-tsgo patch --no-typescript --oxlint --tsrs",
-    "lint": "oxlint src tests scripts demos vite.config.ts"
+    "lint": "oxlint src tests scripts vite.config.ts"
   },
   "dependencies": {
     "@derpycrabs/ui": "file:../DerpUI",
@@ -61,7 +59,6 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@derpdesign/harness": "file:../DerpDesign/packages/harness",
     "@effect/tsgo": "0.77.1",
     "@effectweb/compiler": "0.21.0",
     "@modelcontextprotocol/client": "^2.5.0",

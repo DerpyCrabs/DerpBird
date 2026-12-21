@@ -8,8 +8,7 @@ and native MCP automation.
 
 This is currently a multi-repository workspace, not a standalone source release.
 The engine fork referenced in `.gitmodules` must be accessible to the builder.
-EffectWeb 0.18.0 installs from npm. The demo harness uses the adjacent
-`../DerpDesign/packages/harness` checkout.
+EffectWeb 0.21.0 installs from npm.
 
 With Bun, Python 3, and the prerequisites from Ladybird's
 [build instructions](https://github.com/LadybirdBrowser/ladybird/blob/master/Documentation/BuildInstructionsLadybird.md):
@@ -31,7 +30,6 @@ is expected. Do not replace the pin with upstream HEAD.
 ```sh
 bun run check
 bun run test
-bun run test:demos
 python3 -m unittest discover -s tests/build -v
 ```
 
@@ -41,8 +39,7 @@ Native UI tests use an owned headless Wayland compositor. Install `sway` and
 not require a particular desktop workspace; `DERPBIRD_TEST_WORKSPACE` optionally
 checks an explicitly configured Hyprland workspace ID.
 
-See [DerpDesign demos](demos/derpdesign/README.md) for interactive fixtures and
-[Arch packaging](packaging/README.md) for installation instructions.
+See [Arch packaging](packaging/README.md) for installation instructions.
 
 ## Performance suite
 
