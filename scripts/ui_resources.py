@@ -5,12 +5,11 @@ from build_config import engine_build
 
 
 def ui_resource_files(directory: Path) -> dict[str, bytes]:
-    page = directory / 'derpbird.html'
     assets = directory / 'derpbird-assets'
-    if not page.is_file() or not assets.is_dir():
+    if not assets.is_dir() or not (assets / 'collections.js').is_file():
         raise RuntimeError(f'DerpBird UI resources missing: {directory}')
     return {**{name: (directory / name).read_bytes()
-               for name in ('derpbird.html', 'settings.html', 'bookmarks.html', 'history.html')
+               for name in ('settings.html', 'bookmarks.html', 'history.html')
                if (directory / name).is_file()}, **{
         f'derpbird-assets/{file.name}': file.read_bytes()
         for file in assets.iterdir() if file.is_file()
@@ -30,8 +29,8 @@ def sync_built_ui(root: Path) -> bool:
     expected = ui_resource_files(source)
     assets = target / 'derpbird-assets'
     assets.mkdir(exist_ok=True)
-    # Publish assets before their entry page. Only DerpBird-owned files change.
-    for name in sorted(expected, key=lambda name: name == 'derpbird.html'):
+    # Publish assets before their entry pages. Only DerpBird-owned files change.
+    for name in sorted(expected, key=lambda name: not name.startswith('derpbird-assets/')):
         destination = target / name
         if not destination.is_file() or destination.read_bytes() != expected[name]:
             shutil.copyfile(source / name, destination)

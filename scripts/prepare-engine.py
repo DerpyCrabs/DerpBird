@@ -20,6 +20,19 @@ for patch in sorted((root / 'native/patches').glob('*.patch')):
     subprocess.run(['git', '-C', str(source), 'apply', str(patch)], check=True)
 
 subprocess.run(['python3', str(root / 'scripts/generate-json-response-runtime.py')], check=True)
+# Build DerpL + Rune native UI static library and C header into UI/Qt.
+derp_bin = os.environ.get('DERP_BIN') or str(root.parent / 'DerpL/bin/derp')
+ui_dir = root / 'ui'
+ui_lib = source / 'UI/Qt/libderpbird_ui.a'
+ui_header = source / 'UI/Qt/derpbird_ui.h'
+ui_inputs = [ui_dir / 'derp.toml', *(ui_dir / 'src').glob('*.derp')]
+rune_dir = root.parent / 'DerpL/libs/rune'
+if rune_dir.is_dir():
+    ui_inputs.extend(rune_dir.glob('*.derp'))
+latest_ui = max((p.stat().st_mtime for p in ui_inputs if p.is_file()), default=0)
+if not ui_lib.is_file() or not ui_header.is_file() or latest_ui > min(ui_lib.stat().st_mtime, ui_header.stat().st_mtime):
+    subprocess.run([derp_bin, 'build', str(ui_dir / 'derp.toml'), '--lib', '--release', '-o', str(ui_lib)], check=True)
+    subprocess.run([derp_bin, 'emit-h', str(ui_dir / 'derp.toml'), '-o', str(ui_header)], check=True)
 for directory, destination in [('Fetch', 'Libraries/LibFetch/Loader'), ('HTTP', 'Libraries/LibHTTP'), ('WebUI', 'Libraries/LibWebView/WebUI'), ('Qt', 'UI/Qt'), ('Tests', 'Tests/LibWebView'), ('EngineTests', 'Tests/LibWeb'), ('WebContent', 'Libraries/LibWeb/Page')]:
     for file in (root / 'native' / directory).glob('*'):
         target = source / destination / file.name
@@ -44,7 +57,7 @@ for directory, subdirectories, filenames in os.walk(blocker_source):
             shutil.copyfile(file, target)
 subprocess.run(['python3', str(root / 'scripts/generate-blocker-resources.py')], check=True)
 dist = root / 'dist'
-if not (dist / 'index.html').is_file():
+if not (dist / 'assets/collections.js').is_file():
     raise SystemExit('Build the UI first: bun run build')
 assets = source / 'Base/res/ladybird/about-pages/derpbird-assets'
 assets.mkdir(exist_ok=True)
@@ -55,10 +68,6 @@ for file in (dist / 'assets').iterdir():
     target = assets / file.name
     if not target.exists() or target.read_bytes() != file.read_bytes():
         shutil.copyfile(file, target)
-html = (dist / 'index.html').read_text().replace('./assets/', 'resource://ladybird/about-pages/derpbird-assets/')
-page = source / 'Base/res/ladybird/about-pages/derpbird.html'
-if not page.exists() or page.read_text() != html:
-    page.write_text(html)
 print('DerpBird engine sources and trusted UI resources prepared.')
 
 # Only this generated directory is owned by DerpBird. Retire obsolete hashes.

@@ -22,9 +22,10 @@ class UIResourcesTest(unittest.TestCase):
             source, target = resource_directories(root)
             for path in [source, target]:
                 (path / 'derpbird-assets').mkdir(parents=True)
-            (source / 'derpbird.html').write_text('new.js')
-            (source / 'derpbird-assets/new.js').write_text('current')
-            (target / 'derpbird.html').write_text('old.js')
+            (source / 'bookmarks.html').write_text('new.js')
+            (source / 'derpbird-assets/collections.js').write_text('current')
+            (target / 'bookmarks.html').write_text('old.js')
+            (target / 'derpbird-assets/collections.js').write_text('stale')
             (target / 'derpbird-assets/old.js').write_text('obsolete')
             (target / 'welcome.html').write_text('upstream')
             with self.assertRaisesRegex(RuntimeError, 'stale'):
@@ -33,7 +34,7 @@ class UIResourcesTest(unittest.TestCase):
             verify_built_ui(root)
             self.assertFalse((target / 'derpbird-assets/old.js').exists())
             self.assertEqual((target / 'welcome.html').read_text(), 'upstream')
-            (target / 'derpbird-assets/new.js').write_text('changed')
+            (target / 'derpbird-assets/collections.js').write_text('changed')
             with self.assertRaisesRegex(RuntimeError, 'stale'):
                 verify_built_ui(root)
 

@@ -1,8 +1,6 @@
 import { collectionDialog } from './dialogs';
 import { mountBookmarkActions } from './bookmark-actions';
-import uiStyles from '@derpycrabs/ui/styles.css?inline';
-import branches from '../design/tree-branches.css?inline';
-import skin from './pages.css?inline';
+import skin from './pages.css' with { type: 'text' };
 
 function mountBookmarkNavigation(doc: Document) {
   const nav = doc.querySelector('#folders')!;
@@ -92,7 +90,7 @@ export function mountCollectionUI(doc: Document, page: string) {
   }
   doc.body.classList.add("preferences-theme", page);
   const style = doc.createElement("style");
-  style.textContent = [uiStyles, branches, skin].join("\n");
+  style.textContent = skin;
   doc.head.append(style);
   if (page === 'bookmarks') {
     mountBookmarkNavigation(doc);

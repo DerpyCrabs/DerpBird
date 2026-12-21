@@ -1,10 +1,9 @@
-import { Glob } from 'bun';
 import { strict as assert } from 'node:assert';
 import { stat } from 'node:fs/promises';
-const files = await Array.fromAsync(new Glob('dist/assets/style-compiler.worker-*.js').scan('.'));
-const bundle = (await Promise.all(files.map(async path => ({ path, size: (await stat(path)).size })))).find(file => file.size > 10000);
-assert(bundle, 'Build the UI before testing its compiler worker');
-const worker = new Worker(new URL('../' + bundle.path, import.meta.url));
+const workerPath = 'dist/assets/style-compiler.worker.js';
+const info = await stat(workerPath).catch(() => null);
+assert(info && info.size > 10000, 'Build the UI before testing its compiler worker');
+const worker = new Worker(new URL('../' + workerPath, import.meta.url));
 const timer = setTimeout(() => { worker.terminate(); throw new Error('Bundled compiler timed out'); }, 5000);
 try {
   for (const [preprocessor, source] of [

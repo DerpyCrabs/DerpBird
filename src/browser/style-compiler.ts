@@ -45,9 +45,6 @@ export function createStyleCompiler(loadImport?: (url: string, signal?: AbortSig
           let url: URL;
           if (workerURL) {
             url = workerURL;
-          } else if (typeof window !== 'undefined') {
-            const asset = await import('./style-compiler.worker?worker&url');
-            url = new URL(asset.default, import.meta.url);
           } else {
             const workerPath = './style-compiler.worker.ts';
             url = new URL(workerPath, import.meta.url);

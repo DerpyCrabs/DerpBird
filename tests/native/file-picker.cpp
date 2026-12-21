@@ -37,28 +37,10 @@ int main(int argc, char** argv)
     QWidget parent;
     Ladybird::DerpBirdFilePicker picker(&parent);
     size_t opened = 0;
-    bool mounted = false;
     view->on_request_file_picker = [&](auto const& types, auto multiple) {
         ++opened;
         picker.open(types, multiple,
             [&](auto files) { view->file_picker_closed(move(files)); });
-    };
-    view->on_derpbird_request = [&](JsonValue const& request, auto completion) {
-        auto type = request.as_object().get_string("type"sv).value_or(String {});
-        if (type == "command"sv)
-            mounted = true;
-        auto result = type == "snapshot"sv
-            ? R"({"version":1,"revision":1,"tabs":[],"activeTabId":null,"preferences":{"layout":"vertical","compact":false}})"sv
-            : type == "proxy.get"sv
-            ? R"({"revision":0,"active":"direct","options":{"schemaVersion":2}})"sv
-            : type.bytes_as_string_view().ends_with(".folders"sv)
-            ? R"({"directories":[],"files":[]})"sv
-            : type.bytes_as_string_view().ends_with(".list"sv)
-            ? R"({"revision":0,"items":[]})"sv
-            : "null"sv;
-        Core::deferred_invoke([completion = move(completion), result]() mutable {
-            completion(JsonValue::from_string(result));
-        });
     };
     bool ready = false, passed = false;
     view->on_console_message = [&](WebView::ConsoleOutput message) {
@@ -91,8 +73,9 @@ int main(int argc, char** argv)
                     .click_count = 1 });
         }
     };
+    loaded = false;
     view->start_sending_console_output(true, true);
-    view->load_from_browser_ui(URL::Parser::basic_parse("about:derpbird"sv).release_value());
+    view->load_html("<!doctype html><html><body></body></html>"sv);
     auto wait = [&](auto condition) {
         QElapsedTimer timer;
         timer.start();
@@ -103,7 +86,7 @@ int main(int argc, char** argv)
             usleep(1000);
         }
     };
-    wait([&] { return mounted; });
+    wait([&] { return loaded; });
     view->start_sending_console_output(true, true);
     view->run_javascript(R"JS((async()=>{
           const input=document.createElement('input');

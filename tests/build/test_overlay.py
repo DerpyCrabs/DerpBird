@@ -8,7 +8,7 @@ ENGINE = ROOT / 'vendor/ladybird'
 
 
 class EngineSourceTest(unittest.TestCase):
-    @unittest.skipUnless((ROOT / 'dist/index.html').is_file(), 'Build the UI before testing preparation')
+    @unittest.skipUnless((ROOT / 'dist/assets/collections.js').is_file(), 'Build the UI before testing preparation')
     def test_preparation_is_idempotent(self):
         def status(path):
             return subprocess.check_output(['git', '-C', str(path), 'status', '--porcelain', '--untracked-files=all'])
