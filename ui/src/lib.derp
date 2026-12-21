@@ -1136,6 +1136,57 @@ fn smoke_wrap_tabs_overflow_and_keyboard_focus() can(Alloc, Ffi, Block, Panic) {
         // list_h = 760 - 82 - 45 = 633 -> base_os = round(633 * 0.32) = 203px
         assert(cmp_scrolled > cmp_content_h - 633.0f32 + 160.0f32);
 
+        // 5. Retained pixel regression test: sweeping pointer across vertical hover_group tabs MUST NOT leave stuck hover pixels!
+        let ptr2 = derpbird_ui_create(UI_KIND_CHROME, 1000.0f32, 760.0f32, 1.6f32);
+        assert(!ptr_is_null(ptr2));
+        let h2 = ptr2 as *mut UiHost;
+        let snap_hov = "{\"version\":1,\"revision\":1,\"activeTabId\":\"t3\",\"preferences\":{\"layout\":\"vertical\",\"theme\":\"dark\",\"sidebarWidth\":220,\"chromeLayout\":{\"preset\":\"sidebar\",\"side\":\"left\",\"address\":\"top\",\"autoHide\":false}},\"tabs\":[{\"id\":\"t0\",\"url\":\"https://a.test\",\"title\":\"Alpha\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false},{\"id\":\"t1\",\"url\":\"https://b.test\",\"title\":\"Beta\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false},{\"id\":\"t2\",\"url\":\"https://c.test\",\"title\":\"Gamma\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false},{\"id\":\"t3\",\"url\":\"https://d.test\",\"title\":\"Delta\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false}]}";
+        assert(derpbird_ui_push_json(ptr2, PUSH_SNAPSHOT, raw_ptr(snap_hov[0]), snap_hov.len()) == 0i32);
+        assert(derpbird_ui_update(ptr2) == 1u8);
+        let r0 = (*h2).chrome.at[0].st.tabs.at[0].rect;
+        let r1 = (*h2).chrome.at[0].st.tabs.at[1].rect;
+        let r2 = (*h2).chrome.at[0].st.tabs.at[2].rect;
+        let pw = (*h2).pixels.at[0].width;
+        let sx = (150.0f32 * 1.6f32) as usize;
+        let sy0 = ((r0.y + 4.0f32) * 1.6f32) as usize;
+        let sy1 = ((r1.y + 4.0f32) * 1.6f32) as usize;
+        let rest0 = (*h2).pixels.at[0].argb.as_slice()[sy0 * pw + sx];
+        let rest1 = (*h2).pixels.at[0].argb.as_slice()[sy1 * pw + sx];
+
+        // Hover t0 and advance 200ms via synthetic timestamps so hover fades IN cleanly
+        var ts_ns: u64 = match monotonic() { Ok(t) => t.as_ns() + 1000000000u64, Err(_) => 1000000000u64 };
+        let mv0 = [PlatformEvent.PointerMove(Point { x: 120.0f32, y: r0.y + 16.0f32 })];
+        let _ = step_chrome(inout (*h2).chrome.at[0], mv0[..], "", Instant.at_ns(ts_ns), inout (*h2).pixels, inout (*h2).info, inout (*h2).out_clipboard, inout (*h2).out_drag, inout (*h2).out_commands);
+        let tick_ev = [PlatformEvent.TimerDue];
+        for _ in 0usize..12usize {
+            ts_ns = ts_ns + 20000000u64;
+            let _ = step_chrome(inout (*h2).chrome.at[0], tick_ev[..], "", Instant.at_ns(ts_ns), inout (*h2).pixels, inout (*h2).info, inout (*h2).out_clipboard, inout (*h2).out_drag, inout (*h2).out_commands);
+        }
+        let lit0 = (*h2).pixels.at[0].argb.as_slice()[sy0 * pw + sx];
+        assert(lit0 != rest0);
+
+        // Move off t0 -> t1 -> t2 -> pointer leave, then advance >200ms so fade-out completes cleanly
+        ts_ns = ts_ns + 20000000u64;
+        let mv1 = [PlatformEvent.PointerMove(Point { x: 120.0f32, y: r1.y + 16.0f32 })];
+        let _ = step_chrome(inout (*h2).chrome.at[0], mv1[..], "", Instant.at_ns(ts_ns), inout (*h2).pixels, inout (*h2).info, inout (*h2).out_clipboard, inout (*h2).out_drag, inout (*h2).out_commands);
+        ts_ns = ts_ns + 40000000u64;
+        let _ = step_chrome(inout (*h2).chrome.at[0], tick_ev[..], "", Instant.at_ns(ts_ns), inout (*h2).pixels, inout (*h2).info, inout (*h2).out_clipboard, inout (*h2).out_drag, inout (*h2).out_commands);
+        ts_ns = ts_ns + 20000000u64;
+        let mv2 = [PlatformEvent.PointerMove(Point { x: 120.0f32, y: r2.y + 16.0f32 })];
+        let _ = step_chrome(inout (*h2).chrome.at[0], mv2[..], "", Instant.at_ns(ts_ns), inout (*h2).pixels, inout (*h2).info, inout (*h2).out_clipboard, inout (*h2).out_drag, inout (*h2).out_commands);
+        ts_ns = ts_ns + 20000000u64;
+        let lv = [PlatformEvent.PointerLeave];
+        let _ = step_chrome(inout (*h2).chrome.at[0], lv[..], "", Instant.at_ns(ts_ns), inout (*h2).pixels, inout (*h2).info, inout (*h2).out_clipboard, inout (*h2).out_drag, inout (*h2).out_commands);
+        for _ in 0usize..15usize {
+            ts_ns = ts_ns + 20000000u64;
+            let _ = step_chrome(inout (*h2).chrome.at[0], tick_ev[..], "", Instant.at_ns(ts_ns), inout (*h2).pixels, inout (*h2).info, inout (*h2).out_clipboard, inout (*h2).out_drag, inout (*h2).out_commands);
+        }
+        let after0 = (*h2).pixels.at[0].argb.as_slice()[sy0 * pw + sx];
+        let after1 = (*h2).pixels.at[0].argb.as_slice()[sy1 * pw + sx];
+        assert(after0 == rest0);
+        assert(after1 == rest1);
+        derpbird_ui_destroy(ptr2);
+
         derpbird_ui_destroy(ptr);
     }
 }
