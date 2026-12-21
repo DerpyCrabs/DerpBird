@@ -1,0 +1,306 @@
+import std.alloc.vec.{Vec};
+import rune.{UiError, ImageHandle};
+import chrome_state.{ChromeState, str_eq};
+
+pub const EASE_CONTROL_MS: u32 = 140u32;
+pub const EASE_CONTROL_BEZIER: [f32; 4] = [0.2f32, 0.8f32, 0.2f32, 1.0f32];
+
+pub fn clamp01(t: f32) -> f32 {
+    if t <= 0.0f32 { return 0.0f32; }
+    if t >= 1.0f32 { return 1.0f32; }
+    return t;
+}
+
+pub fn ease_out_cubic(t_in: f32) -> f32 {
+    let t = clamp01(t_in);
+    let inv = 1.0f32 - t;
+    return 1.0f32 - inv * inv * inv;
+}
+
+pub fn ease_in_quad(t_in: f32) -> f32 {
+    let t = clamp01(t_in);
+    return t * t;
+}
+
+fn bezier_sample(a: f32, b: f32, t: f32) -> f32 {
+    let c = 3.0f32 * a;
+    let d = 3.0f32 * (b - a) - c;
+    let e = 1.0f32 - c - d;
+    return ((e * t + d) * t + c) * t;
+}
+
+fn bezier_slope(a: f32, b: f32, t: f32) -> f32 {
+    let c = 3.0f32 * a;
+    let d = 3.0f32 * (b - a) - c;
+    let e = 1.0f32 - c - d;
+    return (3.0f32 * e * t + 2.0f32 * d) * t + c;
+}
+
+/// Evaluate CSS cubic-bezier(p1x, p1y, p2x, p2y) at normalized time x in [0, 1].
+pub fn cubic_bezier(p1x: f32, p1y: f32, p2x: f32, p2y: f32, x_in: f32) -> f32 {
+    let x = clamp01(x_in);
+    if x <= 0.0f32 { return 0.0f32; }
+    if x >= 1.0f32 { return 1.0f32; }
+    var u = x;
+    for _ in 0usize..6usize {
+        let err = bezier_sample(p1x, p2x, u) - x;
+        let sl = bezier_slope(p1x, p2x, u);
+        if sl > 0.0001f32 {
+            u = clamp01(u - err / sl);
+        }
+    }
+    return clamp01(bezier_sample(p1y, p2y, u));
+}
+
+/// Overlay enter motion matching @derpycrabs/ui overlay-motion.css:
+/// 160ms cubic-bezier(0.2, 0.8, 0.2, 1): opacity 0 -> 1, translateY -3px -> 0px.
+pub fn overlay_enter(elapsed_ns: u64) -> (f32, f32, bool) {
+    if elapsed_ns >= 160000000u64 {
+        return (1.0f32, 0.0f32, false);
+    }
+    let t = (elapsed_ns as f32) / 160000000.0f32;
+    let e = cubic_bezier(0.2f32, 0.8f32, 0.2f32, 1.0f32, t);
+    return (e, -3.0f32 * (1.0f32 - e), true);
+}
+
+/// Overlay exit motion matching @derpycrabs/ui overlay-motion.css:
+/// 120ms ease-in: opacity 1 -> 0, translateY 0px -> -3px.
+pub fn overlay_exit(elapsed_ns: u64) -> (f32, f32, bool) {
+    if elapsed_ns >= 120000000u64 {
+        return (0.0f32, -3.0f32, false);
+    }
+    let t = (elapsed_ns as f32) / 120000000.0f32;
+    let e = ease_in_quad(t);
+    return (1.0f32 - e, -3.0f32 * e, true);
+}
+
+/// Adaptive vertical tab overscroll matching tab-overscroll.ts:
+/// 0 while content fits; clamp(round(view_h * 0.32), 96, 240) once overflowing.
+pub fn compute_overscroll_base(content_h: f32, view_h: f32) -> f32 {
+    if view_h <= 0.0f32 || content_h <= view_h {
+        return 0.0f32;
+    }
+    let raw = ((view_h * 0.32f32) + 0.5f32) as i32;
+    var px = raw as f32;
+    if px < 96.0f32 { px = 96.0f32; }
+    if px > 240.0f32 { px = 240.0f32; }
+    return px;
+}
+
+/// Exact port of tab-tree.ts canDropTab.
+/// placement: 1=before, 2=inside, 3=after.
+pub fn can_drop_tab(s: ChromeState, src_idx: usize, tgt_idx: usize, placement: u8) -> bool {
+    if src_idx >= s.tabs.len() || tgt_idx >= s.tabs.len() || src_idx == tgt_idx { return false; }
+    if s.tabs.at[src_idx].private_tab != s.tabs.at[tgt_idx].private_tab { return false; }
+    if s.tabs.at[src_idx].pinned != s.tabs.at[tgt_idx].pinned { return false; }
+    if str_eq(s.tabs.at[tgt_idx].parent_id.as_slice(), s.tabs.at[src_idx].id.as_slice()) { return false; }
+    let has_parent_result = if placement == 2u8 {
+        true
+    } else {
+        !s.tabs.at[tgt_idx].parent_id.is_empty()
+    };
+    if has_parent_result {
+        if s.tabs.at[src_idx].pinned { return false; }
+        if s.tab_has_children(s.tabs.at[src_idx].id.as_slice()) { return false; }
+    }
+    return true;
+}
+
+/// Exact port of tab-tree.ts projectTabMove.
+/// Returns the projected tab index ordering and the index of the projected parent
+/// for `src_idx` (or `s.tabs.len()` meaning top-level / no parent).
+pub fn project_tab_move(
+    s: ChromeState,
+    src_idx: usize,
+    tgt_idx: usize,
+    placement: u8,
+    inout out_order: Vec[usize],
+) -> usize can(Alloc) {
+    out_order.clear();
+    let n = s.tabs.len();
+    if src_idx >= n || tgt_idx >= n || placement == 0u8 || !can_drop_tab(s, src_idx, tgt_idx, placement) {
+        for i in 0usize..n { let _ = out_order.push(i); }
+        return n;
+    }
+
+    // Build remaining tabs (excluding source and its children)
+    var rem = Vec::[usize].new();
+    defer (move rem).dispose();
+    var src_children = Vec::[usize].new();
+    defer (move src_children).dispose();
+    for i in 0usize..n {
+        if i == src_idx { continue; }
+        if str_eq(s.tabs.at[i].parent_id.as_slice(), s.tabs.at[src_idx].id.as_slice()) {
+            let _ = src_children.push(i);
+            continue;
+        }
+        let _ = rem.push(i);
+    }
+
+    // Check if target belongs to a split pair that does not include source
+    var split_first: usize = n;
+    var split_second: usize = n;
+    for si in 0usize..s.splits.len() {
+        if str_eq(s.splits.at[si].first_tab_id.as_slice(), s.tabs.at[src_idx].id.as_slice())
+            || str_eq(s.splits.at[si].second_tab_id.as_slice(), s.tabs.at[src_idx].id.as_slice()) {
+            continue;
+        }
+        if str_eq(s.splits.at[si].first_tab_id.as_slice(), s.tabs.at[tgt_idx].id.as_slice())
+            || str_eq(s.splits.at[si].second_tab_id.as_slice(), s.tabs.at[tgt_idx].id.as_slice()) {
+            if let Some(fi) = s.find_tab_index(s.splits.at[si].first_tab_id.as_slice()) { split_first = fi; }
+            if let Some(sci) = s.find_tab_index(s.splits.at[si].second_tab_id.as_slice()) { split_second = sci; }
+            break;
+        }
+    }
+
+    // Resolve projected parent index (n means no parent)
+    var parent_idx: usize = n;
+    if placement == 2u8 {
+        if split_first < n {
+            parent_idx = split_first;
+        } else if !s.tabs.at[tgt_idx].parent_id.is_empty() {
+            parent_idx = s.find_tab_index(s.tabs.at[tgt_idx].parent_id.as_slice()) ?? tgt_idx;
+        } else {
+            parent_idx = tgt_idx;
+        }
+    } else if !s.tabs.at[tgt_idx].parent_id.is_empty() {
+        parent_idx = s.find_tab_index(s.tabs.at[tgt_idx].parent_id.as_slice()) ?? n;
+    }
+
+    let anchor_idx = if placement == 2u8 && parent_idx < n { parent_idx } else { tgt_idx };
+    var ins: usize = rem.len();
+    for ri in 0usize..rem.len() {
+        if rem.as_slice()[ri] == anchor_idx { ins = ri; break; }
+    }
+
+    if placement == 1u8 {
+        if split_second == tgt_idx && split_first < n {
+            for ri in 0usize..rem.len() {
+                if rem.as_slice()[ri] == split_first { ins = ri; break; }
+            }
+        }
+    } else {
+        if ins < rem.len() { ins = ins + 1usize; }
+        let group_root_idx = if placement == 2u8 { anchor_idx } else if split_first < n { split_first } else { anchor_idx };
+        if placement == 2u8 || parent_idx >= n {
+            if split_second < n && ins < rem.len() && rem.as_slice()[ins] == split_second {
+                ins = ins + 1usize;
+            }
+            while ins < rem.len() {
+                let cand = rem.as_slice()[ins];
+                if str_eq(s.tabs.at[cand].parent_id.as_slice(), s.tabs.at[group_root_idx].id.as_slice()) {
+                    ins = ins + 1usize;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    for ri in 0usize..ins {
+        let _ = out_order.push(rem.as_slice()[ri]);
+    }
+    let _ = out_order.push(src_idx);
+    for ci in 0usize..src_children.len() {
+        let _ = out_order.push(src_children.as_slice()[ci]);
+    }
+    for ri in ins..rem.len() {
+        let _ = out_order.push(rem.as_slice()[ri]);
+    }
+    return parent_idx;
+}
+
+/// Rasterize a supersampled 4x antialiased concave quarter-circle fillet (radius r px)
+/// matching contour.ts: `H (x-r) Q x y x (y-r)` (left) or `V (y-r) Q end y (end+r) y` (right).
+/// Fill color is `fill_rgba` (below the curve) and 1px stroke along the arc is `stroke_rgba`.
+pub fn make_contour_fillet(size: u32, is_right: bool, fill_rgba: u32, stroke_rgba: u32) -> Option[ImageHandle] can(Alloc) {
+    let w = size as usize;
+    let h = size as usize;
+    let stride = w * 4usize;
+    var buf = match Vec::[u8].filled(stride * h, 0u8) {
+        Ok(v) => move v,
+        Err(_) => return None,
+    };
+    let dst = buf.as_mut_slice();
+    let fr = ((fill_rgba >> 24u32) & 0xffu32) as f32;
+    let fg = ((fill_rgba >> 16u32) & 0xffu32) as f32;
+    let fb = ((fill_rgba >> 8u32) & 0xffu32) as f32;
+    let fa = (fill_rgba & 0xffu32) as f32 / 255.0f32;
+
+    let sr = ((stroke_rgba >> 24u32) & 0xffu32) as f32;
+    let sg = ((stroke_rgba >> 16u32) & 0xffu32) as f32;
+    let sb = ((stroke_rgba >> 8u32) & 0xffu32) as f32;
+    let sa = (stroke_rgba & 0xffu32) as f32 / 255.0f32;
+
+    let rf = size as f32;
+    let px_scale = rf / 12.0f32;
+    // Center of the outer circle that creates a concave quarter-fillet:
+    // Left fillet: circle center at (0, 0), radius rf. Inside fill is dist >= rf.
+    // Right fillet: circle center at (rf, 0), radius rf. Inside fill is dist >= rf.
+    let cx = if is_right { rf } else { 0.0f32 };
+    let cy = 0.0f32;
+    let stroke_half = 0.55f32 * px_scale;
+    let arc_r = rf - 0.5f32 * px_scale;
+
+    for py in 0usize..h {
+        for px in 0usize..w {
+            var acc_r = 0.0f32;
+            var acc_g = 0.0f32;
+            var acc_b = 0.0f32;
+            var acc_a = 0.0f32;
+            // 4x4 supersampling for silky-smooth anti-aliased curve at any HiDPI scale
+            for sy in 0usize..4usize {
+                let y = (py as f32) + ((sy as f32) + 0.5f32) * 0.25f32;
+                let dy = y - cy;
+                for sx in 0usize..4usize {
+                    let x = (px as f32) + ((sx as f32) + 0.5f32) * 0.25f32;
+                    let dx = x - cx;
+                    // Distance from circle center using Newton-refined sqrt
+                    let d2 = dx * dx + dy * dy;
+                    var dist = rf;
+                    if d2 > 0.0001f32 {
+                        dist = d2 / rf;
+                        if dist < 0.1f32 { dist = 0.1f32; }
+                        for _ in 0usize..5usize { dist = 0.5f32 * (dist + d2 / dist); }
+                    } else {
+                        dist = 0.0f32;
+                    }
+                    // Arc stroke centered at dist == arc_r (exact 1 logical px stroke on outer edge of fill)
+                    let sd = dist - arc_r;
+                    let abs_sd = if sd < 0.0f32 { -sd } else { sd };
+                    if abs_sd <= stroke_half {
+                        // Stroke pixel (premultiplied over fill if inside)
+                        acc_r = acc_r + sr * sa;
+                        acc_g = acc_g + sg * sa;
+                        acc_b = acc_b + sb * sa;
+                        acc_a = acc_a + sa;
+                    } else if dist > arc_r {
+                        // Fill pixel (tab surface)
+                        acc_r = acc_r + fr * fa;
+                        acc_g = acc_g + fg * fa;
+                        acc_b = acc_b + fb * fa;
+                        acc_a = acc_a + fa;
+                    }
+                }
+            }
+            let a = acc_a / 16.0f32;
+            let idx = (py * w + px) * 4usize;
+            if a > 0.001f32 {
+                // Non-premultiplied RGBA8888 expected by ImageHandle
+                var cr = (acc_r / 16.0f32) / a;
+                var cg = (acc_g / 16.0f32) / a;
+                var cb = (acc_b / 16.0f32) / a;
+                var ca = a * 255.0f32;
+                if cr > 255.0f32 { cr = 255.0f32; }
+                if cg > 255.0f32 { cg = 255.0f32; }
+                if cb > 255.0f32 { cb = 255.0f32; }
+                if ca > 255.0f32 { ca = 255.0f32; }
+                dst[idx + 0usize] = (cr + 0.5f32) as u8;
+                dst[idx + 1usize] = (cg + 0.5f32) as u8;
+                dst[idx + 2usize] = (cb + 0.5f32) as u8;
+                dst[idx + 3usize] = (ca + 0.5f32) as u8;
+            }
+        }
+    }
+    return ImageHandle.new(size, size, stride, move buf);
+}

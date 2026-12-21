@@ -2038,7 +2038,7 @@ fn render_console_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
     try s.icons.draw(f, ICON_SEARCH, 14.0f32, p.muted);
     try f.named_input(s.t.console_filter, "Filter console", s.console_filter.as_slice(), "Filter console", None, UiStyle {
         flex_grow: 1.0f32, height: 24.0f32, padding: Some(pad(5.0f32, 0.0f32, 0.0f32, 0.0f32)),
-        fg_rgba: p.text, placeholder_rgba: Some(p.subtle), font_size: 12.0f32, ..default
+        fg_rgba: p.text, placeholder_rgba: Some(p.subtle), font_size: 12.0f32, focus_width: 0.0f32, ..default
     });
     try f.end();
 
@@ -2110,7 +2110,7 @@ fn render_console_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
     try s.icons.draw(f, ICON_CHEVRON_RIGHT, 16.0f32, p.accent);
     try f.named_input(s.t.console_expr, "Console expression", s.console_expr.as_slice(), "Evaluate an expression", None, UiStyle {
         flex_grow: 1.0f32, height: 28.0f32, padding: Some(pad(6.0f32, 0.0f32, 0.0f32, 0.0f32)),
-        fg_rgba: p.text, placeholder_rgba: Some(p.subtle), font_size: 12.0f32, ..default
+        fg_rgba: p.text, placeholder_rgba: Some(p.subtle), font_size: 12.0f32, focus_width: 0.0f32, ..default
     });
     let can_run = !s.evaluating && !is_blank(s.console_expr.as_slice());
     let run_fg = if can_run { p.muted } else { p.subtle };
@@ -2205,7 +2205,7 @@ fn render_sources_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
     try s.icons.draw(f, ICON_SEARCH, 14.0f32, p.muted);
     try f.named_input(s.t.source_query, "Find in source", s.source_query.as_slice(), "Find in file", None, UiStyle {
         flex_grow: 1.0f32, height: 26.0f32, padding: Some(pad(5.0f32, 0.0f32, 0.0f32, 0.0f32)),
-        fg_rgba: p.text, placeholder_rgba: Some(p.subtle), font_size: 12.0f32, ..default
+        fg_rgba: p.text, placeholder_rgba: Some(p.subtle), font_size: 12.0f32, focus_width: 0.0f32, ..default
     });
     try f.end();
     try draw_hline(f, p.line);
@@ -2309,7 +2309,7 @@ fn render_network_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
     try s.icons.draw(f, ICON_SEARCH, 14.0f32, p.muted);
     try f.named_input(s.t.net_filter, "Filter requests", s.net_filter.as_slice(), "Filter URL · status:404 · method:POST", None, UiStyle {
         flex_grow: 1.0f32, height: 24.0f32, padding: Some(pad(5.0f32, 0.0f32, 0.0f32, 0.0f32)),
-        fg_rgba: p.text, placeholder_rgba: Some(p.subtle), font_size: 12.0f32, ..default
+        fg_rgba: p.text, placeholder_rgba: Some(p.subtle), font_size: 12.0f32, focus_width: 0.0f32, ..default
     });
     if !s.net_filter.is_empty() {
         try f.hover_button_begin(s.t.net_filter_clear, "Clear filter", UiStyle {
@@ -2680,7 +2680,7 @@ fn render_detail_body(s: DevToolsState, f: Frame, p: Palette, ri: usize, inner_h
         try s.icons.draw(f, ICON_SEARCH, 14.0f32, p.muted);
         try f.named_input(s.t.detail_find, "Search response", s.resp_query.as_slice(), "Find in response", None, UiStyle {
             flex_grow: 1.0f32, height: 26.0f32, padding: Some(pad(5.0f32, 0.0f32, 0.0f32, 0.0f32)),
-            fg_rgba: p.text, placeholder_rgba: Some(p.subtle), font_size: 12.0f32, ..default
+            fg_rgba: p.text, placeholder_rgba: Some(p.subtle), font_size: 12.0f32, focus_width: 0.0f32, ..default
         });
         try f.hover_button_begin(s.t.detail_case, "Match case", UiStyle {
             dir: 1u8, width: 24.0f32, height: 24.0f32, align: 1u8, justify: 1u8,

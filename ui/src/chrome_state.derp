@@ -126,13 +126,23 @@ pub linear struct TabItem {
     // Layout / animation tracking
     pub rect: Rect,
     pub prev_rect: Rect,
+    pub orig_rect: Rect,
+    pub anim_from_x: f32,
+    pub anim_from_y: f32,
+    pub anim_from_w: f32,
+    pub anim_start_ns: u64,
+    pub visual_x: f32,
+    pub visual_y: f32,
+    pub visual_w: f32,
     pub was_pinned: bool,
 }
 impl TabItem {
     pub fn dispose(own self) can(Alloc) {
         let TabItem { id, parent_id, url, title, favicon_key: _, loading: _, can_go_back: _, can_go_forward: _,
             pinned: _, audible: _, muted: _, private_tab: _, blank_new_tab: _, zoom: _,
-            tab_target: _, close_target: _, rect: _, prev_rect: _, was_pinned: _ } = move self;
+            tab_target: _, close_target: _, rect: _, prev_rect: _, orig_rect: _,
+            anim_from_x: _, anim_from_y: _, anim_from_w: _, anim_start_ns: _,
+            visual_x: _, visual_y: _, visual_w: _, was_pinned: _ } = move self;
         (move id).dispose();
         (move parent_id).dispose();
         (move url).dispose();
@@ -500,6 +510,11 @@ pub struct ChromeTargets {
     pub err_dismiss: Target,
     // Invisible backdrop behind open popovers/menus for reliable outside-click dismiss
     pub popover_backdrop: Target,
+    // Composited animation layers (popovers, exiting ghost, submenu, drag card)
+    pub layer_panel: Target,
+    pub layer_ghost: Target,
+    pub layer_submenu: Target,
+    pub layer_drag: Target,
 }
 
 fn fresh(slot: usize) -> Result[Target, UiError] {
@@ -562,6 +577,10 @@ impl ChromeTargets {
             cred_cap_save: try fresh(136usize), cred_cap_never: try fresh(137usize), cred_cap_cancel: try fresh(138usize),
             err_dismiss: try fresh(139usize),
             popover_backdrop: try fresh(140usize),
+            layer_panel: try fresh(141usize),
+            layer_ghost: try fresh(142usize),
+            layer_submenu: try fresh(143usize),
+            layer_drag: try fresh(144usize),
         });
     }
 }
@@ -641,9 +660,16 @@ pub linear struct ChromeState {
 
     // Active panels / context menus / popovers
     pub panel: u8,
+    pub panel_open_ns: u64,
+    pub exiting_panel: u8,
+    pub exiting_panel_start_ns: u64,
     pub submenu: u8,
+    pub submenu_open_ns: u64,
+    pub exiting_submenu: u8,
+    pub exiting_submenu_start_ns: u64,
     pub hover_submenu_pending: u8,
     pub hover_submenu_start_ns: u64,
+    pub hover_submenu_close_ns: u64,
     pub submenu_y: f32,
     pub tab_menu_open: bool,
     pub tab_menu_tab_id: StrBuf,
@@ -751,14 +777,36 @@ pub linear struct ChromeState {
     pub resizing_sidebar: bool,
     pub resizing_split: bool,
     pub vsr_dragging: bool,
-    // Tab drag
+    // Tab drag & live projection / FLIP / landing
     pub drag_candidate_id: StrBuf,
     pub drag_start_x: f32,
     pub drag_start_y: f32,
     pub drag_active: bool,
+    pub drag_origin_rect: Rect,
+    pub drag_slot_rect: Rect,
     pub drag_drop_target_id: StrBuf,
     pub drag_drop_mode: u8, // 0=none, 1=before, 2=inside, 3=after
+    pub drag_prev_target_id: StrBuf,
+    pub drag_prev_mode: u8,
     pub drag_split_edge: u8, // 0=none, 1=left, 2=right, 3=top, 4=bottom, 5=detach
+    pub drag_landing: bool,
+    pub drag_landing_cancel: bool,
+    pub drag_landing_start_ns: u64,
+    pub drag_land_from_x: f32,
+    pub drag_land_from_y: f32,
+    pub drag_land_from_w: f32,
+    pub drag_land_from_h: f32,
+    pub drag_auto_scroll_speed: f32,
+    // Vertical tab adaptive overscroll & close-jump suppression
+    pub tab_overscroll_hold: f32,
+    pub tab_overscroll_settle_from: f32,
+    pub tab_overscroll_settle_to: f32,
+    pub tab_overscroll_settle_start_ns: u64,
+    pub tab_overscroll_settling: bool,
+    pub tab_prev_content_h: f32,
+    pub tab_last_scroll_y: f32,
+    pub tab_close_guard_until_ns: u64,
+    pub tab_pointer_in_rail: bool,
     // Auto-hide reveal animation
     pub chrome_revealed: bool,
     pub reveal_progress: f32,
@@ -777,6 +825,7 @@ pub linear struct ChromeState {
     pub contour_from_w: f32,
     pub contour_start_ns: u64,
     pub contour_initialized: bool,
+    pub contour_animating: bool,
     pub last_active_tab_id: StrBuf,
 
     // Computed layout outputs for Qt host
@@ -812,7 +861,9 @@ impl ChromeState {
             suggestion_query_id: 0u64, suggestions: LinearVec::[SuggestionItem].new(), suggestion_sel: -1i32,
             want_focus_address: false, want_select_all_address: false, want_focus_find: false, want_select_all_find: false,
             find_open: false, find_tab_id: StrBuf.new(), find_query: StrBuf.new(), find_case_sensitive: false, find_current_match: 0u32, find_total_matches: None,
-            panel: PANEL_NONE, submenu: SUBMENU_NONE, hover_submenu_pending: SUBMENU_NONE, hover_submenu_start_ns: 0u64, submenu_y: 0.0f32,
+            panel: PANEL_NONE, panel_open_ns: 0u64, exiting_panel: PANEL_NONE, exiting_panel_start_ns: 0u64,
+            submenu: SUBMENU_NONE, submenu_open_ns: 0u64, exiting_submenu: SUBMENU_NONE, exiting_submenu_start_ns: 0u64,
+            hover_submenu_pending: SUBMENU_NONE, hover_submenu_start_ns: 0u64, hover_submenu_close_ns: 0u64, submenu_y: 0.0f32,
             tab_menu_open: false, tab_menu_tab_id: StrBuf.new(), tab_menu_x: 0.0f32, tab_menu_y: 0.0f32,
             chrome_menu_open: false, chrome_menu_x: 0.0f32, chrome_menu_y: 0.0f32,
             dl_action_id: StrBuf.new(), dl_action_x: 0.0f32, dl_action_y: 0.0f32,
@@ -842,11 +893,22 @@ impl ChromeState {
             hovered_tab_id: StrBuf.new(), prewarm_tab_id: StrBuf.new(), prewarm_at_ns: 0u64,
             resizing_sidebar: false, resizing_split: false, vsr_dragging: false,
             drag_candidate_id: StrBuf.new(), drag_start_x: 0.0f32, drag_start_y: 0.0f32, drag_active: false,
-            drag_drop_target_id: StrBuf.new(), drag_drop_mode: 0u8, drag_split_edge: 0u8,
+            drag_origin_rect: Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 },
+            drag_slot_rect: Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 },
+            drag_drop_target_id: StrBuf.new(), drag_drop_mode: 0u8,
+            drag_prev_target_id: StrBuf.new(), drag_prev_mode: 0u8,
+            drag_split_edge: 0u8,
+            drag_landing: false, drag_landing_cancel: false, drag_landing_start_ns: 0u64,
+            drag_land_from_x: 0.0f32, drag_land_from_y: 0.0f32, drag_land_from_w: 0.0f32, drag_land_from_h: 0.0f32,
+            drag_auto_scroll_speed: 0.0f32,
+            tab_overscroll_hold: 0.0f32, tab_overscroll_settle_from: 0.0f32, tab_overscroll_settle_to: 0.0f32,
+            tab_overscroll_settle_start_ns: 0u64, tab_overscroll_settling: false,
+            tab_prev_content_h: 0.0f32, tab_last_scroll_y: 0.0f32,
+            tab_close_guard_until_ns: 0u64, tab_pointer_in_rail: false,
             chrome_revealed: false, reveal_progress: 0.0f32, reveal_from: 0.0f32, reveal_to: 0.0f32,
             reveal_anim_start_ns: 0u64, reveal_dwell_start_ns: 0u64, hide_grace_start_ns: 0u64,
             pin_anim_start_ns: 0u64, pin_anim_active: false,
-            contour_x: 0.0f32, contour_w: 0.0f32, contour_from_x: 0.0f32, contour_from_w: 0.0f32, contour_start_ns: 0u64, contour_initialized: false,
+            contour_x: 0.0f32, contour_w: 0.0f32, contour_from_x: 0.0f32, contour_from_w: 0.0f32, contour_start_ns: 0u64, contour_initialized: false, contour_animating: false,
             last_active_tab_id: StrBuf.new(),
             viewport: Rect { x: 196.0f32, y: 40.0f32, width: if w > 196.0f32 { w - 196.0f32 } else { 1.0f32 }, height: if h > 40.0f32 { h - 40.0f32 } else { 1.0f32 } },
             overlay_count: 0u32, overlays: [0.0f32; 32], popover_box_count: 0u32, popover_boxes: [0.0f32; 32],
@@ -866,7 +928,9 @@ impl ChromeState {
             address_focused: _, address_dirty: _, address_text, address_palette_open: _, palette_new_tab: _, suggestion_query_id: _, suggestions, suggestion_sel: _,
             want_focus_address: _, want_select_all_address: _, want_focus_find: _, want_select_all_find: _,
             find_open: _, find_tab_id, find_query, find_case_sensitive: _, find_current_match: _, find_total_matches: _,
-            panel: _, submenu: _, hover_submenu_pending: _, hover_submenu_start_ns: _, submenu_y: _, tab_menu_open: _, tab_menu_tab_id, tab_menu_x: _, tab_menu_y: _,
+            panel: _, panel_open_ns: _, exiting_panel: _, exiting_panel_start_ns: _,
+            submenu: _, submenu_open_ns: _, exiting_submenu: _, exiting_submenu_start_ns: _,
+            hover_submenu_pending: _, hover_submenu_start_ns: _, hover_submenu_close_ns: _, submenu_y: _, tab_menu_open: _, tab_menu_tab_id, tab_menu_x: _, tab_menu_y: _,
             chrome_menu_open: _, chrome_menu_x: _, chrome_menu_y: _, dl_action_id, dl_action_x: _, dl_action_y: _,
             proxy_busy: _, proxy_active, proxy_revision: _, proxy_profiles, proxy_has_site: _, proxy_site_host, proxy_site_profile, proxy_site_proxied: _,
             proxy_failures_open: _, proxy_failures, proxy_undo_msg, proxy_has_undo: _, proxy_error,
@@ -882,10 +946,18 @@ impl ChromeState {
             error_msg,
             pointer_x: _, pointer_y: _, pointer_inside: _, hovered_tab_id, prewarm_tab_id, prewarm_at_ns: _,
             resizing_sidebar: _, resizing_split: _, vsr_dragging: _,
-            drag_candidate_id, drag_start_x: _, drag_start_y: _, drag_active: _, drag_drop_target_id, drag_drop_mode: _, drag_split_edge: _,
+            drag_candidate_id, drag_start_x: _, drag_start_y: _, drag_active: _,
+            drag_origin_rect: _, drag_slot_rect: _, drag_drop_target_id, drag_drop_mode: _,
+            drag_prev_target_id, drag_prev_mode: _, drag_split_edge: _,
+            drag_landing: _, drag_landing_cancel: _, drag_landing_start_ns: _,
+            drag_land_from_x: _, drag_land_from_y: _, drag_land_from_w: _, drag_land_from_h: _,
+            drag_auto_scroll_speed: _,
+            tab_overscroll_hold: _, tab_overscroll_settle_from: _, tab_overscroll_settle_to: _,
+            tab_overscroll_settle_start_ns: _, tab_overscroll_settling: _,
+            tab_prev_content_h: _, tab_last_scroll_y: _, tab_close_guard_until_ns: _, tab_pointer_in_rail: _,
             chrome_revealed: _, reveal_progress: _, reveal_from: _, reveal_to: _, reveal_anim_start_ns: _, reveal_dwell_start_ns: _, hide_grace_start_ns: _,
             pin_anim_start_ns: _, pin_anim_active: _,
-            contour_x: _, contour_w: _, contour_from_x: _, contour_from_w: _, contour_start_ns: _, contour_initialized: _, last_active_tab_id,
+            contour_x: _, contour_w: _, contour_from_x: _, contour_from_w: _, contour_start_ns: _, contour_initialized: _, contour_animating: _, last_active_tab_id,
             viewport: _, overlay_count: _, overlays: _, popover_box_count: _, popover_boxes: _, submenu_rect: _, capture_input: _, animating_custom: _, next_deadline_ms: _,
         } = move self;
         (move icons).dispose(); (move commands).dispose();
@@ -912,7 +984,7 @@ impl ChromeState {
         (move cred_draft_id).dispose(); (move cred_draft_origin).dispose(); (move cred_draft_user).dispose(); (move cred_draft_pass).dispose();
         (move cred_status).dispose(); (move cred_error).dispose(); (move error_msg).dispose();
         (move hovered_tab_id).dispose(); (move prewarm_tab_id).dispose();
-        (move drag_candidate_id).dispose(); (move drag_drop_target_id).dispose(); (move last_active_tab_id).dispose();
+        (move drag_candidate_id).dispose(); (move drag_drop_target_id).dispose(); (move drag_prev_target_id).dispose(); (move last_active_tab_id).dispose();
     }
 
     pub fn is_vertical(self) -> bool {
@@ -1001,11 +1073,72 @@ impl ChromeState {
         self.submenu = SUBMENU_NONE;
         self.hover_submenu_pending = SUBMENU_NONE;
         self.hover_submenu_start_ns = 0u64;
+        self.hover_submenu_close_ns = 0u64;
         self.tab_menu_open = false;
         self.chrome_menu_open = false;
         self.dl_action_id.clear();
         self.ws_editor_open = false;
         self.dlg_bm_folder_open = false;
+    }
+
+    pub fn close_popovers_animated(inout self, now_ns: u64) {
+        if self.panel != PANEL_NONE {
+            self.exiting_panel = self.panel;
+            self.exiting_panel_start_ns = now_ns;
+        }
+        if self.submenu != SUBMENU_NONE {
+            self.exiting_submenu = self.submenu;
+            self.exiting_submenu_start_ns = now_ns;
+        }
+        self.close_popovers();
+    }
+
+    pub fn open_panel_animated(inout self, next_panel: u8, now_ns: u64) {
+        let prev = self.panel;
+        if prev == next_panel {
+            self.close_popovers_animated(now_ns);
+            return;
+        }
+        if prev != PANEL_NONE {
+            self.exiting_panel = prev;
+            self.exiting_panel_start_ns = now_ns;
+        }
+        if self.submenu != SUBMENU_NONE {
+            self.exiting_submenu = self.submenu;
+            self.exiting_submenu_start_ns = now_ns;
+        }
+        self.close_popovers();
+        self.panel = next_panel;
+        self.panel_open_ns = now_ns;
+    }
+
+    pub fn open_submenu_animated(inout self, next_sub: u8, now_ns: u64) {
+        if self.submenu == next_sub {
+            self.hover_submenu_pending = SUBMENU_NONE;
+            self.hover_submenu_start_ns = 0u64;
+            self.hover_submenu_close_ns = 0u64;
+            return;
+        }
+        if self.submenu != SUBMENU_NONE {
+            self.exiting_submenu = self.submenu;
+            self.exiting_submenu_start_ns = now_ns;
+        }
+        self.submenu = next_sub;
+        self.submenu_open_ns = now_ns;
+        self.hover_submenu_pending = SUBMENU_NONE;
+        self.hover_submenu_start_ns = 0u64;
+        self.hover_submenu_close_ns = 0u64;
+    }
+
+    pub fn close_submenu_animated(inout self, now_ns: u64) {
+        if self.submenu != SUBMENU_NONE {
+            self.exiting_submenu = self.submenu;
+            self.exiting_submenu_start_ns = now_ns;
+        }
+        self.submenu = SUBMENU_NONE;
+        self.hover_submenu_pending = SUBMENU_NONE;
+        self.hover_submenu_start_ns = 0u64;
+        self.hover_submenu_close_ns = 0u64;
     }
 
     pub fn reset_overlays(inout self) {
@@ -1193,6 +1326,14 @@ impl ChromeState {
                     var existing_tab_t: Option[Target] = None;
                     var existing_close_t: Option[Target] = None;
                     var prev_rect = Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 };
+                    var prev_orig_rect = Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 };
+                    var prev_af_x = 0.0f32;
+                    var prev_af_y = 0.0f32;
+                    var prev_af_w = 0.0f32;
+                    var prev_as_ns = 0u64;
+                    var prev_vx = 0.0f32;
+                    var prev_vy = 0.0f32;
+                    var prev_vw = 0.0f32;
                     var prev_pinned = false;
                     var found_prev = false;
                     for j in 0usize..self.tabs.len() {
@@ -1200,6 +1341,14 @@ impl ChromeState {
                             existing_tab_t = Some(self.tabs.at[j].tab_target);
                             existing_close_t = Some(self.tabs.at[j].close_target);
                             prev_rect = self.tabs.at[j].rect;
+                            prev_orig_rect = self.tabs.at[j].orig_rect;
+                            prev_af_x = self.tabs.at[j].anim_from_x;
+                            prev_af_y = self.tabs.at[j].anim_from_y;
+                            prev_af_w = self.tabs.at[j].anim_from_w;
+                            prev_as_ns = self.tabs.at[j].anim_start_ns;
+                            prev_vx = self.tabs.at[j].visual_x;
+                            prev_vy = self.tabs.at[j].visual_y;
+                            prev_vw = self.tabs.at[j].visual_w;
                             prev_pinned = self.tabs.at[j].pinned;
                             found_prev = true;
                             break;
@@ -1232,7 +1381,10 @@ impl ChromeState {
                         blank_new_tab: doc.obj_get_bool(it, "blankNewTab") ?? false,
                         zoom: zoom,
                         tab_target: tab_t, close_target: close_t,
-                        rect: prev_rect, prev_rect: prev_rect, was_pinned: if found_prev { prev_pinned } else { pinned }
+                        rect: prev_rect, prev_rect: prev_rect, orig_rect: prev_orig_rect,
+                        anim_from_x: prev_af_x, anim_from_y: prev_af_y, anim_from_w: prev_af_w, anim_start_ns: prev_as_ns,
+                        visual_x: prev_vx, visual_y: prev_vy, visual_w: prev_vw,
+                        was_pinned: if found_prev { prev_pinned } else { pinned }
                     };
                     match next_tabs.push(move item) {
                         Ok(_) => {},
@@ -1242,6 +1394,20 @@ impl ChromeState {
                 if pin_changed {
                     self.pin_anim_start_ns = now_ns;
                     self.pin_anim_active = true;
+                }
+                var order_changed = next_tabs.len() != self.tabs.len();
+                if !order_changed {
+                    for oi in 0usize..next_tabs.len() {
+                        if !str_eq(next_tabs.at[oi].id.as_slice(), self.tabs.at[oi].id.as_slice())
+                            || !str_eq(next_tabs.at[oi].parent_id.as_slice(), self.tabs.at[oi].parent_id.as_slice()) {
+                            order_changed = true;
+                            break;
+                        }
+                    }
+                }
+                if order_changed && self.drag_landing && !self.drag_landing_cancel {
+                    self.drag_drop_mode = 0u8;
+                    self.drag_drop_target_id.clear();
                 }
                 let old = replace::[LinearVec[TabItem]](inout self.tabs, move next_tabs);
                 (move old).dispose();

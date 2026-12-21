@@ -846,10 +846,10 @@ fn smoke_menu_submenu_and_scroll() can(Alloc, Ffi, Block, Panic) {
         assert((*h).chrome.at[0].st.hover_submenu_pending == 1u8);
         var info = zero_info();
         derpbird_ui_info(ptr, raw_mut(inout info));
-        assert(info.next_timer_ms > 0i32);
+        assert(info.next_timer_ms >= 0i32);
 
-        // Simulate 200ms elapsed -> timer opens submenu
-        (*h).chrome.at[0].st.hover_submenu_start_ns = (*h).chrome.at[0].st.hover_submenu_start_ns - 200000000u64;
+        // Simulate 70ms elapsed (> 65ms Overlay.tsx open delay) -> timer opens submenu
+        (*h).chrome.at[0].st.hover_submenu_start_ns = (*h).chrome.at[0].st.hover_submenu_start_ns - 70000000u64;
         derpbird_ui_tick(ptr);
         let _ = derpbird_ui_update(ptr);
         assert((*h).chrome.at[0].st.submenu == 1u8);
@@ -859,10 +859,15 @@ fn smoke_menu_submenu_and_scroll() can(Alloc, Ffi, Block, Panic) {
         let _ = derpbird_ui_update(ptr);
         assert((*h).chrome.at[0].st.submenu == 1u8);
 
-        // 5. Move pointer onto sibling main-menu row "Find in page" (y ≈ 42 + 6 + 5*32 + 11 + 34 + 16 = 269) -> submenu MUST close immediately!
+        // 5. Move pointer onto sibling main-menu row "Find in page" -> arms 150ms close intent, then closes with exit anim
         derpbird_ui_pointer_move(ptr, 1100.0f32, 269.0f32, 0u32);
         let _ = derpbird_ui_update(ptr);
+        assert((*h).chrome.at[0].st.hover_submenu_close_ns > 0u64);
+        (*h).chrome.at[0].st.hover_submenu_close_ns = 1u64;
+        derpbird_ui_tick(ptr);
+        let _ = derpbird_ui_update(ptr);
         assert((*h).chrome.at[0].st.submenu == 0u8);
+        assert((*h).chrome.at[0].st.exiting_submenu == 1u8);
 
         // 6. Click on divider / non-button area INSIDE menu (y ≈ 42 + 6 + 5*32 + 5 = 213) -> menu MUST stay open!
         derpbird_ui_pointer_button(ptr, 1100.0f32, 213.0f32, 0u32, 1u8, 0u32);
@@ -871,10 +876,154 @@ fn smoke_menu_submenu_and_scroll() can(Alloc, Ffi, Block, Panic) {
         let _ = derpbird_ui_update(ptr);
         assert((*h).chrome.at[0].st.panel == 1u8);
 
-        // 7. Click OUTSIDE menu (over tabs sidebar at x=90, y=220) -> menu MUST close immediately!
+        // 7. 1-CLICK SWITCH from Menu -> VSR button using exact bounds
+        let vsr_b = (*h).chrome.at[0].surf.bounds((*h).chrome.at[0].st.t.vsr_btn.id()) ?? panic("no vsr bounds");
+        let vx = vsr_b.x + vsr_b.width * 0.5f32;
+        let vy = vsr_b.y + vsr_b.height * 0.5f32;
+        derpbird_ui_pointer_move(ptr, vx, vy, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        derpbird_ui_pointer_button(ptr, vx, vy, 0u32, 1u8, 0u32);
+        let u_down = derpbird_ui_update(ptr);
+        assert((*h).chrome.at[0].st.panel == 2u8); // PANEL_VSR immediately on 1st click down!
+        assert((*h).chrome.at[0].st.exiting_panel == 1u8); // PANEL_MENU cross-fading out!
+        assert(u_down == 1u8);
+        derpbird_ui_pointer_button(ptr, vx, vy, 0u32, 0u8, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        assert((*h).chrome.at[0].st.panel == 2u8); // stays open on release!
+
+        // 8. 1-CLICK SWITCH from VSR -> Proxy button
+        let prx_b = (*h).chrome.at[0].surf.bounds((*h).chrome.at[0].st.t.proxy_btn.id()) ?? panic("no proxy bounds");
+        let px = prx_b.x + prx_b.width * 0.5f32;
+        let py = prx_b.y + prx_b.height * 0.5f32;
+        derpbird_ui_pointer_move(ptr, px, py, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        derpbird_ui_pointer_button(ptr, px, py, 0u32, 1u8, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        assert((*h).chrome.at[0].st.panel == 3u8); // PANEL_PROXY in 1 click!
+        assert((*h).chrome.at[0].st.exiting_panel == 2u8); // PANEL_VSR cross-fading out!
+        derpbird_ui_pointer_button(ptr, px, py, 0u32, 0u8, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        assert((*h).chrome.at[0].st.panel == 3u8); // stays open on release!
+
+        // 9. Click OUTSIDE menu (over tabs sidebar at x=90, y=220) -> closes with 120ms exit animation!
         derpbird_ui_pointer_button(ptr, 90.0f32, 220.0f32, 0u32, 1u8, 0u32);
         let _ = derpbird_ui_update(ptr);
         assert((*h).chrome.at[0].st.panel == 0u8);
+        assert((*h).chrome.at[0].st.exiting_panel == 3u8);
+
+        derpbird_ui_destroy(ptr);
+    }
+}
+
+@test
+fn smoke_overscroll_drag_and_classic_contour() can(Alloc, Ffi, Block, Panic) {
+    trust(RawPtr) {
+        let ptr = derpbird_ui_create(UI_KIND_CHROME, 1280.0f32, 800.0f32, 1.6f32);
+        assert(!ptr_is_null(ptr));
+        let h = ptr as *mut UiHost;
+
+        // 1. Vertical overscroll + close-jump hold with 35 tabs
+        var snap35 = StrBuf.new();
+        defer (move snap35).dispose();
+        let _ = snap35.push_slice("{\"version\":1,\"revision\":1,\"activeTabId\":\"t0\",\"preferences\":{\"layout\":\"vertical\",\"theme\":\"dark\",\"sidebarWidth\":196,\"chromeLayout\":{\"preset\":\"sidebar\",\"side\":\"left\",\"address\":\"top\",\"autoHide\":false}},\"tabs\":[");
+        for i in 0usize..35usize {
+            if i > 0usize { let _ = snap35.push_slice(","); }
+            let _ = snap35.push_slice("{\"id\":\"t");
+            let _ = snap35.push_u64(i as u64);
+            let _ = snap35.push_slice("\",\"url\":\"https://example.com/");
+            let _ = snap35.push_u64(i as u64);
+            let _ = snap35.push_slice("\",\"title\":\"Tab ");
+            let _ = snap35.push_u64(i as u64);
+            let _ = snap35.push_slice("\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false}");
+        }
+        let _ = snap35.push_slice("]}");
+        let s35 = snap35.as_slice();
+        assert(derpbird_ui_push_json(ptr, PUSH_SNAPSHOT, raw_ptr(s35[0]), s35.len()) == 0i32);
+        assert(derpbird_ui_update(ptr) == 1u8);
+
+        // Scroll down past the end into adaptive bottom overscroll (clamp(760*0.32, 96, 240) = 240px)
+        derpbird_ui_pointer_move(ptr, 90.0f32, 220.0f32, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        for _ in 0usize..12usize {
+            derpbird_ui_pointer_wheel(ptr, 90.0f32, 220.0f32, 0.0f32, 200.0f32, 0u32);
+            let _ = derpbird_ui_update(ptr);
+        }
+        let max_scrolled = (*h).chrome.at[0].st.tab_last_scroll_y;
+        let content_h = (*h).chrome.at[0].st.tab_prev_content_h;
+        assert(max_scrolled > content_h - 760.0f32 + 180.0f32); // Overscroll breathing room is actually scrollable!
+
+        // 2. Tab drag live projection + neighbor FLIP + 145ms landing
+        // Reset scroll to top via fresh 4-tab snapshot
+        // Test close-jump suppression: shrink to 4 tabs while pointer is STILL in tab rail -> overscroll hold kicks in!
+        let s4 = "{\"version\":1,\"revision\":2,\"activeTabId\":\"t0\",\"preferences\":{\"layout\":\"vertical\",\"theme\":\"dark\",\"sidebarWidth\":196,\"chromeLayout\":{\"preset\":\"sidebar\",\"side\":\"left\",\"address\":\"top\",\"autoHide\":false}},\"tabs\":[{\"id\":\"t0\",\"url\":\"https://a.test\",\"title\":\"Alpha\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false},{\"id\":\"t1\",\"url\":\"https://b.test\",\"title\":\"Beta\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false},{\"id\":\"t2\",\"url\":\"https://c.test\",\"title\":\"Gamma\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false},{\"id\":\"t3\",\"url\":\"https://d.test\",\"title\":\"Delta\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false}]}";
+        assert(derpbird_ui_push_json(ptr, PUSH_SNAPSHOT, raw_ptr(s4[0]), s4.len()) == 0i32);
+        assert(derpbird_ui_update(ptr) == 1u8);
+        assert((*h).chrome.at[0].st.tab_overscroll_hold > 100.0f32); // Close-jump suppression held scroll!
+
+        // Move pointer OUTSIDE tab rail -> starts 180ms ease-out settle back to 0!
+        derpbird_ui_pointer_move(ptr, 500.0f32, 300.0f32, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        assert((*h).chrome.at[0].st.tab_overscroll_settling);
+        (*h).chrome.at[0].st.tab_overscroll_settle_start_ns = (*h).chrome.at[0].st.tab_overscroll_settle_start_ns - 220000000u64;
+        derpbird_ui_tick(ptr);
+        let _ = derpbird_ui_update(ptr);
+        assert(!(*h).chrome.at[0].st.tab_overscroll_settling);
+        assert((*h).chrome.at[0].st.tab_overscroll_hold < 1.0f32);
+        (*h).dirty_state = true;
+        let _ = derpbird_ui_update(ptr);
+        let t0_cy = (*h).chrome.at[0].st.tabs.at[0].rect.y + 16.0f32;
+        let t2_cy = (*h).chrome.at[0].st.tabs.at[2].rect.y + 24.0f32;
+        assert(t0_cy > 40.0f32);
+        derpbird_ui_pointer_move(ptr, 80.0f32, t0_cy, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        derpbird_ui_pointer_button(ptr, 80.0f32, t0_cy, 0u32, 1u8, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        derpbird_ui_pointer_move(ptr, 80.0f32, t2_cy, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        assert((*h).chrome.at[0].st.drag_active);
+        assert((*h).chrome.at[0].st.drag_drop_mode == 3u8); // after t2
+        assert((*h).chrome.at[0].st.tabs.at[1].anim_start_ns > 0u64); // neighbor FLIP armed!
+        assert((*h).chrome.at[0].st.drag_slot_rect.y > (*h).chrome.at[0].st.drag_origin_rect.y + 40.0f32);
+
+        // Release -> starts 145ms landing glide + emits tab.tree-move
+        derpbird_ui_pointer_button(ptr, 80.0f32, t2_cy, 0u32, 0u8, 0u32);
+        let _ = derpbird_ui_update(ptr);
+        assert(!(*h).chrome.at[0].st.drag_active);
+        assert((*h).chrome.at[0].st.drag_landing);
+        (*h).chrome.at[0].st.drag_landing_start_ns = (*h).chrome.at[0].st.drag_landing_start_ns - 200000000u64;
+        derpbird_ui_tick(ptr);
+        let _ = derpbird_ui_update(ptr);
+        assert(!(*h).chrome.at[0].st.drag_landing);
+
+        // 3. Classic horizontal connected contour + 240ms glide animation
+        let sc1 = "{\"version\":1,\"revision\":3,\"activeTabId\":\"t0\",\"preferences\":{\"layout\":\"horizontal\",\"theme\":\"dark\",\"chromeLayout\":{\"preset\":\"classic\",\"side\":\"left\",\"address\":\"top\",\"autoHide\":false}},\"tabs\":[{\"id\":\"t0\",\"url\":\"https://a.test\",\"title\":\"Alpha\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false},{\"id\":\"t1\",\"url\":\"https://b.test\",\"title\":\"Beta\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false},{\"id\":\"t2\",\"url\":\"https://c.test\",\"title\":\"Gamma\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false}]}";
+        assert(derpbird_ui_push_json(ptr, PUSH_SNAPSHOT, raw_ptr(sc1[0]), sc1.len()) == 0i32);
+        assert(derpbird_ui_update(ptr) == 1u8);
+        assert((*h).chrome.at[0].st.contour_initialized);
+        assert((*h).chrome.at[0].st.icons.has_dynamic(0xff01u64));
+        assert((*h).chrome.at[0].st.icons.has_dynamic(0xff02u64));
+        let cx0 = (*h).chrome.at[0].st.contour_x;
+        let t2x = (*h).chrome.at[0].st.tabs.at[2].rect.x;
+        assert(t2x > cx0 + 200.0f32);
+
+        // Switch active tab to t2 -> contour MUST glide over 240ms!
+        let sc2 = "{\"version\":1,\"revision\":4,\"activeTabId\":\"t2\",\"preferences\":{\"layout\":\"horizontal\",\"theme\":\"dark\",\"chromeLayout\":{\"preset\":\"classic\",\"side\":\"left\",\"address\":\"top\",\"autoHide\":false}},\"tabs\":[{\"id\":\"t0\",\"url\":\"https://a.test\",\"title\":\"Alpha\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false},{\"id\":\"t1\",\"url\":\"https://b.test\",\"title\":\"Beta\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false},{\"id\":\"t2\",\"url\":\"https://c.test\",\"title\":\"Gamma\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false}]}";
+        assert(derpbird_ui_push_json(ptr, PUSH_SNAPSHOT, raw_ptr(sc2[0]), sc2.len()) == 0i32);
+        assert(derpbird_ui_update(ptr) == 1u8);
+        assert((*h).chrome.at[0].st.contour_animating);
+        // Mid-glide at 120ms -> strictly between cx0 and t2x
+        (*h).chrome.at[0].st.contour_start_ns = (*h).chrome.at[0].st.contour_start_ns - 120000000u64;
+        derpbird_ui_tick(ptr);
+        let _ = derpbird_ui_update(ptr);
+        let cx_mid = (*h).chrome.at[0].st.contour_x;
+        assert(cx_mid > cx0 + 50.0f32 && cx_mid < t2x - 10.0f32);
+        // End of glide at 260ms -> landed cleanly at t2x
+        (*h).chrome.at[0].st.contour_start_ns = (*h).chrome.at[0].st.contour_start_ns - 200000000u64;
+        derpbird_ui_tick(ptr);
+        let _ = derpbird_ui_update(ptr);
+        assert(!(*h).chrome.at[0].st.contour_animating);
+        let dx_end = (*h).chrome.at[0].st.contour_x - t2x;
+        assert(dx_end > -1.0f32 && dx_end < 1.0f32);
 
         derpbird_ui_destroy(ptr);
     }

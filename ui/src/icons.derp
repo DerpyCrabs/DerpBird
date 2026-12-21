@@ -119,6 +119,25 @@ impl IconBank {
         return false;
     }
 
+    pub fn set_dynamic_handle(inout self, key: u64, own handle: ImageHandle) -> Result[(), UiError] can(Alloc) {
+        for i in 0usize..self.dynamic.len() {
+            if self.dynamic.at[i].key == key {
+                if let Some(old) = self.dynamic.swap_remove(i) {
+                    (move old).dispose();
+                }
+                break;
+            }
+        }
+        match self.dynamic.push(ImageSlot { key: key, handle: move handle }) {
+            Ok(_) => return Ok(()),
+            Err(e) => {
+                let Unstored { item, reason: _ } = move e;
+                (move item).dispose();
+                return Err(UiError.Native);
+            },
+        }
+    }
+
     pub fn draw_dynamic(self, f: Frame, key: u64, size: f32, radius: f32) -> Result[bool, UiError] can(Alloc, Ffi) {
         if key == 0u64 { return Ok(false); }
         for i in 0usize..self.dynamic.len() {
@@ -132,6 +151,19 @@ impl IconBank {
                     image_contain: true,
                     ..default
                 });
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+
+    pub fn draw_dynamic_styled(self, f: Frame, key: u64, style: UiStyle) -> Result[bool, UiError] can(Alloc, Ffi) {
+        if key == 0u64 { return Ok(false); }
+        for i in 0usize..self.dynamic.len() {
+            if self.dynamic.at[i].key == key {
+                let h = self.dynamic.at[i].handle.clone() ?? return Err(UiError.Native);
+                defer (move h).dispose();
+                try f.image_handle(h, 0u8, style);
                 return Ok(true);
             }
         }
