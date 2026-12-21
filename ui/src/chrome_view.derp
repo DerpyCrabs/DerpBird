@@ -216,16 +216,22 @@ fn update_animations(inout s: ChromeState, now_ns: u64) can(Alloc) {
     }
 }
 
-fn emit_navigate_input(inout s: ChromeState, text: Slice[u8], explicit: bool) can(Alloc) {
+fn emit_navigate_input(inout s: ChromeState, text: Slice[u8], explicit: bool, force_new_tab: bool) can(Alloc) {
     let idx = s.active_tab_index();
+    let is_priv = if let Some(i) = idx { s.tabs.at[i].private_tab } else { false };
     var w = JsonWriter.new();
     w.begin_object();
-    if let Some(i) = idx {
-        w.field_str("type", "tab.navigate-input");
-        w.field_str("tabId", s.tabs.at[i].id.as_slice());
+    if !force_new_tab {
+        if let Some(i) = idx {
+            w.field_str("type", "tab.navigate-input");
+            w.field_str("tabId", s.tabs.at[i].id.as_slice());
+        } else {
+            w.field_str("type", "tab.create-input");
+            w.field_bool("private", is_priv);
+        }
     } else {
         w.field_str("type", "tab.create-input");
-        w.field_bool("private", false);
+        w.field_bool("private", is_priv);
     }
     w.field_str("url", text);
     w.field_str("query", text);
@@ -337,14 +343,26 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64) can(Alloc, Ffi) {
     }
     if id == s.t.compact_address.id() {
         s.close_popovers();
+        s.palette_new_tab = false;
         s.address_palette_open = true;
         s.address_focused = true;
+        if let Some(i) = s.active_tab_index() {
+            if s.tabs.at[i].blank_new_tab || s.tabs.at[i].url.is_empty() || str_eq(s.tabs.at[i].url.as_slice(), "about:blank") || str_eq(s.tabs.at[i].url.as_slice(), "about:newtab") {
+                s.address_text.clear();
+            } else {
+                var copy = StrBuf.new(); defer (move copy).dispose();
+                let _ = copy.push_slice(s.tabs.at[i].url.as_slice());
+                str_set(inout s.address_text, copy.as_slice());
+            }
+        } else {
+            s.address_text.clear();
+        }
         f.focus(s.t.palette_input);
-        let _ = f.select_all(s.t.palette_input);
+        if f.select_all(s.t.palette_input) != Ok(()) { s.want_select_all_address = true; }
         return;
     }
     if id == s.t.palette_close.id() {
-        s.address_palette_open = false; s.address_focused = false; s.suggestions.clear();
+        s.address_palette_open = false; s.palette_new_tab = false; s.address_focused = false; s.suggestions.clear();
         f.blur();
         return;
     }
@@ -377,8 +395,19 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64) can(Alloc, Ffi) {
         return;
     }
     if id == s.t.new_tab_btn.id() {
-        var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "tab.create"); w.field_bool("private", false); w.end_object();
-        if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+        if s.is_compact() {
+            s.close_popovers();
+            s.palette_new_tab = true;
+            s.address_palette_open = true;
+            s.address_focused = true;
+            s.address_text.clear();
+            s.suggestions.clear();
+            f.focus(s.t.palette_input);
+        } else {
+            let is_priv = if let Some(i) = s.active_tab_index() { s.tabs.at[i].private_tab } else { false };
+            var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "tab.create"); w.field_bool("private", is_priv); w.end_object();
+            if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+        }
         return;
     }
     if id == s.t.workspace_btn.id() {
@@ -451,7 +480,7 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64) can(Alloc, Ffi) {
     if id == s.t.m_quit.id() { s.close_popovers(); s.emit_simple("app.quit"); return; }
 
     // Chrome context menu & layout submenu
-    if id == s.t.cm_new_tab.id() { s.close_popovers(); var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "tab.create"); w.field_bool("private", false); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
+    if id == s.t.cm_new_tab.id() { s.close_popovers(); handle_press(inout s, f, s.t.new_tab_btn.id()); return; }
     if id == s.t.cm_autohide.id() { let next = !s.auto_hide; s.close_popovers(); s.emit_layout(s.preset, s.side_right, s.address_bottom, next, false); return; }
     if id == s.t.cm_layout.id() { s.submenu = if s.submenu == SUBMENU_LAYOUT { SUBMENU_NONE } else { SUBMENU_LAYOUT }; return; }
     if id == s.t.lay_csd.id() { let next = !s.win_client_frame; s.close_popovers(); var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "window.client-frame"); w.field_bool("value", next); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
@@ -801,9 +830,10 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64) can(Alloc, Ffi) {
         if s.suggestions.at[i].target.id() == id {
             var txt = StrBuf.new(); defer (move txt).dispose();
             let _ = txt.push_slice(s.suggestions.at[i].text.as_slice());
-            s.address_focused = false; s.address_palette_open = false; s.suggestions.clear();
+            let new_tab_click = s.address_palette_open && s.palette_new_tab;
+            s.address_focused = false; s.address_palette_open = false; s.palette_new_tab = false; s.suggestions.clear();
             f.blur();
-            emit_navigate_input(inout s, txt.as_slice(), true);
+            emit_navigate_input(inout s, txt.as_slice(), true, new_tab_click);
             return;
         }
     }
@@ -902,6 +932,7 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
         s.want_focus_address = false;
         s.close_popovers();
         if s.is_compact() {
+            s.palette_new_tab = false;
             s.address_palette_open = true;
             s.address_focused = true;
             f.focus(s.t.palette_input);
@@ -976,11 +1007,13 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
                 } else {
                     let _ = target_txt.push_slice(s.address_text.as_slice());
                 }
+                let new_tab_submit = id == s.t.palette_input.id() && s.palette_new_tab;
                 s.address_focused = false;
                 s.address_palette_open = false;
+                s.palette_new_tab = false;
                 s.suggestions.clear();
                 f.blur();
-                emit_navigate_input(inout s, target_txt.as_slice(), false);
+                emit_navigate_input(inout s, target_txt.as_slice(), false, new_tab_submit);
             } else if id == s.t.find_input.id() {
                 if let Some(i) = s.active_tab_index() {
                     var tid = StrBuf.new(); defer (move tid).dispose(); let _ = tid.push_slice(s.tabs.at[i].id.as_slice());
@@ -997,6 +1030,7 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
                 if !s.point_in_popover_box(s.pointer_x, s.pointer_y) {
                     s.close_popovers();
                     s.address_palette_open = false;
+                    s.palette_new_tab = false;
                     s.address_focused = false;
                     s.suggestions.clear();
                     f.blur();
@@ -1192,6 +1226,7 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
                         && !s.point_in_popover_box(px, py) {
                         s.close_popovers();
                         s.address_palette_open = false;
+                        s.palette_new_tab = false;
                         s.address_focused = false;
                         s.suggestions.clear();
                         f.blur();
@@ -1318,7 +1353,7 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
                 } else if s.panel != PANEL_NONE || s.tab_menu_open || s.chrome_menu_open || s.ws_editor_open {
                     s.close_popovers(); f.consume_key();
                 } else if s.address_palette_open || s.address_focused {
-                    s.address_palette_open = false; s.address_focused = false; s.suggestions.clear(); f.blur(); f.consume_key();
+                    s.address_palette_open = false; s.palette_new_tab = false; s.address_focused = false; s.suggestions.clear(); f.blur(); f.consume_key();
                 } else if s.find_open {
                     handle_press(inout s, f, s.t.find_close.id()); f.consume_key();
                 }

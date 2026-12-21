@@ -622,6 +622,7 @@ pub linear struct ChromeState {
     pub address_dirty: bool,
     pub address_text: StrBuf,
     pub address_palette_open: bool,
+    pub palette_new_tab: bool,
     pub suggestion_query_id: u64,
     pub suggestions: LinearVec[SuggestionItem],
     pub suggestion_sel: i32,
@@ -807,7 +808,7 @@ impl ChromeState {
             tabs: LinearVec::[TabItem].new(), active_tab_id: StrBuf.new(),
             splits: LinearVec::[SplitItem].new(), workspaces: LinearVec::[WorkspaceItem].new(), active_workspace_id: StrBuf.new(),
             downloads: LinearVec::[DownloadItem].new(), script_commands: LinearVec::[ScriptCmdItem].new(), proxy_profile: StrBuf.new(),
-            address_focused: false, address_dirty: false, address_text: StrBuf.new(), address_palette_open: false,
+            address_focused: false, address_dirty: false, address_text: StrBuf.new(), address_palette_open: false, palette_new_tab: false,
             suggestion_query_id: 0u64, suggestions: LinearVec::[SuggestionItem].new(), suggestion_sel: -1i32,
             want_focus_address: false, want_select_all_address: false, want_focus_find: false, want_select_all_find: false,
             find_open: false, find_tab_id: StrBuf.new(), find_query: StrBuf.new(), find_case_sensitive: false, find_current_match: 0u32, find_total_matches: None,
@@ -862,7 +863,7 @@ impl ChromeState {
             win_id, win_name, win_primary: _, win_has_overrides: _, win_client_frame: _, win_sharing: _, win_can_name: _,
             open_windows, closed_named_windows, recent_closed_windows,
             tabs, active_tab_id, splits, workspaces, active_workspace_id, downloads, script_commands, proxy_profile,
-            address_focused: _, address_dirty: _, address_text, address_palette_open: _, suggestion_query_id: _, suggestions, suggestion_sel: _,
+            address_focused: _, address_dirty: _, address_text, address_palette_open: _, palette_new_tab: _, suggestion_query_id: _, suggestions, suggestion_sel: _,
             want_focus_address: _, want_select_all_address: _, want_focus_find: _, want_select_all_find: _,
             find_open: _, find_tab_id, find_query, find_case_sensitive: _, find_current_match: _, find_total_matches: _,
             panel: _, submenu: _, hover_submenu_pending: _, hover_submenu_start_ns: _, submenu_y: _, tab_menu_open: _, tab_menu_tab_id, tab_menu_x: _, tab_menu_y: _,
@@ -982,7 +983,7 @@ impl ChromeState {
     pub fn is_active_new_tab(self) -> bool {
         let idx = self.active_tab_index() ?? return false;
         if self.split_index_for_tab(idx) != None { return false; }
-        return str_eq(self.tabs.at[idx].url.as_slice(), "about:newtab") || (str_eq(self.tabs.at[idx].url.as_slice(), "about:blank") && self.tabs.at[idx].blank_new_tab);
+        return self.tabs.at[idx].blank_new_tab || self.tabs.at[idx].url.is_empty() || str_eq(self.tabs.at[idx].url.as_slice(), "about:newtab");
     }
 
     pub fn has_modal_open(self) -> bool {
@@ -1247,13 +1248,19 @@ impl ChromeState {
             }
         }
 
+        var prev_active_id = StrBuf.new();
+        defer (move prev_active_id).dispose();
+        let _ = prev_active_id.push_slice(self.active_tab_id.as_slice());
+
         if let Some(aid) = doc.obj_get_str(root, "activeTabId") { str_set(inout self.active_tab_id, aid); }
         else { self.active_tab_id.clear(); }
 
-        // Sync address bar text when user is not actively typing
-        if !self.address_focused && !self.address_palette_open {
+        let active_changed = !str_eq(prev_active_id.as_slice(), self.active_tab_id.as_slice());
+
+        // Sync address bar text when switching tabs or when user is not actively typing
+        if active_changed || (!self.address_focused && !self.address_palette_open) {
             if let Some(idx) = self.active_tab_index() {
-                if str_eq(self.tabs.at[idx].url.as_slice(), "about:blank") || str_eq(self.tabs.at[idx].url.as_slice(), "about:newtab") {
+                if self.tabs.at[idx].blank_new_tab || self.tabs.at[idx].url.is_empty() || str_eq(self.tabs.at[idx].url.as_slice(), "about:blank") || str_eq(self.tabs.at[idx].url.as_slice(), "about:newtab") {
                     self.address_text.clear();
                 } else {
                     var copy = StrBuf.new();

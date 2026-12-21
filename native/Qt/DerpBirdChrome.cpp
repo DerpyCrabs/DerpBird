@@ -2471,37 +2471,53 @@ JsonValue DerpBirdChrome::snapshot(bool delta)
         if (tab_workspace(tab) != m_workspace) continue;
         JsonObject entry;
         auto display_url = tab.is_loaded() ? tab.view().displayed_url() : tab.url();
+        bool shell_new_tab = is_shell_new_tab_page(&tab);
         entry.set("id"sv, tab_id(tab));
-        entry.set("url"sv, display_url.serialize());
-        if (tab.is_loaded() && display_url == URL::about_blank() && tab.url_is_hidden())
+        if (shell_new_tab) {
+            entry.set("url"sv, "about:newtab"sv);
             entry.set("blankNewTab"sv, true);
-        entry.set("title"sv, ak_string_from_qstring(tab.title()));
-        auto icon_key = tab.favicon().cacheKey();
-        auto icon_key_str = String::number(icon_key);
-        if (!tab.favicon().isNull() && m_shell) {
-            u64 hash_key = derpbird_fnv1a_64(icon_key_str.bytes_as_string_view());
-            if (!m_uploaded_images.contains(hash_key)) {
-                QImage img = tab.favicon().pixmap(32, 32).toImage();
-                if (!img.isNull()) {
-                    m_shell->set_image(hash_key, img);
-                    m_uploaded_images.insert(hash_key);
+            entry.set("title"sv, "New tab"sv);
+            entry.set("faviconKey"sv, ""sv);
+            if (!delta)
+                entry.set("favicon"sv, ""sv);
+            entry.set("loading"sv, false);
+        } else {
+            entry.set("url"sv, display_url.serialize());
+            entry.set("title"sv, ak_string_from_qstring(tab.title()));
+            auto favicon = tab.favicon();
+            if (!favicon.isNull()) {
+                auto icon_key = favicon.cacheKey();
+                auto icon_key_str = String::number(icon_key);
+                if (m_shell) {
+                    u64 hash_key = derpbird_fnv1a_64(icon_key_str.bytes_as_string_view());
+                    if (!m_uploaded_images.contains(hash_key)) {
+                        QImage img = favicon.pixmap(32, 32).toImage();
+                        if (!img.isNull()) {
+                            m_shell->set_image(hash_key, img);
+                            m_uploaded_images.insert(hash_key);
+                        }
+                    }
                 }
+                entry.set("faviconKey"sv, icon_key_str);
+                if (!delta) {
+                    auto cached = m_favicon_cache.find(&tab);
+                    if (cached == m_favicon_cache.end() || cached->first != icon_key) {
+                        QByteArray png;
+                        QBuffer buffer(&png);
+                        buffer.open(QIODevice::WriteOnly);
+                        favicon.pixmap(24, 24).save(&buffer, "PNG");
+                        auto value = png.isEmpty() ? String {} : ak_string_from_qstring("data:image/png;base64," + QString::fromLatin1(png.toBase64()));
+                        m_favicon_cache.insert(&tab, { icon_key, AK::move(value) });
+                    }
+                    entry.set("favicon"sv, m_favicon_cache.value(&tab).second);
+                }
+            } else {
+                entry.set("faviconKey"sv, ""sv);
+                if (!delta)
+                    entry.set("favicon"sv, ""sv);
             }
+            entry.set("loading"sv, tab.is_loading());
         }
-        entry.set("faviconKey"sv, icon_key_str);
-        if (!delta) {
-            auto cached = m_favicon_cache.find(&tab);
-            if (cached == m_favicon_cache.end() || cached->first != icon_key) {
-                QByteArray png;
-                QBuffer buffer(&png);
-                buffer.open(QIODevice::WriteOnly);
-                if (!tab.favicon().isNull()) tab.favicon().pixmap(24, 24).save(&buffer, "PNG");
-                auto value = png.isEmpty() ? String {} : ak_string_from_qstring("data:image/png;base64," + QString::fromLatin1(png.toBase64()));
-                m_favicon_cache.insert(&tab, { icon_key, AK::move(value) });
-            }
-            entry.set("favicon"sv, m_favicon_cache.value(&tab).second);
-        }
-        entry.set("loading"sv, tab.is_loading());
         entry.set("canGoBack"sv,
             tab.is_loaded() && tab.view().navigate_back_action().isEnabled());
         entry.set("canGoForward"sv,
