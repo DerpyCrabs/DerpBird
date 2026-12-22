@@ -1,0 +1,14 @@
+diff --git a/Libraries/LibWebView/ViewImplementation.cpp b/Libraries/LibWebView/ViewImplementation.cpp
+index 058b719577a..021ed3eb813 100644
+--- a/Libraries/LibWebView/ViewImplementation.cpp
++++ b/Libraries/LibWebView/ViewImplementation.cpp
+@@ -4387,4 +4387,9 @@ bool ViewImplementation::needs_beforeunload_check() const
+ void ViewImplementation::did_change_background_color(Badge<WebContentPage>, Gfx::Color color)
+ {
++    // Recording a new display list reports the current canvas color even
++    // when it is unchanged. Compare against the active view, since pages
++    // may alternate in one view and the UI also sets a fallback color.
++    if (m_page_background_color == color)
++        return;
+     set_page_background_color(color);
+ }

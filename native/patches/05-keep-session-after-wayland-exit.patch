@@ -1,0 +1,144 @@
+diff --git a/Tests/UI/Qt/TestSessionStore.cpp b/Tests/UI/Qt/TestSessionStore.cpp
+index 95f158d5406..edbc39f28cf 100644
+--- a/Tests/UI/Qt/TestSessionStore.cpp
++++ b/Tests/UI/Qt/TestSessionStore.cpp
+@@ -661,5 +661,11 @@ TEST_CASE(close_sequence_orders_actions_with_the_same_timestamp)
+     }
+
+-    auto store = TRY_OR_FAIL(SessionStore::create(*database));
++    // The final window is reserved for launch even when its last tab is
++    // blank. Restore it before testing the order of the two close actions.
++    auto store = TRY_OR_FAIL(SessionStore::create(*database, SessionLaunchPolicy::Everything));
++    auto plan = store->take_launch_plan();
++    EXPECT_EQ(plan.size(), 1uz);
++    EXPECT_EQ(plan.first().tabs.size(), 1uz);
++    EXPECT_EQ(plan.first().tabs.first().url.serialize(), "about:blank"sv);
+     auto window_action = TRY_OR_FAIL(store->take_most_recently_closed());
+     EXPECT(window_action.has_value());
+@@ -2003,24 +2009,46 @@ TEST_CASE(clearing_history_cancels_the_last_windows_restore)
+ }
+
+-TEST_CASE(a_second_unclean_exit_in_a_row_stops_launch_restore)
++TEST_CASE(repeated_unclean_exits_keep_named_windows_and_their_geometry)
+ {
+     auto database = create_session_database();
++    SessionWindowId main_window = 0;
++    SessionTabId selected = 0;
++    constexpr SessionWindowGeometry geometry { .x = 1350, .y = 150, .width = 2400, .height = 1318, .maximized = true };
+     {
+         auto store = TRY_OR_FAIL(SessionStore::create(*database));
+-        auto window = TRY_OR_FAIL(store->window_opened());
+-        (void)open_tab(*store, window, "https://a.example/"sv);
+-        // Destroyed without mark_clean_exit(): a crash.
+-    }
+-    {
+-        auto store = TRY_OR_FAIL(SessionStore::create(*database, SessionLaunchPolicy::Everything));
+-        EXPECT_EQ(store->take_launch_plan().size(), 1uz);
+-        // And a second crash.
++        for (auto name : { "left"sv, "main"sv, "right"sv }) {
++            auto window = TRY_OR_FAIL(store->window_opened());
++            TRY_OR_FAIL(store->set_window_name(window, MUST(String::from_utf8(name))));
++            (void)open_tab(*store, window, "https://a.example/"sv);
++            if (name == "main"sv) {
++                main_window = window;
++                selected = open_tab(*store, window, "https://b.example/"sv);
++                store->active_tab_changed(selected);
++                store->window_geometry_changed(window, geometry);
++            }
++        }
++        store->flush_dirty_state();
+     }
+
+-    auto store = TRY_OR_FAIL(SessionStore::create(*database, SessionLaunchPolicy::Everything));
+-    EXPECT(store->take_launch_plan().is_empty());
+-    auto unit = TRY_OR_FAIL(store->take_most_recently_closed());
+-    EXPECT(unit.has_value());
+-    EXPECT_EQ(unit->origin, ClosedSessionUnit::Origin::StartupRecovery);
++    for (unsigned run = 1; run <= 3; ++run) {
++        auto store = TRY_OR_FAIL(SessionStore::create(*database, SessionLaunchPolicy::Everything));
++        EXPECT_EQ(store->consecutive_unclean_exits(), run);
++        auto plan = store->take_launch_plan();
++        EXPECT_EQ(plan.size(), 3uz);
++        EXPECT(store->find_window_by_name("left"sv).has_value());
++        EXPECT(store->find_window_by_name("right"sv).has_value());
++        EXPECT_EQ(store->find_window_by_name("main"sv).value_or(0), main_window);
++        auto index = plan.find_first_index_if([&](auto const& window) { return window.window_id == main_window; });
++        if (!index.has_value()) {
++            FAIL("Missing main window");
++            return;
++        }
++        auto const& window = plan[*index];
++        EXPECT_EQ(window.tabs.size(), 2uz);
++        EXPECT_EQ(window.active_tab_index, 1);
++        EXPECT_EQ(window.tabs.last().tab_id, selected);
++        EXPECT(window.geometry.has_value() && *window.geometry == geometry);
++        EXPECT(!store->has_closed_units());
++    }
+ }
+
+@@ -2044,26 +2072,24 @@ TEST_CASE(only_the_last_run_counts_as_leaving_windows_open)
+ }
+
+-TEST_CASE(a_clean_exit_resumes_launch_restore)
++TEST_CASE(repeated_unclean_exits_honor_pinned_only_restore)
+ {
+     auto database = create_session_database();
+-    // Two crashes in a row.
+-    for (int run = 0; run < 2; ++run) {
+-        auto store = TRY_OR_FAIL(SessionStore::create(*database, SessionLaunchPolicy::Everything));
+-        auto window = TRY_OR_FAIL(store->window_opened());
+-        (void)open_tab(*store, window, "https://a.example/"sv);
+-    }
+-    SessionWindowId window = 0;
++    SessionTabId pinned = 0;
+     {
+-        auto store = TRY_OR_FAIL(SessionStore::create(*database, SessionLaunchPolicy::Everything));
+-        EXPECT(store->take_launch_plan().is_empty());
+-        window = TRY_OR_FAIL(store->window_opened());
+-        (void)open_tab(*store, window, "https://b.example/"sv);
+-        quit_cleanly(*store, { window });
++        auto store = TRY_OR_FAIL(SessionStore::create(*database));
++        auto window = TRY_OR_FAIL(store->window_opened());
++        pinned = open_tab(*store, window, "https://pinned.example/"sv);
++        TRY_OR_FAIL(store->tab_pinned_changed(pinned, true));
++        (void)open_tab(*store, window, "https://ordinary.example/"sv);
++    }
++    for (int run = 0; run < 3; ++run) {
++        auto store = TRY_OR_FAIL(SessionStore::create(*database, SessionLaunchPolicy::PinnedOnly));
++        auto plan = store->take_launch_plan();
++        EXPECT_EQ(plan.size(), 1uz);
++        if (plan.is_empty())
++            return;
++        EXPECT_EQ(plan.first().tabs.size(), 1uz);
++        EXPECT_EQ(plan.first().tabs.first().tab_id, pinned);
+     }
+-
+-    auto store = TRY_OR_FAIL(SessionStore::create(*database, SessionLaunchPolicy::Everything));
+-    auto plan = store->take_launch_plan();
+-    EXPECT_EQ(plan.size(), 1uz);
+-    EXPECT_EQ(plan[0].window_id, window);
+ }
+
+diff --git a/UI/Qt/SessionStore.cpp b/UI/Qt/SessionStore.cpp
+index 3e5d39ee704..93bcbd0b3b1 100644
+--- a/UI/Qt/SessionStore.cpp
++++ b/UI/Qt/SessionStore.cpp
+@@ -34,7 +34,4 @@ static constexpr u32 SESSIONS_SCHEMA_LOCAL_FILE_CONTENT_AGAIN_VERSION = 13u;
+ static constexpr u32 SESSIONS_SCHEMA_LOCAL_FILE_CONTENT_FROM_ORIGIN_VERSION = 14u;
+
+-// After this many unclean exits in a row, launch restore stops, so a session that crashes the browser doesn't restore
+-// into the same crash every time.
+-static constexpr u32 UNCLEAN_EXITS_THAT_STOP_LAUNCH_RESTORE = 2;
+ static constexpr u32 MAX_CLOSED_TABS = 25;
+ static constexpr u32 MAX_CLOSED_WINDOWS = 5;
+@@ -1043,7 +1040,7 @@ ErrorOr<SessionStore::RecoveryResult> SessionStore::PersistedStorage::recover_op
+         result.consecutive_unclean_exits = run_start.consecutive_unclean_exits;
+         result.follows_restart = run_start.follows_restart;
+-        auto policy = result.consecutive_unclean_exits >= UNCLEAN_EXITS_THAT_STOP_LAUNCH_RESTORE ? SessionLaunchPolicy::None : write.policy;
+-        if (result.follows_restart)
+-            policy = SessionLaunchPolicy::Everything;
++        // A compositor restart also ends the Wayland connection without a
++        // clean exit. Always honor the user's restore setting across restarts.
++        auto policy = result.follows_restart ? SessionLaunchPolicy::Everything : write.policy;
+
+         // Only the windows that the last run left open count as left open. Those of the runs before it were already
