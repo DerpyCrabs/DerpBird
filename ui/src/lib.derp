@@ -205,12 +205,11 @@ linear struct UiHost {
     out_clipboard: StrBuf,
     out_drag: StrBuf,
     info: UiFrameInfo,
-    dirty_state: bool,
 }
 
 impl UiHost {
     fn dispose(own self) can(Alloc, Ffi, Block) {
-        let UiHost { kind: _, chrome, downloads, devtools, pixels, events, event_bytes, out_commands, out_clipboard, out_drag, info: _, dirty_state: _ } = move self;
+        let UiHost { kind: _, chrome, downloads, devtools, pixels, events, event_bytes, out_commands, out_clipboard, out_drag, info: _ } = move self;
         (move chrome).dispose();
         (move downloads).dispose();
         (move devtools).dispose();
@@ -236,10 +235,8 @@ impl UiHost {
 
     fn update(inout self) -> u8 can(Alloc, Ffi, Block) {
         let now = match monotonic() { Ok(t) => t, Err(_) => return 0u8 };
-        if self.dirty_state && self.events.is_empty() {
-            let _ = self.events.push(PlatformEvent.RedrawRequested);
-        }
-        self.dirty_state = false;
+        // Surface.update dispatches Poll even without input. A snapshot
+        // changes the model, while RedrawRequested invalidates every pixel.
         let evs = self.events.as_slice();
         let bytes = self.event_bytes.as_slice();
         var updated = false;
@@ -432,8 +429,7 @@ pub fn derpbird_ui_create(kind: u32, width: f32, height: f32, scale: f32) -> *mu
         out_commands: StrBuf.new(),
         out_clipboard: StrBuf.new(),
         out_drag: StrBuf.new(),
-        info: zero_info(),
-        dirty_state: true
+        info: zero_info()
     };
     *p = move host;
     return p as *mut u8;
@@ -478,7 +474,6 @@ pub fn derpbird_ui_push_json(ptr: *mut u8, kind: u32, data: *u8, len: usize) -> 
         else if kind == PUSH_DT_RESPONSE { (*p).devtools.at[0].st.apply_response_result(slice); }
         else if kind == PUSH_DT_EVAL { (*p).devtools.at[0].st.apply_eval_result(slice); }
     }
-    (*p).dirty_state = true;
     return 0i32;
 }
 
@@ -494,7 +489,6 @@ pub fn derpbird_ui_set_image(ptr: *mut u8, key: u64, w: u32, h: u32, rgba: *u8, 
     } else if (*p).devtools.len() > 0usize {
         if (*p).devtools.at[0].st.icons.set_dynamic(key, w, h, slice) != Ok(()) { return -1i32; }
     }
-    (*p).dirty_state = true;
     return 0i32;
 }
 
@@ -558,7 +552,6 @@ pub fn derpbird_ui_focus_changed(ptr: *mut u8, active: u8) can(Alloc, RawPtr) {
         (*p).chrome.at[0].st.address_focused = false;
         (*p).chrome.at[0].st.address_palette_open = false;
         (*p).chrome.at[0].st.suggestions.clear();
-        (*p).dirty_state = true;
     }
     (*p).push_event(PlatformEvent.FocusChanged(active != 0u8));
 }
@@ -682,6 +675,30 @@ fn check_address_selection(ptr: *mut u8, compact: bool, url: Slice[u8]) can(Allo
 }
 
 @test
+fn chrome_snapshot_repaints_only_changed_controls() can(Alloc, Ffi, Block, Panic) {
+    trust(RawPtr) {
+        let ptr = derpbird_ui_create(UI_KIND_CHROME, 1280.0f32, 800.0f32, 1.6f32);
+        assert(!ptr_is_null(ptr));
+        defer derpbird_ui_destroy(ptr);
+        let snap = "{\"version\":1,\"revision\":1,\"activeTabId\":\"t1\",\"tabs\":[{\"id\":\"t1\",\"url\":\"https://a.test\",\"title\":\"Alpha\"}]}";
+        let renamed = "{\"version\":1,\"revision\":2,\"activeTabId\":\"t1\",\"tabs\":[{\"id\":\"t1\",\"url\":\"https://a.test\",\"title\":\"Bravo\"}]}";
+        assert(derpbird_ui_push_json(ptr, PUSH_SNAPSHOT, raw_ptr(snap[0]), snap.len()) == 0i32);
+        assert(derpbird_ui_update(ptr) == 1u8);
+        assert(derpbird_ui_push_json(ptr, PUSH_SNAPSHOT, raw_ptr(snap[0]), snap.len()) == 0i32);
+        assert(derpbird_ui_update(ptr) == 0u8);
+        assert(derpbird_ui_push_json(ptr, PUSH_SNAPSHOT, raw_ptr(renamed[0]), renamed.len()) == 0i32);
+        assert(derpbird_ui_update(ptr) == 1u8);
+        var info = zero_info();
+        derpbird_ui_info(ptr, raw_mut(inout info));
+        assert(info.damage_count > 0u32);
+        for i in 0usize..info.damage_count as usize {
+            // The page beside the tab strip must stay untouched.
+            assert(info.damage_rects[4usize*i + 2usize] < 2048u32);
+        }
+    }
+}
+
+@test
 fn smoke_chrome_and_downloads() can(Alloc, Ffi, Block, Panic) {
     trust(RawPtr) {
         let ptr = derpbird_ui_create(UI_KIND_CHROME, 1280.0f32, 800.0f32, 1.0f32);
@@ -746,7 +763,6 @@ fn smoke_devtools() can(Alloc, Ffi, Block, Panic) {
 
         // Switch to Network panel
         (*h).devtools.at[0].st.panel = 3u8;
-        (*h).dirty_state = true;
         assert(derpbird_ui_update(ptr) == 1u8);
         assert(!(*h).devtools.at[0].st.has_selected_req);
 
@@ -829,10 +845,8 @@ fn smoke_devtools() can(Alloc, Ffi, Block, Panic) {
 
         // Switch through Console and Sources panels too
         (*h).devtools.at[0].st.panel = 1u8;
-        (*h).dirty_state = true;
         assert(derpbird_ui_update(ptr) == 1u8);
         (*h).devtools.at[0].st.panel = 2u8;
-        (*h).dirty_state = true;
         assert(derpbird_ui_update(ptr) == 1u8);
 
         derpbird_ui_destroy(ptr);
@@ -873,7 +887,6 @@ fn smoke_menu_submenu_and_scroll() can(Alloc, Ffi, Block, Panic) {
 
         // 2. Open Browser Menu
         (*h).chrome.at[0].st.panel = 1u8; // PANEL_MENU
-        (*h).dirty_state = true;
         assert(derpbird_ui_update(ptr) == 1u8);
         assert((*h).chrome.at[0].st.submenu == 0u8);
 
@@ -1008,7 +1021,6 @@ fn smoke_overscroll_drag_and_classic_contour() can(Alloc, Ffi, Block, Panic) {
         let _ = derpbird_ui_update(ptr);
         assert(!(*h).chrome.at[0].st.tab_overscroll_settling);
         assert((*h).chrome.at[0].st.tab_overscroll_hold < 1.0f32);
-        (*h).dirty_state = true;
         let _ = derpbird_ui_update(ptr);
         let t0_cy = (*h).chrome.at[0].st.tabs.at[0].rect.y + 16.0f32;
         let t2_cy = (*h).chrome.at[0].st.tabs.at[2].rect.y + 24.0f32;
