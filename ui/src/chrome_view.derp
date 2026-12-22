@@ -2278,6 +2278,7 @@ fn render_nav_bar(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeom) -> 
         try f.end();
     }
     try f.named_input(s.t.address_input, "Address or search", s.address_text.as_slice(), "Search or enter address", None, UiStyle {
+        select_all_on_double_click: true,
         flex_grow: 1.0f32, height: 28.0f32, padding: Some(pad(6.0f32, 4.0f32, 0.0f32, 4.0f32)),
         fg_rgba: p.text, placeholder_rgba: Some(p.subtle), font_size: 13.0f32, focus_width: 0.0f32, ..default
     });

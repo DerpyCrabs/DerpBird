@@ -7,6 +7,7 @@ import std.linux.time.{monotonic};
 import rune.{Surface, Frame, Event, UiStyle, UiError};
 import rune.scene.{Size, Point, Rect, PlatformEvent, MouseButton, KeyMod, KeyEvent, ByteRange, CursorShape};
 import rune.render_pixman.{PixelBuffer};
+import rune.damage.{Region};
 import app_downloads.{AppDownloadsState, dispatch_app_downloads};
 import devtools.{
     DevToolsState, dispatch_devtools,
@@ -45,6 +46,9 @@ pub struct UiFrameInfo {
     pub ime_w: f32,
     pub ime_h: f32,
     pub paste_target: u64,
+    // Physical, half-open rectangles from the retained pixel buffer.
+    pub damage_count: u32,
+    pub damage_rects: [u32; 32],
 }
 
 fn unpack_mods(bits: u32) -> KeyMod {
@@ -126,7 +130,7 @@ fn step_chrome(
     inout cmds: StrBuf,
 ) -> bool can(Alloc, Ffi, Block) {
     if let Ok(changed) = pair.surf.update(inout pair.st, evs, bytes, now) {
-        let presented = if changed { render_surface_pixels(inout pair.surf, inout pixels) } else { false };
+        let presented = if changed { render_surface_pixels(inout pair.surf, inout pixels, inout info) } else { false };
         sync_surface_info(pair.surf, now, inout info, inout clip, inout drag);
         info.viewport_x = pair.st.viewport.x;
         info.viewport_y = pair.st.viewport.y;
@@ -161,7 +165,7 @@ fn step_devtools(
     inout cmds: StrBuf,
 ) -> bool can(Alloc, Ffi, Block) {
     if let Ok(changed) = pair.surf.update(inout pair.st, evs, bytes, now) {
-        let presented = if changed { render_surface_pixels(inout pair.surf, inout pixels) } else { false };
+        let presented = if changed { render_surface_pixels(inout pair.surf, inout pixels, inout info) } else { false };
         sync_surface_info(pair.surf, now, inout info, inout clip, inout drag);
         drain_str(inout pair.st.commands, inout cmds);
         return changed && presented;
@@ -181,7 +185,7 @@ fn step_downloads(
     inout cmds: StrBuf,
 ) -> bool can(Alloc, Ffi, Block) {
     if let Ok(changed) = pair.surf.update(inout pair.st, evs, bytes, now) {
-        let presented = if changed { render_surface_pixels(inout pair.surf, inout pixels) } else { false };
+        let presented = if changed { render_surface_pixels(inout pair.surf, inout pixels, inout info) } else { false };
         sync_surface_info(pair.surf, now, inout info, inout clip, inout drag);
         drain_str(inout pair.st.commands, inout cmds);
         return changed && presented;
@@ -261,17 +265,28 @@ fn drain_str(inout src: StrBuf, inout dst: StrBuf) can(Alloc) {
     }
 }
 
-fn render_surface_pixels[linear T](inout surf: Surface[T], inout target: LinearVec[PixelBuffer]) -> bool can(Alloc, Ffi) {
+fn render_surface_pixels[linear T](inout surf: Surface[T], inout target: LinearVec[PixelBuffer], inout info: UiFrameInfo) -> bool can(Alloc, Ffi) {
+    // A changed buffer without a partial list needs a full widget repaint.
+    info.damage_count = 0u32;
     if target.len() > 0usize {
-        let res = surf.frame::[bool](|frame, inout engine, bytes| {
-            return match target.at[0].update(frame, inout engine, bytes) {
-                Ok(_) => Ok(true),
-                Err(_) => Ok(false)
+        let res = surf.frame::[Region](|frame, inout engine, bytes| {
+            return match target.at[0].update_with_damage(frame, inout engine, bytes) {
+                Ok(region) => Ok(region),
+                Err(_) => Err(UiError.Invalid)
             };
         });
-        if res == Ok(true) {
+        if let Ok(region) = res {
             surf.presented();
-            return true;
+            if region.full { return true; }
+            info.damage_count = region.count as u32;
+            for i in 0usize..region.count {
+                let tile = region.tile(i);
+                info.damage_rects[i*4usize] = tile.x as u32;
+                info.damage_rects[i*4usize + 1usize] = tile.y as u32;
+                info.damage_rects[i*4usize + 2usize] = tile.right as u32;
+                info.damage_rects[i*4usize + 3usize] = tile.bottom as u32;
+            }
+            return region.count > 0usize;
         }
         return false;
     }
@@ -328,7 +343,8 @@ fn zero_info() -> UiFrameInfo {
         has_commands: 0u8, ime_enabled: 0u8, _pad0: 0u16, next_timer_ms: -1i32,
         viewport_x: 0.0f32, viewport_y: 0.0f32, viewport_w: 0.0f32, viewport_h: 0.0f32,
         overlay_count: 0u32, overlay_rects: [0.0f32; 32],
-        ime_x: 0.0f32, ime_y: 0.0f32, ime_w: 0.0f32, ime_h: 0.0f32, paste_target: 0u64
+        ime_x: 0.0f32, ime_y: 0.0f32, ime_w: 0.0f32, ime_h: 0.0f32, paste_target: 0u64,
+        damage_count: 0u32, damage_rects: [0u32; 32]
     };
 }
 
@@ -643,6 +659,28 @@ pub fn derpbird_ui_drag_ptr(ptr: *mut u8, out_len: *mut usize) -> *u8 can(RawPtr
     return if s.is_empty() { null_mut::[u8]() as *u8 } else { raw_ptr(s[0]) };
 }
 
+fn check_address_selection(ptr: *mut u8, compact: bool, url: Slice[u8]) can(Alloc, Ffi, Block, Panic, RawPtr) {
+    let host = ptr as *mut UiHost;
+    if compact {
+        assert(derpbird_ui_push_json(ptr, PUSH_FOCUS_ADDRESS, null_mut::[u8]() as *u8, 0usize)==0i32);
+        let _ = derpbird_ui_update(ptr);
+        let _ = derpbird_ui_update(ptr);
+    }
+    let id = if compact { (*host).chrome.at[0].st.t.palette_input.id() } else { (*host).chrome.at[0].st.t.address_input.id() };
+    let field = (*host).chrome.at[0].surf.bounds(id) ?? panic("address");
+    // Process both presses in one batch so the test is independent of CPU speed.
+    for down in [1u8,0u8,1u8] {
+        derpbird_ui_pointer_button(ptr, field.x+44.0f32, field.y+12.0f32, 0u32, down, 0u32);
+    }
+    let _ = derpbird_ui_update(ptr);
+    derpbird_ui_pointer_button(ptr, field.x+44.0f32, field.y+12.0f32, 0u32, 0u8, 0u32);
+    let _ = derpbird_ui_update(ptr);
+    (*host).chrome.at[0].surf.ime(|req| {
+        assert(req.enabled && req.anchor_byte==0usize && req.cursor_byte==req.surrounding_text.len());
+        assert(req.cursor_byte==url.len());
+    });
+}
+
 @test
 fn smoke_chrome_and_downloads() can(Alloc, Ffi, Block, Panic) {
     trust(RawPtr) {
@@ -654,6 +692,7 @@ fn smoke_chrome_and_downloads() can(Alloc, Ffi, Block, Panic) {
         var info = zero_info();
         derpbird_ui_info(ptr, raw_mut(inout info));
         assert(info.viewport_x == 196.0f32 && info.viewport_y == 40.0f32 && info.viewport_w == 1084.0f32 && info.viewport_h == 760.0f32);
+        check_address_selection(ptr, false, "http://127.0.0.1:18923/Docs");
         // Right-click empty sidebar -> chrome context menu opens (capture_input == 1, overlay_count > 0)
         derpbird_ui_pointer_button(ptr, 90.0f32, 620.0f32, 2u32, 1u8, 0u32);
         let u1 = derpbird_ui_update(ptr);
@@ -1136,6 +1175,8 @@ fn smoke_wrap_tabs_overflow_and_keyboard_focus() can(Alloc, Ffi, Block, Panic) {
         // list_h = 760 - 82 - 45 = 633 -> base_os = round(633 * 0.32) = 203px
         assert(cmp_scrolled > cmp_content_h - 633.0f32 + 160.0f32);
 
+        check_address_selection(ptr, true, "https://example.com/20");
+
         // 5. Retained pixel regression test: sweeping pointer across vertical hover_group tabs MUST NOT leave stuck hover pixels!
         let ptr2 = derpbird_ui_create(UI_KIND_CHROME, 1000.0f32, 760.0f32, 1.6f32);
         assert(!ptr_is_null(ptr2));
@@ -1143,6 +1184,7 @@ fn smoke_wrap_tabs_overflow_and_keyboard_focus() can(Alloc, Ffi, Block, Panic) {
         let snap_hov = "{\"version\":1,\"revision\":1,\"activeTabId\":\"t3\",\"preferences\":{\"layout\":\"vertical\",\"theme\":\"dark\",\"sidebarWidth\":220,\"chromeLayout\":{\"preset\":\"sidebar\",\"side\":\"left\",\"address\":\"top\",\"autoHide\":false}},\"tabs\":[{\"id\":\"t0\",\"url\":\"https://a.test\",\"title\":\"Alpha\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false},{\"id\":\"t1\",\"url\":\"https://b.test\",\"title\":\"Beta\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false},{\"id\":\"t2\",\"url\":\"https://c.test\",\"title\":\"Gamma\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false},{\"id\":\"t3\",\"url\":\"https://d.test\",\"title\":\"Delta\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false}]}";
         assert(derpbird_ui_push_json(ptr2, PUSH_SNAPSHOT, raw_ptr(snap_hov[0]), snap_hov.len()) == 0i32);
         assert(derpbird_ui_update(ptr2) == 1u8);
+        assert((*h2).info.damage_count == 0u32);
         let r0 = (*h2).chrome.at[0].st.tabs.at[0].rect;
         let r1 = (*h2).chrome.at[0].st.tabs.at[1].rect;
         let r2 = (*h2).chrome.at[0].st.tabs.at[2].rect;
@@ -1158,10 +1200,21 @@ fn smoke_wrap_tabs_overflow_and_keyboard_focus() can(Alloc, Ffi, Block, Panic) {
         let mv0 = [PlatformEvent.PointerMove(Point { x: 120.0f32, y: r0.y + 16.0f32 })];
         let _ = step_chrome(inout (*h2).chrome.at[0], mv0[..], "", Instant.at_ns(ts_ns), inout (*h2).pixels, inout (*h2).info, inout (*h2).out_clipboard, inout (*h2).out_drag, inout (*h2).out_commands);
         let tick_ev = [PlatformEvent.TimerDue];
+        var partial_hover = false;
         for _ in 0usize..12usize {
             ts_ns = ts_ns + 20000000u64;
-            let _ = step_chrome(inout (*h2).chrome.at[0], tick_ev[..], "", Instant.at_ns(ts_ns), inout (*h2).pixels, inout (*h2).info, inout (*h2).out_clipboard, inout (*h2).out_drag, inout (*h2).out_commands);
+            if step_chrome(inout (*h2).chrome.at[0], tick_ev[..], "", Instant.at_ns(ts_ns), inout (*h2).pixels, inout (*h2).info, inout (*h2).out_clipboard, inout (*h2).out_drag, inout (*h2).out_commands) {
+                let info = (*h2).info;
+                for i in 0usize..info.damage_count as usize {
+                    let base = i * 4usize;
+                    assert(info.damage_rects[base + 2usize] <= pw as u32);
+                    if info.damage_rects[base] <= sx as u32 && info.damage_rects[base + 2usize] > sx as u32
+                        && info.damage_rects[base + 1usize] <= sy0 as u32 && info.damage_rects[base + 3usize] > sy0 as u32
+                        && info.damage_rects[base + 2usize] < pw as u32 { partial_hover = true; }
+                }
+            }
         }
+        assert(partial_hover);
         let lit0 = (*h2).pixels.at[0].argb.as_slice()[sy0 * pw + sx];
         assert(lit0 != rest0);
 

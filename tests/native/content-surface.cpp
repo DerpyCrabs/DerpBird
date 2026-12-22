@@ -14,6 +14,17 @@ static void check(bool condition, char const* message)
 int main()
 {
     using Ladybird::fully_covered_surface_pixels;
+    using Ladybird::exposed_page_background;
+    using Ladybird::widget_damage_rect;
+    check(widget_damage_rect(19, 41, 52, 75, 1.6) == QRect(11, 25, 22, 22), "Rune damage rounds outwards at fractional scale");
+    check(widget_damage_rect(10, 4, 17, 9, 1) == QRect(10, 4, 7, 5), "Rune damage uses exclusive right and bottom edges");
+    QRect page(0, 0, 500, 375);
+    QRect surface(0, 0, 800, 600);
+    check(exposed_page_background(page, surface, {}, 1.6).isEmpty(), "Opaque page coverage needs no background repaint");
+    check(exposed_page_background(page, {}, {}, 1.6) == QRegion(page), "A hidden page leaves the background to Qt");
+    auto edges = exposed_page_background(page, surface, QPointF(.2, .4), 1.6);
+    check(edges == QRegion(page) - page.adjusted(1, 1, -1, -1), "Fractional page boundaries retain one logical pixel on each edge");
+    check(exposed_page_background(page, QRect(0, 0, 720, 600), {}, 1.6) == QRegion(450, 0, 50, 375), "Resizing repaints the uncovered strip");
     check(fully_covered_surface_pixels(QRect(0, 0, 800, 600), QPointF(0, 74)) == QRect(0, 0, 800, 600), "Integer scale keeps exact coverage");
     check(fully_covered_surface_pixels(QRect(0, 0, 800, 600), QPointF(0, 74 * 1.6)) == QRect(0, 1, 800, 598), "Fractional top and bottom pixels need the current page background");
     check(fully_covered_surface_pixels(QRect(0, 0, 800, 600), QPointF(7 * 1.6, 7 * 1.6)) == QRect(1, 1, 798, 598), "Fractional origins on both axes leave all boundary pixels paintable");

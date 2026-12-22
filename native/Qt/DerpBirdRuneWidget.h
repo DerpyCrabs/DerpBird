@@ -20,6 +20,7 @@
 #include <QPointer>
 #include <QRect>
 #include <QRegion>
+#include <UI/Qt/SurfacePixelCoverage.h>
 #include <QResizeEvent>
 #include <QTimer>
 #include <QWheelEvent>
@@ -171,7 +172,7 @@ public:
     Function<void(JsonObject const&)> on_command;
     Function<void(UiFrameInfo const&)> on_frame_info;
     Function<void(QString const&)> on_drag_start;
-    Function<void()> on_pixels_updated;
+    Function<void(QRegion const&)> on_pixels_updated;
     QPointer<QWidget> overlay_partner;
 
     void push_json(u32 kind, StringView json, int coalesce_ms = 0)
@@ -318,8 +319,22 @@ public:
         m_flush_timer.stop();
         m_in_flush = true;
         drain_pending_move();
-        uint8_t changed = derpbird_ui_update(m_host);
-        derpbird_ui_info(m_host, &m_info);
+        QRegion damage;
+        auto update_host = [&] {
+            bool changed = derpbird_ui_update(m_host);
+            derpbird_ui_info(m_host, &m_info);
+            if (!changed || !schedule_repaint)
+                return;
+            if (!m_info.damage_count) {
+                damage = rect();
+                return;
+            }
+            for (u32 i = 0; i < m_info.damage_count; ++i) {
+                auto const* tile = &m_info.damage_rects.data[4 * i];
+                damage += widget_damage_rect(tile[0], tile[1], tile[2], tile[3], m_scale);
+            }
+        };
+        update_host();
 
         if (m_info.has_clipboard) {
             size_t len = 0;
@@ -336,8 +351,7 @@ public:
                 if (!utf8.isEmpty()) {
                     derpbird_ui_paste(m_host, m_info.paste_target,
                         reinterpret_cast<uint8_t const*>(utf8.constData()), static_cast<size_t>(utf8.size()));
-                    changed |= derpbird_ui_update(m_host);
-                    derpbird_ui_info(m_host, &m_info);
+                    update_host();
                 }
             }
         }
@@ -372,10 +386,10 @@ public:
                 pending_drag = QString::fromUtf8(reinterpret_cast<char const*>(ptr), static_cast<qsizetype>(len));
         }
 
-        if (changed && schedule_repaint) {
-            update();
+        if (!damage.isEmpty()) {
+            update(damage);
             if (on_pixels_updated)
-                on_pixels_updated();
+                on_pixels_updated(damage);
         }
 
         m_in_flush = false;
@@ -663,7 +677,6 @@ public:
         if (!isVisible())
             show();
         raise();
-        update();
     }
 
 protected:

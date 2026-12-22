@@ -1054,6 +1054,7 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
         });
         try s.icons.draw(f, ICON_SEARCH, 18.0f32, p.accent);
         try f.named_input(s.t.palette_input, "Search or enter address", s.address_text.as_slice(), "Search or enter address", None, UiStyle {
+            select_all_on_double_click: true,
             flex_grow: 1.0f32, height: 32.0f32, padding: Some(pad(6.0f32, 0.0f32, 0.0f32, 0.0f32)),
             fg_rgba: p.text, placeholder_rgba: Some(p.subtle), font_size: 15.0f32, focus_width: 0.0f32, ..default
         });

@@ -166,7 +166,17 @@ DerpBirdChrome::DerpBirdChrome(BrowserWindow& window)
         m_shell_preferences->remove("theme");
     }
     connect(&SystemAppearance::the(), &SystemAppearance::interface_appearance_changed, this, [this] { queue_snapshot(); });
-    Application::the().add_video_super_resolution_status_listener(this, [this] { queue_snapshot(); });
+    // The GPU reports timing samples even when the badge and resolution
+    // label stay unchanged. These samples must not redraw every window.
+    Application::the().add_video_super_resolution_status_listener(this, [this, previous = Application::the().video_super_resolution_status()]() mutable {
+        auto const& current = Application::the().video_super_resolution_status();
+        if (previous.active == current.active && (!current.active
+                || (previous.input_width == current.input_width && previous.input_height == current.input_height
+                    && previous.output_width == current.output_width && previous.output_height == current.output_height)))
+            return;
+        previous = current;
+        queue_snapshot();
+    });
     m_window_dialog.changed = [this] { queue_snapshot(); };
     load_workspaces();
     // Browser commands must also work while focus belongs to a web page.
@@ -197,11 +207,11 @@ DerpBirdChrome::DerpBirdChrome(BrowserWindow& window)
     m_overlay->setAcceptDrops(true);
     m_overlay->installEventFilter(this);
     m_file_picker = new DerpBirdFilePicker(this);
-    m_shell->on_pixels_updated = [this] {
+    m_shell->on_pixels_updated = [this](QRegion const& damage) {
         if (m_overlay && m_overlay->isVisible()) {
             static u64 overlay_rev = 0;
             m_overlay->setProperty("derpbirdOverlayRev", static_cast<qulonglong>(++overlay_rev));
-            m_overlay->update();
+            m_overlay->update(damage);
         }
     };
     m_shell->on_frame_info = [this](UiFrameInfo const& info) {
