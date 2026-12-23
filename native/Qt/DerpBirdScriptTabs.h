@@ -5,38 +5,45 @@
 #include <LibURL/Parser.h>
 #include <LibWeb/Page/DerpBirdValueProtocol.h>
 #include <LibWebView/WebContentPage.h>
-#include <QHash>
-#include <QPointer>
-#include <QTimer>
+#include <AK/HashMap.h>
+#include <AK/WeakPtr.h>
+#include <LibCore/Timer.h>
 #include <memory>
 
 namespace Ladybird {
 
 // Handles belong to the requesting script capability, never a page-supplied tab ID.
 // A close notification is a bounded long-poll, not a repeating JavaScript timer.
-class DerpBirdScriptTabs final : public QObject {
+class DerpBirdScriptTabs final : public Weakable<DerpBirdScriptTabs> {
 public:
+    struct Lifetime {
+        ~Lifetime()
+        {
+            if (on_closed)
+                on_closed();
+        }
+        Function<void()> on_closed;
+    };
     struct Handle {
-        QPointer<QObject> lifetime;
+        std::weak_ptr<Lifetime> lifetime;
         Function<void()> close;
     };
     using Open = Function<ErrorOr<Handle>(WebView::WebContentPage&, URL::URL const&, JsonObject const&)>;
     using Completion = Function<void(ErrorOr<ByteBuffer>)>;
     Open on_open;
     Function<void(WebView::WebContentPage&, URL::URL const&, JsonObject const&, Function<void(ErrorOr<Handle>)>)> on_open_async;
-    explicit DerpBirdScriptTabs(QObject* parent) : QObject(parent) { }
-    ErrorOr<void> dispatch(WebView::WebContentPage& page, QString const& token,
+    ErrorOr<void> dispatch(WebView::WebContentPage& page, String const& token,
         Web::DerpBirdValueProtocol::Request const& request, Function<bool()> valid, Completion completion)
     {
         using Protocol = Web::DerpBirdValueProtocol;
-        auto key = token + ":" + QString::fromUtf8(request.key.bytes_as_string_view().characters_without_null_termination(), request.key.bytes().size());
+        auto key = TRY(String::formatted("{}:{}", token, request.key));
         // Release revoked handles without closing their independent browser tabs.
-        m_handles.removeIf([](auto const& item) { return !item.value()->valid(); });
+        m_handles.remove_all_matching([](auto const&, auto const& item) { return !item->valid(); });
         if (request.method == Protocol::Method::TabOpen || request.method == Protocol::Method::TabOpenLegacy) {
             if (!on_open && !on_open_async) return Error::from_string_literal("Tab host is unavailable");
             if (m_handles.contains(key) || m_handles.size() >= 256) return Error::from_string_literal("Too many or duplicate userscript tabs");
             size_t count = 0;
-            for (auto const& item : m_handles) if (item->token == token) ++count;
+            for (auto const& [_, item] : m_handles) if (item->token == token) ++count;
             if (count >= 32) return Error::from_string_literal("Userscript tab limit reached");
             auto json = TRY(JsonValue::from_string(request.updates[0].value->bytes()));
             if (!json.is_object()) return Error::from_string_literal("Invalid tab options");
@@ -52,8 +59,8 @@ public:
                 return Error::from_string_literal("Invalid tab insertion index");
             if (on_open_async) {
                 auto entry = std::make_shared<Entry>(token, Handle {}, move(valid));
-                m_handles.insert(key, entry);
-                on_open_async(page, *url, options, [self = QPointer(this), entry, key, completion = move(completion)](ErrorOr<Handle> handle) mutable {
+                m_handles.set(key, entry);
+                on_open_async(page, *url, options, [self = make_weak_ptr(), entry, key, completion = move(completion)](ErrorOr<Handle> handle) mutable {
                     if (!self) return;
                     if (handle.is_error()) { self->m_handles.remove(key); completion(handle.release_error()); return; }
                     entry->handle = handle.release_value();
@@ -62,40 +69,40 @@ public:
                 });
             } else {
                 auto handle = TRY(on_open(page, *url, options));
-                m_handles.insert(key, std::make_shared<Entry>(token, move(handle), move(valid)));
+                m_handles.set(key, std::make_shared<Entry>(token, move(handle), move(valid)));
                 completion(Protocol::encode(Protocol::Response { Protocol::Kind::Revision, {}, {}, {}, 0 }));
             }
             return {};
         }
-        auto entry = m_handles.value(key);
+        auto entry = m_handles.get(key).value_or(nullptr);
         if (request.method == Protocol::Method::TabClose) {
-            if (entry && entry->handle.lifetime) entry->handle.close();
+            if (entry && !entry->handle.lifetime.expired()) entry->handle.close();
             completion(Protocol::encode(Protocol::Response { Protocol::Kind::Revision, {}, {}, {}, 0 }));
             return {};
         }
-        if (!entry || !entry->handle.lifetime) {
+        if (!entry || entry->handle.lifetime.expired()) {
             m_handles.remove(key);
             completion(reply(true));
             return {};
         }
-        if (entry->watching) return Error::from_string_literal("Tab already has a close observer");
-        entry->watching = true;
-        auto* timer = new QTimer(this);
-        timer->setSingleShot(true);
-        auto done = std::make_shared<Completion>(move(completion));
-        auto finish = [this, timer, key, entry, done] {
-            if (!*done) return;
-            timer->stop();
-            timer->deleteLater();
-            entry->watching = false;
-            auto callback = move(*done);
-            bool closed = !entry->handle.lifetime;
-            if (closed) m_handles.remove(key);
-            if (entry->valid()) callback(reply(closed));
+        if (entry->watch)
+            return Error::from_string_literal("Tab already has a close observer");
+        entry->completion = move(completion);
+        auto finish = [self = make_weak_ptr(), key, weak = std::weak_ptr<Entry>(entry)] {
+            auto current = weak.lock();
+            if (!self || !current || !current->completion)
+                return;
+            current->watch.clear();
+            auto callback = move(current->completion);
+            bool closed = current->handle.lifetime.expired();
+            if (closed)
+                self->m_handles.remove(key);
+            if (current->valid())
+                callback(reply(closed));
         };
-        connect(timer, &QTimer::timeout, timer, finish);
-        connect(entry->handle.lifetime, &QObject::destroyed, timer, finish);
-        timer->start(20000); // Below the transport's 30-second request deadline.
+        entry->handle.lifetime.lock()->on_closed = [finish] { finish(); };
+        entry->watch = Core::Timer::create_single_shot(AK::Duration::from_seconds(20), move(finish));
+        entry->watch->start();
         return {};
     }
 private:
@@ -106,13 +113,14 @@ private:
             TRY(ByteBuffer::copy((closed ? "closed"sv : "open"sv).bytes())), {}, 0 });
     }
     struct Entry {
-        Entry(QString token, Handle handle, Function<bool()> valid) : token(move(token)), handle(move(handle)), valid(move(valid)) { }
-        QString token;
+        Entry(String token, Handle handle, Function<bool()> valid) : token(move(token)), handle(move(handle)), valid(move(valid)) { }
+        String token;
         Handle handle;
         Function<bool()> valid;
-        bool watching { false };
+        RefPtr<Core::Timer> watch;
+        Completion completion;
     };
-    QHash<QString, std::shared_ptr<Entry>> m_handles;
+    HashMap<String, std::shared_ptr<Entry>> m_handles;
 };
 
 }

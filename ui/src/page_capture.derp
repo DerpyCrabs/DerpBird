@@ -1,0 +1,606 @@
+import std.alloc.str.{StrBuf};
+import std.codec.json_dom.{JsonDoc, JsonWriter, JSON_OBJECT};
+import std.core.registration.{Target};
+import std.core.text.{slice_eq};
+import rune.{Frame, UiStyle, UiError};
+import rune.scene.{Point, Rect, FontWeight};
+import icons.{IconBank};
+import theme.{Palette, pad, RADIUS_SURFACE, RADIUS_ITEM};
+import chrome_motion.{EASE_CONTROL_MS, EASE_CONTROL_BEZIER};
+import icon_data.{ICON_X, ICON_MONITOR, ICON_FILE_TEXT, ICON_SQUARE_MOUSE_POINTER};
+
+const CARD_MARGIN: f32 = 16.0f32;
+const CARD_DEFAULT_W: f32 = 484.0f32;
+const CARD_DEFAULT_H: f32 = 56.0f32;
+const SCRIM_RGBA: u32 = 0x0000006eu32; // alpha = 110, matching Qt ScreenshotSelectionOverlay
+
+fn str_eq(a: Slice[u8], b: Slice[u8]) -> bool {
+    return slice_eq(a, b);
+}
+
+fn str_set(inout dst: StrBuf, src: Slice[u8]) can(Alloc) {
+    dst.clear();
+    if !src.is_empty() { let _ = dst.push_slice(src); }
+}
+
+fn emit_raw(inout cmds: StrBuf, line: Slice[u8]) can(Alloc) {
+    let _ = cmds.push_slice(line);
+    let _ = cmds.push_slice("\n");
+}
+
+fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if hi < lo { return lo; }
+    if v < lo { return lo; }
+    if v > hi { return hi; }
+    return v;
+}
+
+fn rect_contains_pt(r: Rect, x: f32, y: f32) -> bool {
+    return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
+}
+
+fn fresh(slot: usize) -> Result[Target, UiError] {
+    return match Target.fresh(slot) { Some(t) => Ok(t), None => Err(UiError.Native) };
+}
+
+@derive(std.core.dispose.Dispose)
+pub linear struct PageCaptureState {
+    pub active: bool,
+    pub id: StrBuf,
+    pub tab_id: StrBuf,
+    pub vp_x: f32,
+    pub vp_y: f32,
+    pub vp_w: f32,
+    pub vp_h: f32,
+    pub min_selection_size: f32,
+
+    pub drag_active: bool,
+    pub drag_start_x: f32,
+    pub drag_start_y: f32,
+    pub drag_end_x: f32,
+    pub drag_end_y: f32,
+
+    pub card_has_pos: bool,
+    pub card_x: f32,
+    pub card_y: f32,
+    pub card_w: f32,
+    pub card_h: f32,
+    pub card_dragging: bool,
+    pub card_grab_x: f32,
+    pub card_grab_y: f32,
+
+    // Fixed targets (slot range 25000+)
+    pub scrim: Target,
+    pub card: Target,
+    pub btn_visible: Target,
+    pub btn_full: Target,
+    pub btn_close: Target,
+}
+
+impl PageCaptureState {
+    pub fn new() -> Result[PageCaptureState, UiError] {
+        let scrim = try fresh(25000usize);
+        let card = try fresh(25001usize);
+        let btn_visible = try fresh(25002usize);
+        let btn_full = try fresh(25003usize);
+        let btn_close = try fresh(25004usize);
+        return Ok(PageCaptureState {
+            active: false,
+            id: StrBuf.new(),
+            tab_id: StrBuf.new(),
+            vp_x: 0.0f32,
+            vp_y: 0.0f32,
+            vp_w: 0.0f32,
+            vp_h: 0.0f32,
+            min_selection_size: 8.0f32,
+            drag_active: false,
+            drag_start_x: 0.0f32,
+            drag_start_y: 0.0f32,
+            drag_end_x: 0.0f32,
+            drag_end_y: 0.0f32,
+            card_has_pos: false,
+            card_x: 0.0f32,
+            card_y: 0.0f32,
+            card_w: CARD_DEFAULT_W,
+            card_h: CARD_DEFAULT_H,
+            card_dragging: false,
+            card_grab_x: 0.0f32,
+            card_grab_y: 0.0f32,
+            scrim: scrim,
+            card: card,
+            btn_visible: btn_visible,
+            btn_full: btn_full,
+            btn_close: btn_close,
+        });
+    }
+
+    pub fn is_open(self) -> bool {
+        return self.active;
+    }
+
+    pub fn close_local(inout self) {
+        self.active = false;
+        self.drag_active = false;
+        self.card_dragging = false;
+        self.card_has_pos = false;
+        self.id.clear();
+        self.tab_id.clear();
+    }
+
+    pub fn apply_snapshot(inout self, doc: JsonDoc, root: u32) can(Alloc) {
+        var found = false;
+        if let Some(pc) = doc.obj_get(root, "pageCapture") {
+            if doc.kind(pc) == JSON_OBJECT {
+                found = true;
+                let new_id = doc.obj_get_str(pc, "id") ?? "";
+                let same = self.active && str_eq(self.id.as_slice(), new_id);
+                self.active = true;
+                str_set(inout self.id, new_id);
+                str_set(inout self.tab_id, doc.obj_get_str(pc, "tabId") ?? "");
+                self.vp_x = (doc.obj_get_f64(pc, "x") ?? 0.0f64) as f32;
+                self.vp_y = (doc.obj_get_f64(pc, "y") ?? 0.0f64) as f32;
+                self.vp_w = (doc.obj_get_f64(pc, "width") ?? 0.0f64) as f32;
+                self.vp_h = (doc.obj_get_f64(pc, "height") ?? 0.0f64) as f32;
+                let min_sz = (doc.obj_get_f64(pc, "minSelectionSize") ?? 8.0f64) as f32;
+                self.min_selection_size = if min_sz >= 1.0f32 { min_sz } else { 8.0f32 };
+                if !same {
+                    self.drag_active = false;
+                    self.card_dragging = false;
+                    self.card_has_pos = false;
+                }
+            }
+        }
+        if !found && self.active {
+            self.close_local();
+        }
+    }
+
+    pub fn effective_viewport(self, fallback: Rect) -> Rect {
+        if self.vp_w > 0.0f32 && self.vp_h > 0.0f32 {
+            return Rect { x: self.vp_x, y: self.vp_y, width: self.vp_w, height: self.vp_h };
+        }
+        return fallback;
+    }
+
+    pub fn selection_rect(self, vp: Rect) -> Rect {
+        if !self.drag_active || vp.width <= 0.0f32 || vp.height <= 0.0f32 {
+            return Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 };
+        }
+        let x0 = clamp_f32(if self.drag_start_x < self.drag_end_x { self.drag_start_x } else { self.drag_end_x }, vp.x, vp.x + vp.width);
+        let x1 = clamp_f32(if self.drag_start_x > self.drag_end_x { self.drag_start_x } else { self.drag_end_x }, vp.x, vp.x + vp.width);
+        let y0 = clamp_f32(if self.drag_start_y < self.drag_end_y { self.drag_start_y } else { self.drag_end_y }, vp.y, vp.y + vp.height);
+        let y1 = clamp_f32(if self.drag_start_y > self.drag_end_y { self.drag_start_y } else { self.drag_end_y }, vp.y, vp.y + vp.height);
+        return Rect { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+    }
+
+    pub fn card_rect(self, vp: Rect) -> Rect {
+        let avail_w = if vp.width > CARD_MARGIN * 2.0f32 { vp.width - CARD_MARGIN * 2.0f32 } else { vp.width };
+        let w = if avail_w < CARD_DEFAULT_W { avail_w } else { CARD_DEFAULT_W };
+        let h = if w < CARD_DEFAULT_W { 100.0f32 } else { CARD_DEFAULT_H };
+        let min_x = vp.x + CARD_MARGIN;
+        let max_x = vp.x + vp.width - CARD_MARGIN - w;
+        let min_y = vp.y + CARD_MARGIN;
+        let max_y = vp.y + vp.height - CARD_MARGIN - h;
+        let raw_x = if self.card_has_pos { self.card_x } else { vp.x + (vp.width - w) * 0.5f32 };
+        let raw_y = if self.card_has_pos { self.card_y } else { min_y };
+        let cx = clamp_f32(raw_x, min_x, max_x);
+        let cy = clamp_f32(raw_y, min_y, max_y);
+        return Rect { x: cx, y: cy, width: w, height: h };
+    }
+}
+
+fn emit_capture_action(pc: PageCaptureState, inout cmds: StrBuf, kind: Slice[u8]) can(Alloc) {
+    var w = JsonWriter.new();
+    w.begin_object();
+    w.field_str("type", kind);
+    if !pc.id.is_empty() {
+        w.field_str("id", pc.id.as_slice());
+    }
+    w.end_object();
+    if let Ok(line) = (move w).finish() {
+        defer (move line).dispose();
+        emit_raw(inout cmds, line.as_slice());
+    }
+}
+
+fn emit_capture_select(pc: PageCaptureState, inout cmds: StrBuf, rel_x: f32, rel_y: f32, w_px: f32, h_px: f32) can(Alloc) {
+    var w = JsonWriter.new();
+    w.begin_object();
+    w.field_str("type", "page.screenshot.select");
+    if !pc.id.is_empty() {
+        w.field_str("id", pc.id.as_slice());
+    }
+    w.field_f64("x", rel_x as f64);
+    w.field_f64("y", rel_y as f64);
+    w.field_f64("width", w_px as f64);
+    w.field_f64("height", h_px as f64);
+    w.end_object();
+    if let Ok(line) = (move w).finish() {
+        defer (move line).dispose();
+        emit_raw(inout cmds, line.as_slice());
+    }
+}
+
+fn is_card_button(pc: PageCaptureState, hit_id: u64) -> bool {
+    return hit_id == pc.btn_visible.id()
+        || hit_id == pc.btn_full.id()
+        || hit_id == pc.btn_close.id();
+}
+
+pub fn handle_pointer_down(
+    inout pc: PageCaptureState,
+    hit_id: u64,
+    btn: u32,
+    px: f32,
+    py: f32,
+    fallback_vp: Rect,
+) -> bool {
+    if !pc.active { return false; }
+    if btn != 0u32 { return true; }
+    if is_card_button(pc, hit_id) {
+        return true;
+    }
+
+    let vp = pc.effective_viewport(fallback_vp);
+    let cr = pc.card_rect(vp);
+    if hit_id == pc.card.id() || rect_contains_pt(cr, px, py) {
+        pc.card_dragging = true;
+        pc.card_has_pos = true;
+        pc.card_x = cr.x;
+        pc.card_y = cr.y;
+        pc.card_grab_x = px - cr.x;
+        pc.card_grab_y = py - cr.y;
+        return true;
+    }
+
+    if rect_contains_pt(vp, px, py) {
+        pc.drag_active = true;
+        pc.drag_start_x = px;
+        pc.drag_start_y = py;
+        pc.drag_end_x = px;
+        pc.drag_end_y = py;
+    }
+    return true;
+}
+
+pub fn handle_pointer_move(
+    inout pc: PageCaptureState,
+    px: f32,
+    py: f32,
+    fallback_vp: Rect,
+) -> bool {
+    if !pc.active { return false; }
+    let vp = pc.effective_viewport(fallback_vp);
+    if pc.card_dragging {
+        pc.card_has_pos = true;
+        pc.card_x = px - pc.card_grab_x;
+        pc.card_y = py - pc.card_grab_y;
+        let clamped = pc.card_rect(vp);
+        pc.card_x = clamped.x;
+        pc.card_y = clamped.y;
+        return true;
+    }
+    if pc.drag_active {
+        pc.drag_end_x = clamp_f32(px, vp.x, vp.x + vp.width);
+        pc.drag_end_y = clamp_f32(py, vp.y, vp.y + vp.height);
+        return true;
+    }
+    return false;
+}
+
+pub fn handle_pointer_up(
+    inout pc: PageCaptureState,
+    inout cmds: StrBuf,
+    btn: u32,
+    px: f32,
+    py: f32,
+    fallback_vp: Rect,
+) -> bool can(Alloc) {
+    if !pc.active { return false; }
+    if btn != 0u32 { return true; }
+
+    if pc.card_dragging {
+        pc.card_dragging = false;
+        return true;
+    }
+
+    if pc.drag_active {
+        let vp = pc.effective_viewport(fallback_vp);
+        pc.drag_end_x = clamp_f32(px, vp.x, vp.x + vp.width);
+        pc.drag_end_y = clamp_f32(py, vp.y, vp.y + vp.height);
+        let sel = pc.selection_rect(vp);
+        pc.drag_active = false;
+        if sel.width >= pc.min_selection_size && sel.height >= pc.min_selection_size {
+            emit_capture_select(pc, inout cmds, sel.x - vp.x, sel.y - vp.y, sel.width, sel.height);
+            pc.close_local();
+        }
+        return true;
+    }
+    return true;
+}
+
+pub fn handle_click(
+    inout pc: PageCaptureState,
+    inout cmds: StrBuf,
+    hit_id: u64,
+) -> bool can(Alloc) {
+    if !pc.active { return false; }
+    if hit_id == pc.btn_visible.id() {
+        emit_capture_action(pc, inout cmds, "page.screenshot.visible");
+        pc.close_local();
+        return true;
+    }
+    if hit_id == pc.btn_full.id() {
+        emit_capture_action(pc, inout cmds, "page.screenshot.full");
+        pc.close_local();
+        return true;
+    }
+    if hit_id == pc.btn_close.id() {
+        emit_capture_action(pc, inout cmds, "page.screenshot.cancel");
+        pc.close_local();
+        return true;
+    }
+    return true;
+}
+
+pub fn handle_key_down(
+    inout pc: PageCaptureState,
+    inout cmds: StrBuf,
+    sym: u32,
+) -> bool can(Alloc) {
+    if !pc.active { return false; }
+    // Escape -> cancel
+    if sym == 65307u32 {
+        emit_capture_action(pc, inout cmds, "page.screenshot.cancel");
+        pc.close_local();
+        return true;
+    }
+    // Return / KP_Enter -> capture visible frame (matches Qt ScreenshotSelectionOverlay)
+    if sym == 65293u32 || sym == 65421u32 {
+        emit_capture_action(pc, inout cmds, "page.screenshot.visible");
+        pc.close_local();
+        return true;
+    }
+    return true;
+}
+
+fn draw_dim_rect(f: Frame, x: f32, y: f32, w: f32, h: f32) -> Result[(), UiError] can(Alloc, Ffi) {
+    if w <= 0.0f32 || h <= 0.0f32 { return Ok(()); }
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: x, y: y }),
+        width: w,
+        height: h,
+        bg_rgba: SCRIM_RGBA,
+        ..default
+    });
+    try f.end();
+    return Ok(());
+}
+
+pub fn render_page_capture(
+    inout pc: PageCaptureState,
+    icons: IconBank,
+    fallback_vp: Rect,
+    f: Frame,
+    p: Palette,
+) -> Result[(), UiError] can(Alloc, Ffi) {
+    if !pc.active { return Ok(()); }
+    let vp = pc.effective_viewport(fallback_vp);
+    if vp.width <= 0.0f32 || vp.height <= 0.0f32 { return Ok(()); }
+
+    // Full-viewport transparent hit target so clicks/drags never leak through.
+    try f.button_begin(pc.scrim, "", UiStyle {
+        absolute: Some(Point { x: vp.x, y: vp.y }),
+        width: vp.width,
+        height: vp.height,
+        bg_rgba: 0u32,
+        ..default
+    });
+    try f.end();
+
+    let sel = pc.selection_rect(vp);
+    if sel.width > 0.0f32 && sel.height > 0.0f32 {
+        // 4-rect dimmed scrim leaving the selected rectangle clear.
+        try draw_dim_rect(f, vp.x, vp.y, vp.width, sel.y - vp.y);
+        try draw_dim_rect(f, vp.x, sel.y + sel.height, vp.width, (vp.y + vp.height) - (sel.y + sel.height));
+        try draw_dim_rect(f, vp.x, sel.y, sel.x - vp.x, sel.height);
+        try draw_dim_rect(f, sel.x + sel.width, sel.y, (vp.x + vp.width) - (sel.x + sel.width), sel.height);
+
+        // 2px highlight outline around selection.
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: sel.x, y: sel.y }),
+            width: sel.width,
+            height: sel.height,
+            bg_rgba: 0u32,
+            border_width: 2.0f32,
+            border_rgba: p.accent,
+            ..default
+        });
+        try f.end();
+    } else {
+        try draw_dim_rect(f, vp.x, vp.y, vp.width, vp.height);
+    }
+
+    // Floating instructions card (draggable out of the way of the selection).
+    let cr = pc.card_rect(vp);
+    pc.card_w = cr.width;
+    pc.card_h = cr.height;
+
+    let compact = cr.width < CARD_DEFAULT_W;
+    let inner = cr.width - 20.0f32;
+    try f.button_begin(pc.card, "Move screenshot toolbar", UiStyle {
+        absolute: Some(Point { x: cr.x, y: cr.y }), width: cr.width, height: cr.height,
+        dir: if compact { 0u8 } else { 1u8 }, align: 1u8, gap: 8.0f32,
+        pad_x: 10.0f32, pad_y: 10.0f32, bg_rgba: p.panel, border_width: 1.0f32,
+        border_rgba: p.line_strong, radius: 16.0f32, shadow: Some(p.shadow_popover), ..default
+    });
+    try f.begin_styled(UiStyle {
+        width: if compact { inner } else { 152.0f32 }, height: 36.0f32, dir: 1u8, align: 1u8,
+        gap: 8.0f32, padding: Some(pad(0.0f32, 0.0f32, 0.0f32, 8.0f32)), ..default
+    });
+    try icons.draw(f, ICON_SQUARE_MOUSE_POINTER, 20.0f32, p.accent);
+    try f.label_styled("Drag to select", UiStyle {
+        flex_grow: 1.0f32, font_size: 14.0f32, font_weight: Some(FontWeight.SemiBold),
+        fg_rgba: p.text, ellipsis: true, ..default
+    });
+    if compact { try close_button(pc.btn_close, icons, f, p); }
+    try f.end();
+
+    let button_w = if compact { (inner - 8.0f32) * 0.5f32 } else { 126.0f32 };
+    if compact { try f.begin_styled(UiStyle { dir: 1u8, width: inner, gap: 8.0f32, ..default }); }
+    try capture_button(pc.btn_visible, "Visible area", ICON_MONITOR, button_w, icons, f, p);
+    try capture_button(pc.btn_full, "Full page", ICON_FILE_TEXT, button_w, icons, f, p);
+    if compact { try f.end(); } else { try close_button(pc.btn_close, icons, f, p); }
+    try f.end();
+    return Ok(());
+}
+
+fn close_button(target: Target, icons: IconBank, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    try f.hover_button_begin(target, "Close", UiStyle {
+        width: 36.0f32, height: 36.0f32, align: 1u8, justify: 1u8, radius: 9.0f32,
+        hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
+    }, p.hover, p.press);
+    try icons.draw(f, ICON_X, 16.0f32, p.muted);
+    try f.end();
+    return Ok(());
+}
+
+fn capture_button(target: Target, label: Slice[u8], icon: usize, w: f32, icons: IconBank, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    try f.hover_button_begin(target, label, UiStyle {
+        width: w, height: 36.0f32, dir: 1u8, align: 1u8, justify: 1u8, gap: 8.0f32,
+        bg_rgba: p.raised, border_rgba: p.line_strong, border_width: 1.0f32, radius: 9.0f32,
+        hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
+    }, p.hover, p.press);
+    if w >= 120.0f32 { try icons.draw(f, icon, 16.0f32, p.muted); }
+    try f.label_styled(label, UiStyle {
+        fg_rgba: p.text, font_size: 14.0f32, font_weight: Some(FontWeight.Medium), ellipsis: true, ..default
+    });
+    try f.end();
+    return Ok(());
+}
+
+@test
+fn page_capture_inactive_and_null_snapshot() can(Alloc, Panic) {
+    var pc = match PageCaptureState.new() { Ok(v) => move v, Err(_) => panic("init failed") };
+    defer (move pc).dispose();
+    var cmds = StrBuf.new();
+    defer (move cmds).dispose();
+
+    assert(!pc.is_open());
+    let vp = Rect { x: 200.0f32, y: 40.0f32, width: 800.0f32, height: 600.0f32 };
+    assert(!handle_pointer_down(inout pc, 0u64, 0u32, 250.0f32, 100.0f32, vp));
+    assert(!handle_key_down(inout pc, inout cmds, 65307u32));
+
+    let doc = match JsonDoc.parse("{\"pageCapture\":null}") { Ok(d) => move d, Err(_) => panic("json") };
+    defer (move doc).dispose();
+    pc.apply_snapshot(doc, doc.root());
+    assert(!pc.is_open());
+}
+
+@test
+fn page_capture_area_selection_and_small_click() can(Alloc, Panic) {
+    var pc = match PageCaptureState.new() { Ok(v) => move v, Err(_) => panic("init failed") };
+    defer (move pc).dispose();
+    var cmds = StrBuf.new();
+    defer (move cmds).dispose();
+
+    let json = "{\"pageCapture\":{\"id\":\"capture-1\",\"tabId\":\"42\",\"x\":200,\"y\":40,\"width\":800,\"height\":600,\"minSelectionSize\":8}}";
+    let doc = match JsonDoc.parse(json) { Ok(d) => move d, Err(_) => panic("json") };
+    defer (move doc).dispose();
+    pc.apply_snapshot(doc, doc.root());
+    assert(pc.is_open());
+    assert(str_eq(pc.id.as_slice(), "capture-1"));
+
+    let fallback = Rect { x: 0.0f32, y: 0.0f32, width: 1280.0f32, height: 800.0f32 };
+
+    // Small click/drag (< 8px) below card selects nothing and keeps overlay open.
+    assert(handle_pointer_down(inout pc, pc.scrim.id(), 0u32, 300.0f32, 250.0f32, fallback));
+    assert(handle_pointer_move(inout pc, 304.0f32, 253.0f32, fallback));
+    assert(handle_pointer_up(inout pc, inout cmds, 0u32, 304.0f32, 253.0f32, fallback));
+    assert(pc.is_open());
+    assert(cmds.is_empty());
+
+    // Reverse drag (bottom-right to top-left) produces normalized viewport-relative rect.
+    assert(handle_pointer_down(inout pc, pc.scrim.id(), 0u32, 520.0f32, 360.0f32, fallback));
+    assert(handle_pointer_move(inout pc, 320.0f32, 240.0f32, fallback));
+    assert(handle_pointer_up(inout pc, inout cmds, 0u32, 320.0f32, 240.0f32, fallback));
+    assert(!pc.is_open());
+    assert(str_eq(cmds.as_slice(), "{\"type\":\"page.screenshot.select\",\"id\":\"capture-1\",\"x\":120,\"y\":200,\"width\":200,\"height\":120}\n"));
+}
+
+@test
+fn page_capture_buttons_and_keyboard() can(Alloc, Panic) {
+    var pc = match PageCaptureState.new() { Ok(v) => move v, Err(_) => panic("init failed") };
+    defer (move pc).dispose();
+    var cmds = StrBuf.new();
+    defer (move cmds).dispose();
+
+    let json = "{\"pageCapture\":{\"id\":\"capture-2\",\"tabId\":\"7\",\"x\":0,\"y\":0,\"width\":800,\"height\":600}}";
+    let doc = match JsonDoc.parse(json) { Ok(d) => move d, Err(_) => panic("json") };
+    defer (move doc).dispose();
+
+    // Visible button
+    pc.apply_snapshot(doc, doc.root());
+    assert(handle_click(inout pc, inout cmds, pc.btn_visible.id()));
+    assert(!pc.is_open());
+    assert(str_eq(cmds.as_slice(), "{\"type\":\"page.screenshot.visible\",\"id\":\"capture-2\"}\n"));
+
+    // Full page button
+    cmds.clear();
+    pc.apply_snapshot(doc, doc.root());
+    assert(handle_click(inout pc, inout cmds, pc.btn_full.id()));
+    assert(!pc.is_open());
+    assert(str_eq(cmds.as_slice(), "{\"type\":\"page.screenshot.full\",\"id\":\"capture-2\"}\n"));
+
+    // Close button
+    cmds.clear();
+    pc.apply_snapshot(doc, doc.root());
+    assert(handle_click(inout pc, inout cmds, pc.btn_close.id()));
+    assert(!pc.is_open());
+    assert(str_eq(cmds.as_slice(), "{\"type\":\"page.screenshot.cancel\",\"id\":\"capture-2\"}\n"));
+
+    // Enter key -> visible
+    cmds.clear();
+    pc.apply_snapshot(doc, doc.root());
+    assert(handle_key_down(inout pc, inout cmds, 65293u32));
+    assert(!pc.is_open());
+    assert(str_eq(cmds.as_slice(), "{\"type\":\"page.screenshot.visible\",\"id\":\"capture-2\"}\n"));
+
+    // Escape key -> cancel
+    cmds.clear();
+    pc.apply_snapshot(doc, doc.root());
+    assert(handle_key_down(inout pc, inout cmds, 65307u32));
+    assert(!pc.is_open());
+    assert(str_eq(cmds.as_slice(), "{\"type\":\"page.screenshot.cancel\",\"id\":\"capture-2\"}\n"));
+}
+
+@test
+fn page_capture_card_drag_clamps_to_viewport() can(Alloc, Panic) {
+    var pc = match PageCaptureState.new() { Ok(v) => move v, Err(_) => panic("init failed") };
+    defer (move pc).dispose();
+    var cmds = StrBuf.new();
+    defer (move cmds).dispose();
+
+    let json = "{\"pageCapture\":{\"id\":\"capture-3\",\"tabId\":\"9\",\"x\":100,\"y\":50,\"width\":800,\"height\":600}}";
+    let doc = match JsonDoc.parse(json) { Ok(d) => move d, Err(_) => panic("json") };
+    defer (move doc).dispose();
+    pc.apply_snapshot(doc, doc.root());
+
+    let fallback = Rect { x: 0.0f32, y: 0.0f32, width: 1000.0f32, height: 700.0f32 };
+    let vp = pc.effective_viewport(fallback);
+    let initial = pc.card_rect(vp);
+
+    // Drag card far outside top-left; it should clamp to viewport + margin and not start area drag.
+    assert(handle_pointer_down(inout pc, pc.card.id(), 0u32, initial.x + 20.0f32, initial.y + 10.0f32, fallback));
+    assert(pc.card_dragging);
+    assert(!pc.drag_active);
+    assert(handle_pointer_move(inout pc, -200.0f32, -200.0f32, fallback));
+    assert(handle_pointer_up(inout pc, inout cmds, 0u32, -200.0f32, -200.0f32, fallback));
+    assert(!pc.card_dragging);
+    assert(pc.is_open());
+    assert(cmds.is_empty());
+
+    let moved = pc.card_rect(vp);
+    assert(moved.x >= vp.x + CARD_MARGIN - 0.1f32);
+    assert(moved.y >= vp.y + CARD_MARGIN - 0.1f32);
+}

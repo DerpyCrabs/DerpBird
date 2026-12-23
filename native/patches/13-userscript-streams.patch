@@ -1,0 +1,138 @@
+diff --git i/Libraries/LibRequests/RequestClient.cpp w/Libraries/LibRequests/RequestClient.cpp
+index 51aa55716c8..7751bd57c01 100644
+--- i/Libraries/LibRequests/RequestClient.cpp
++++ w/Libraries/LibRequests/RequestClient.cpp
+@@ -80,7 +80,7 @@ void RequestClient::die()
+     }
+ }
+ 
+-RefPtr<Request> RequestClient::start_request(ByteString const& method, URL::URL const& url, HTTP::Cookie::SameSiteContext same_site_context, Optional<HTTP::HeaderList const&> request_headers, ReadonlyBytes request_body, HTTP::CacheMode cache_mode, HTTP::Cookie::IncludeCredentials include_credentials, TransferLease transfer_lease, Optional<u32> address_selection_hint, CacheMissNotification cache_miss_notification, u64 originating_page_id, Optional<HTTP::NetworkIsolationKey> network_isolation_key, StringView web_request_type, Optional<URL::URL> web_request_document_url, Optional<u64> web_request_document_namespace_id, Optional<u64> web_request_document_local_id, u64 web_request_chain_id, bool allows_http_authentication, Optional<u64> authentication_entry_id, bool suppress_response_cookies, u8 query_response_policy)
++RefPtr<Request> RequestClient::start_request(ByteString const& method, URL::URL const& url, HTTP::Cookie::SameSiteContext same_site_context, Optional<HTTP::HeaderList const&> request_headers, ReadonlyBytes request_body, HTTP::CacheMode cache_mode, HTTP::Cookie::IncludeCredentials include_credentials, TransferLease transfer_lease, Optional<u32> address_selection_hint, CacheMissNotification cache_miss_notification, u64 originating_page_id, Optional<HTTP::NetworkIsolationKey> network_isolation_key, StringView web_request_type, Optional<URL::URL> web_request_document_url, Optional<u64> web_request_document_namespace_id, Optional<u64> web_request_document_local_id, u64 web_request_chain_id, bool allows_http_authentication, Optional<u64> authentication_entry_id, bool suppress_response_cookies, u8 query_response_policy, bool streaming_response)
+ {
+     auto request_id = m_next_request_id++;
+     auto headers = request_headers.map([](auto const& headers) { return headers.headers().span(); }).value_or({});
+@@ -88,7 +88,7 @@ RefPtr<Request> RequestClient::start_request(ByteString const& method, URL::URL
+     auto transfer_lease_key = transfer_lease == TransferLease::Yes
+         ? Optional<RequestTransferLeaseKey> { { m_request_server_client_id, request_id } }
+         : Optional<RequestTransferLeaseKey> {};
+-    IPCProxy::async_start_request(request_id, method, url, headers, request_body, cache_mode, move(network_isolation_key), include_credentials, transfer_lease_key.has_value(), address_selection_hint, cache_miss_notification == CacheMissNotification::Yes, originating_page_id, same_site_context, web_request_type, move(web_request_document_url), web_request_document_namespace_id, web_request_document_local_id, web_request_chain_id, allows_http_authentication, authentication_entry_id, suppress_response_cookies, query_response_policy);
++    IPCProxy::async_start_request(request_id, method, url, headers, request_body, cache_mode, move(network_isolation_key), include_credentials, transfer_lease_key.has_value(), address_selection_hint, cache_miss_notification == CacheMissNotification::Yes, originating_page_id, same_site_context, web_request_type, move(web_request_document_url), web_request_document_namespace_id, web_request_document_local_id, web_request_chain_id, allows_http_authentication, authentication_entry_id, suppress_response_cookies, query_response_policy, streaming_response);
+     auto request = Request::create_from_id({}, *this, request_id, move(transfer_lease_key));
+     m_requests.set(request_id, request);
+     return request;
+diff --git i/Libraries/LibRequests/RequestClient.h w/Libraries/LibRequests/RequestClient.h
+index 89876dc757a..a55c52ee29e 100644
+--- i/Libraries/LibRequests/RequestClient.h
++++ w/Libraries/LibRequests/RequestClient.h
+@@ -56,7 +56,7 @@ public:
+     // web_request_document_namespace_id and web_request_document_local_id: the ID of the document that asks, if any.
+     // web_request_chain_id: the random ID that the request keeps across its redirects, or 0.
+     // authentication_entry_id: the authentication entry that the request sends the stored credentials of.
+-    RefPtr<Request> start_request(ByteString const& method, URL::URL const&, HTTP::Cookie::SameSiteContext, Optional<HTTP::HeaderList const&> request_headers = {}, ReadonlyBytes request_body = {}, HTTP::CacheMode = HTTP::CacheMode::Default, HTTP::Cookie::IncludeCredentials = HTTP::Cookie::IncludeCredentials::Yes, TransferLease = TransferLease::No, Optional<u32> address_selection_hint = {}, CacheMissNotification = CacheMissNotification::No, u64 originating_page_id = 0, Optional<HTTP::NetworkIsolationKey> = {}, StringView web_request_type = {}, Optional<URL::URL> web_request_document_url = {}, Optional<u64> web_request_document_namespace_id = {}, Optional<u64> web_request_document_local_id = {}, u64 web_request_chain_id = 0, bool allows_http_authentication = false, Optional<u64> authentication_entry_id = {}, bool suppress_response_cookies = false, u8 query_response_policy = 0);
++    RefPtr<Request> start_request(ByteString const& method, URL::URL const&, HTTP::Cookie::SameSiteContext, Optional<HTTP::HeaderList const&> request_headers = {}, ReadonlyBytes request_body = {}, HTTP::CacheMode = HTTP::CacheMode::Default, HTTP::Cookie::IncludeCredentials = HTTP::Cookie::IncludeCredentials::Yes, TransferLease = TransferLease::No, Optional<u32> address_selection_hint = {}, CacheMissNotification = CacheMissNotification::No, u64 originating_page_id = 0, Optional<HTTP::NetworkIsolationKey> = {}, StringView web_request_type = {}, Optional<URL::URL> web_request_document_url = {}, Optional<u64> web_request_document_namespace_id = {}, Optional<u64> web_request_document_local_id = {}, u64 web_request_chain_id = 0, bool allows_http_authentication = false, Optional<u64> authentication_entry_id = {}, bool suppress_response_cookies = false, u8 query_response_policy = 0, bool streaming_response = false);
+     RefPtr<Request> adopt_request(int source_client_id, u64 source_request_id, TransferLease = TransferLease::No, Optional<int> owner_client_id = {});
+ 
+     // Moves a response between RequestServers. The request leaves this client on export; the imported one is a new
+diff --git i/Services/RequestServer/RequestServer.ipc w/Services/RequestServer/RequestServer.ipc
+index eee8a5d5928..2dd0b18075c 100644
+--- i/Services/RequestServer/RequestServer.ipc
++++ w/Services/RequestServer/RequestServer.ipc
+@@ -25,7 +25,7 @@ endpoint RequestServer
+     // document that asks, if any. web_request_chain_id: the random ID that the request keeps across its redirects, or 0.
+     // authentication_entry_id: the authentication entry that the request sends the stored credentials of, in place of
+     // those that cover its URL. The request sends none if the entry is gone or has other credentials by then.
+-    start_request(u64 request_id, ByteString method, URL::URL url, Vector<HTTP::Header> request_headers, ByteBuffer request_body, HTTP::CacheMode cache_mode, Optional<HTTP::NetworkIsolationKey> network_isolation_key, HTTP::Cookie::IncludeCredentials include_credentials, bool create_transfer_lease, Optional<u32> address_selection_hint, bool notify_on_cache_miss, u64 originating_page_id, HTTP::Cookie::SameSiteContext same_site_context, ByteString web_request_type, Optional<URL::URL> web_request_document_url, Optional<u64> web_request_document_namespace_id, Optional<u64> web_request_document_local_id, u64 web_request_chain_id, bool allows_http_authentication, Optional<u64> authentication_entry_id, bool suppress_response_cookies, u8 query_response_policy) =|
++    start_request(u64 request_id, ByteString method, URL::URL url, Vector<HTTP::Header> request_headers, ByteBuffer request_body, HTTP::CacheMode cache_mode, Optional<HTTP::NetworkIsolationKey> network_isolation_key, HTTP::Cookie::IncludeCredentials include_credentials, bool create_transfer_lease, Optional<u32> address_selection_hint, bool notify_on_cache_miss, u64 originating_page_id, HTTP::Cookie::SameSiteContext same_site_context, ByteString web_request_type, Optional<URL::URL> web_request_document_url, Optional<u64> web_request_document_namespace_id, Optional<u64> web_request_document_local_id, u64 web_request_chain_id, bool allows_http_authentication, Optional<u64> authentication_entry_id, bool suppress_response_cookies, u8 query_response_policy, bool streaming_response) =|
+     // owner_client_id: the client a UI process client expects to hold the lease
+     adopt_request(int source_client_id, u64 source_request_id, u64 target_request_id, bool preserve_transfer_lease, Optional<int> owner_client_id) =|
+     release_request_transfer_lease(int source_client_id, u64 source_request_id) =|
+diff --git i/Services/RequestServer/Rust/src/request.rs w/Services/RequestServer/Rust/src/request.rs
+index 452c1d774f7..1bf11c888f4 100644
+--- i/Services/RequestServer/Rust/src/request.rs
++++ w/Services/RequestServer/Rust/src/request.rs
+@@ -554,6 +554,7 @@ pub struct Request {
+ 
+     suppress_response_cookies: bool,
+     query_response_policy: u8,
++    streaming_response: bool,
+     canonical_host_names: String,
+     imported_policy_ip_addresses: String,
+     cache_canonical_policy_done: bool,
+@@ -629,6 +630,7 @@ pub struct FetchParameters {
+     pub authentication_entry_id: Option<u64>,
+     pub suppress_response_cookies: bool,
+     pub query_response_policy: u8,
++    pub streaming_response: bool,
+ }
+ 
+ /// Where a webRequest listener redirects a request to: a URL, or a data: URL, whose MIME type and body answer the
+@@ -1277,6 +1279,7 @@ impl Request {
+                 was_answered_with_supplied_credentials: false,
+                 suppress_response_cookies: parameters.suppress_response_cookies,
+                 query_response_policy: parameters.query_response_policy,
++                streaming_response: parameters.streaming_response,
+                 canonical_host_names: String::new(),
+                 imported_policy_ip_addresses: String::new(),
+                 cache_canonical_policy_done: false,
+@@ -1360,6 +1363,7 @@ impl Request {
+             authentication_entry_id: None,
+             suppress_response_cookies: false,
+             query_response_policy: 0,
++            streaming_response: false,
+         };
+         let request = Self::new(server, client, RequestType::Imported, parameters);
+         {
+@@ -1709,6 +1713,7 @@ impl Request {
+             authentication_entry_id: None,
+             suppress_response_cookies: false,
+             query_response_policy: 0,
++            streaming_response: false,
+         };
+         let request = Self::new(server, client, RequestType::Connect, parameters);
+         {
+@@ -1945,7 +1950,12 @@ impl Request {
+             return;
+         }
+         let pre_header_timeout = self.server.options.fetch_pre_header_stall_timeout;
+-        let body_timeout = self.server.options.fetch_body_stall_timeout;
++        let mut body_timeout = self.server.options.fetch_body_stall_timeout;
++        // A userscript stream may receive infrequent chunks even with a known
++        // Content-Length. Keep a finite stall limit and respect disabled timers.
++        if self.streaming_response && !body_timeout.is_zero() {
++            body_timeout = body_timeout.max(Duration::from_secs(60));
++        }
+         if pre_header_timeout.is_zero() && body_timeout.is_zero() {
+             return;
+         }
+@@ -3335,6 +3345,7 @@ impl Request {
+                 authentication_entry_id: self.authentication_entry_id,
+                 suppress_response_cookies: self.suppress_response_cookies,
+                 query_response_policy: self.query_response_policy,
++                streaming_response: self.streaming_response,
+             },
+             (self.query_response_policy != 0).then_some(self.request_id),
+         );
+diff --git i/Services/RequestServer/Rust/src/server.rs w/Services/RequestServer/Rust/src/server.rs
+index 679e63bfcaf..43aef330768 100644
+--- i/Services/RequestServer/Rust/src/server.rs
++++ w/Services/RequestServer/Rust/src/server.rs
+@@ -1785,6 +1785,7 @@ impl Server {
+                 authentication_entry_id: request.authentication_entry_id,
+                 suppress_response_cookies: request.suppress_response_cookies,
+                 query_response_policy: request.query_response_policy,
++                streaming_response: request.streaming_response,
+             },
+         );
+         self.keep_request(client, request_id, fetch);
+diff --git i/Services/RequestServer/Rust/src/tests/harness.rs w/Services/RequestServer/Rust/src/tests/harness.rs
+index b2968551adc..6336e050f29 100644
+--- i/Services/RequestServer/Rust/src/tests/harness.rs
++++ w/Services/RequestServer/Rust/src/tests/harness.rs
+@@ -584,6 +584,7 @@ pub fn start_request(request_id: u64, url: &str) -> request_server::messages::St
+         authentication_entry_id: None,
+         suppress_response_cookies: false,
+         query_response_policy: 0,
++        streaming_response: false,
+     }
+ }
+ 

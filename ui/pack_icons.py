@@ -68,6 +68,9 @@ ICONS = [
     'volume-2',
     'volume-x',
     'x',
+    'camera',
+    'mic',
+    'map-pin',
 ]
 
 SIZE = 32

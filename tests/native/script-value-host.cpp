@@ -6,18 +6,14 @@
 #include <LibWebView/Utilities.h>
 #include <LibWebView/WebContentTestClient.h>
 #include <LibWebCommon/WebView/ConsoleOutput.h>
-#include <QCoreApplication>
-#include <QFile>
+#include <LibCore/File.h>
 #include <cstdio>
 
 using Protocol = Web::DerpBirdValueProtocol;
-int main(int argc, char** argv)
+int main()
 {
-    QCoreApplication qt(argc, argv);
-    Test::HeadlessTestEnvironment environment { "DerpBirdQtValueHost"sv, 90 };
+    Test::HeadlessTestEnvironment environment { "DerpBirdValueHost"sv, 90 };
     MUST(Core::Environment::set("XDG_DATA_HOME"sv, environment.directory(), Core::Environment::Overwrite::Yes));
-    auto pump = Core::Timer::create_repeating(AK::Duration::from_milliseconds(1), [] { QCoreApplication::processEvents(); });
-    pump->start();
     auto app = MUST(environment.create_application());
     Ladybird::DerpBirdValueHost host(*app);
     auto registry = MUST(JsonValue::from_string(R"JSON([{
@@ -97,10 +93,9 @@ int main(int argc, char** argv)
     registry.as_array().must_append(move(event_definition));
     MUST(app->set_derpbird_user_scripts(registry));
     auto path = ByteString::formatted("{}/fixture.html", environment.directory());
-    QFile file(QString::fromUtf8(path.characters()));
-    VERIFY(file.open(QIODevice::WriteOnly));
-    VERIFY(file.write("<!doctype html><title>Storage fixture</title><body>fixture</body>") > 0);
-    file.close();
+    auto file = MUST(Core::File::open(path, Core::File::OpenMode::Write));
+    MUST(file->write_until_depleted("<!doctype html><title>Storage fixture</title><body>fixture</body>"sv.bytes()));
+    file->close();
     auto url = URL::create_with_file_scheme(path).release_value();
     auto theme = MUST(Gfx::load_system_theme(ByteString::formatted("{}/themes/Default.ini", WebView::s_ladybird_resource_root)));
     auto normal = WebView::HeadlessWebView::create(theme, { 800, 600 });

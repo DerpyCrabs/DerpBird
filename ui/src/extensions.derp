@@ -1,0 +1,711 @@
+import std.alloc.str.{StrBuf};
+import std.alloc.vec.{LinearVec};
+import std.codec.json_dom.{JsonDoc, JsonWriter, JSON_ARRAY, JSON_OBJECT};
+import std.core.registration.{Target};
+import std.core.storage.{Unstored, replace};
+import std.core.text.{slice_eq};
+import rune.{Frame, UiStyle, UiError};
+import rune.scene.{Point, Rect, FontWeight};
+import icons.{IconBank};
+import theme.{Palette, pad, radii_top, RADIUS_SURFACE, RADIUS_ITEM, RADIUS_CONTROL};
+import chrome_motion.{EASE_CONTROL_MS, EASE_CONTROL_BEZIER};
+import icon_data.{ICON_BOOKMARK, ICON_LAYERS, ICON_SLIDERS_HORIZONTAL, ICON_X};
+
+// Reserved Rune Target slot range for extensions UI (50000+, outside all other modules).
+const SLOT_LAUNCHER_BTN: usize = 50000usize;
+const SLOT_MENU_SCROLL: usize = 50001usize;
+const SLOT_MANAGE_BTN: usize = 50002usize;
+const SLOT_POPUP_CLOSE: usize = 50003usize;
+const SLOT_SIDEBAR_CLOSE: usize = 50004usize;
+const SLOT_ACTION_BASE: usize = 51000usize;
+const SLOTS_PER_ACTION: usize = 4usize;
+
+pub const EXT_HEADER_HEIGHT: f32 = 36.0f32;
+pub const EXT_MENU_ROW_HEIGHT: f32 = 40.0f32;
+pub const EXT_MENU_PAD_Y: f32 = 8.0f32;
+const EXT_MENU_DIVIDER_HEIGHT: f32 = 9.0f32;
+
+fn fresh(slot: usize) -> Result[Target, UiError] {
+    return match Target.fresh(slot) { Some(t) => Ok(t), None => Err(UiError.Native) };
+}
+
+fn str_set(inout dst: StrBuf, src: Slice[u8]) can(Alloc) {
+    dst.clear();
+    if !src.is_empty() { let _ = dst.push_slice(src); }
+}
+
+fn emit_cmd(inout cmds: StrBuf, cmd_type: Slice[u8], id: Slice[u8], has_id: bool) can(Alloc) {
+    var w = JsonWriter.new();
+    w.begin_object();
+    w.field_str("type", cmd_type);
+    if has_id {
+        w.field_str("id", id);
+    }
+    w.end_object();
+    if let Ok(line) = (move w).finish() {
+        defer (move line).dispose();
+        let _ = cmds.push_slice(line.as_slice());
+        let _ = cmds.push_slice("\n");
+    }
+}
+
+fn read_rect(doc: JsonDoc, obj: u32) -> Rect {
+    return Rect {
+        x: (doc.obj_get_f64(obj, "x") ?? 0.0f64) as f32,
+        y: (doc.obj_get_f64(obj, "y") ?? 0.0f64) as f32,
+        width: (doc.obj_get_f64(obj, "width") ?? 0.0f64) as f32,
+        height: (doc.obj_get_f64(obj, "height") ?? 0.0f64) as f32,
+    };
+}
+
+@derive(std.core.dispose.Dispose)
+pub linear struct ExtensionAction {
+    pub id: StrBuf,
+    pub name: StrBuf,
+    pub title: StrBuf,
+    pub pinned: bool,
+    pub can_pin: bool,
+    pub enabled: bool,
+    pub options: bool,
+    pub badge: StrBuf,
+    pub badge_bg: u32,
+    pub badge_fg: u32,
+    pub icon_key: u64,
+    pub toolbar_target: Target,
+    pub menu_open_target: Target,
+    pub menu_pin_target: Target,
+    pub menu_options_target: Target,
+}
+
+@derive(std.core.dispose.Dispose)
+pub linear struct ExtensionUI {
+    pub loaded: bool,
+    pub actions: LinearVec[ExtensionAction],
+    pub menu_open: bool,
+    pub menu_rect: Rect,
+    pub popup_open: bool,
+    pub popup_name: StrBuf,
+    pub popup_rect: Rect,
+    pub sidebar_open: bool,
+    pub sidebar_name: StrBuf,
+    pub sidebar_rect: Rect,
+    pub launcher_btn: Target,
+    pub menu_scroll: Target,
+    pub manage_btn: Target,
+    pub popup_close_btn: Target,
+    pub sidebar_close_btn: Target,
+}
+
+impl ExtensionUI {
+    pub fn new() -> Result[ExtensionUI, UiError] can(Alloc) {
+        let launcher_btn = try fresh(SLOT_LAUNCHER_BTN);
+        let menu_scroll = try fresh(SLOT_MENU_SCROLL);
+        let manage_btn = try fresh(SLOT_MANAGE_BTN);
+        let popup_close_btn = try fresh(SLOT_POPUP_CLOSE);
+        let sidebar_close_btn = try fresh(SLOT_SIDEBAR_CLOSE);
+        let zero = Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 };
+        return Ok(ExtensionUI {
+            loaded: false,
+            actions: LinearVec::[ExtensionAction].new(),
+            menu_open: false,
+            menu_rect: zero,
+            popup_open: false,
+            popup_name: StrBuf.new(),
+            popup_rect: zero,
+            sidebar_open: false,
+            sidebar_name: StrBuf.new(),
+            sidebar_rect: zero,
+            launcher_btn: launcher_btn,
+            menu_scroll: menu_scroll,
+            manage_btn: manage_btn,
+            popup_close_btn: popup_close_btn,
+            sidebar_close_btn: sidebar_close_btn,
+        });
+    }
+
+    pub fn is_open(self) -> bool {
+        return self.menu_open || self.popup_open || self.sidebar_open;
+    }
+
+    pub fn apply_snapshot(inout self, doc: JsonDoc, root: u32) can(Alloc) {
+        let ext_obj = match doc.obj_get(root, "extensions") {
+            Some(v) => v,
+            None => {
+                self.loaded = false;
+                self.actions.clear();
+                self.menu_open = false;
+                self.popup_open = false;
+                self.sidebar_open = false;
+                return;
+            },
+        };
+        if doc.kind(ext_obj) != JSON_OBJECT {
+            self.loaded = false;
+            self.actions.clear();
+            self.menu_open = false;
+            self.popup_open = false;
+            self.sidebar_open = false;
+            return;
+        }
+
+        self.loaded = doc.obj_get_bool(ext_obj, "loaded") ?? false;
+
+        // Retain targets across snapshots when the same action ID stays in the same slot.
+        let old = replace::[LinearVec[ExtensionAction]](inout self.actions, LinearVec::[ExtensionAction].new());
+        defer (move old).dispose();
+
+        if let Some(arr) = doc.obj_get(ext_obj, "actions") {
+            if doc.kind(arr) == JSON_ARRAY {
+                let n = doc.array_len(arr);
+                for i in 0usize..n {
+                    let item = doc.array_get(arr, i) ?? continue;
+                    if doc.kind(item) != JSON_OBJECT { continue; }
+                    let id_s = doc.obj_get_str(item, "id") ?? "";
+                    let retained = i < old.len() && slice_eq(old.at[i].id.as_slice(), id_s);
+                    let base = SLOT_ACTION_BASE + i * SLOTS_PER_ACTION;
+                    let t_btn = if retained { old.at[i].toolbar_target } else { Target.fresh(base) ?? continue };
+                    let t_open = if retained { old.at[i].menu_open_target } else { Target.fresh(base + 1usize) ?? continue };
+                    let t_pin = if retained { old.at[i].menu_pin_target } else { Target.fresh(base + 2usize) ?? continue };
+                    let t_opt = if retained { old.at[i].menu_options_target } else { Target.fresh(base + 3usize) ?? continue };
+
+                    var id = StrBuf.new();
+                    if !id_s.is_empty() { let _ = id.push_slice(id_s); }
+                    let name_s = doc.obj_get_str(item, "name") ?? "";
+                    let title_s = doc.obj_get_str(item, "title") ?? "";
+                    var name = StrBuf.new();
+                    if !name_s.is_empty() { let _ = name.push_slice(name_s); }
+                    else if !title_s.is_empty() { let _ = name.push_slice(title_s); }
+                    else if !id_s.is_empty() { let _ = name.push_slice(id_s); }
+                    var title = StrBuf.new();
+                    if !title_s.is_empty() { let _ = title.push_slice(title_s); }
+                    else if !name_s.is_empty() { let _ = title.push_slice(name_s); }
+                    else if !id_s.is_empty() { let _ = title.push_slice(id_s); }
+                    var badge = StrBuf.new();
+                    if let Some(v) = doc.obj_get_str(item, "badge") { let _ = badge.push_slice(v); }
+
+                    let pinned = doc.obj_get_bool(item, "pinned") ?? false;
+                    let enabled = doc.obj_get_bool(item, "enabled") ?? true;
+                    let options = doc.obj_get_bool(item, "options") ?? false;
+                    let badge_bg = (doc.obj_get_u64(item, "badgeBackground") ?? 0u64) as u32;
+                    let badge_fg = (doc.obj_get_u64(item, "badgeColor") ?? 0u64) as u32;
+                    let icon_key = doc.obj_get_u64(item, "iconKey") ?? 0u64;
+
+                    match self.actions.push(ExtensionAction {
+                        id: move id,
+                        name: move name,
+                        title: move title,
+                        pinned: pinned,
+                        can_pin: doc.obj_get_bool(item, "canPin") ?? false,
+                        enabled: enabled,
+                        options: options,
+                        badge: move badge,
+                        badge_bg: badge_bg,
+                        badge_fg: badge_fg,
+                        icon_key: icon_key,
+                        toolbar_target: t_btn,
+                        menu_open_target: t_open,
+                        menu_pin_target: t_pin,
+                        menu_options_target: t_opt,
+                    }) {
+                        Ok(_) => {},
+                        Err(e) => {
+                            let Unstored { item: d, reason: _ } = move e;
+                            (move d).dispose();
+                        },
+                    }
+                }
+            }
+        }
+
+        // Menu geometry
+        var menu_active = false;
+        if let Some(m) = doc.obj_get(ext_obj, "menu") {
+            if doc.kind(m) == JSON_OBJECT {
+                let r = read_rect(doc, m);
+                if r.width > 0.0f32 && r.height > 0.0f32 {
+                    self.menu_open = true;
+                    self.menu_rect = r;
+                    menu_active = true;
+                }
+            }
+        }
+        if !menu_active { self.menu_open = false; }
+
+        // Popup geometry (includes 36px header; page area below stays transparent)
+        var popup_active = false;
+        if let Some(pop) = doc.obj_get(ext_obj, "popup") {
+            if doc.kind(pop) == JSON_OBJECT {
+                let r = read_rect(doc, pop);
+                if r.width > 0.0f32 && r.height > 0.0f32 {
+                    self.popup_open = true;
+                    self.popup_rect = r;
+                    str_set(inout self.popup_name, doc.obj_get_str(pop, "name") ?? "");
+                    popup_active = true;
+                }
+            }
+        }
+        if !popup_active {
+            self.popup_open = false;
+            self.popup_name.clear();
+        }
+
+        // Sidebar geometry (includes 36px header; page area below stays transparent)
+        var sidebar_active = false;
+        if let Some(sb) = doc.obj_get(ext_obj, "sidebar") {
+            if doc.kind(sb) == JSON_OBJECT {
+                let r = read_rect(doc, sb);
+                if r.width > 0.0f32 && r.height > 0.0f32 {
+                    self.sidebar_open = true;
+                    self.sidebar_rect = r;
+                    str_set(inout self.sidebar_name, doc.obj_get_str(sb, "name") ?? "");
+                    sidebar_active = true;
+                }
+            }
+        }
+        if !sidebar_active {
+            self.sidebar_open = false;
+            self.sidebar_name.clear();
+        }
+    }
+}
+
+fn draw_ext_icon(ext: ExtensionUI, icons: IconBank, f: Frame, p: Palette, idx: usize, sz: f32, radius: f32) -> Result[(), UiError] can(Alloc, Ffi) {
+    let enabled = ext.actions.at[idx].enabled;
+    let tint_opt: Option[u32] = if enabled { None } else { Some(0xffffff66u32) };
+
+    let ikey = ext.actions.at[idx].icon_key;
+    if ikey != 0u64 {
+        let drawn = try icons.draw_dynamic_styled(f, ikey, UiStyle {
+            width: sz,
+            height: sz,
+            radius: radius,
+            image_contain: true,
+            image_tint: tint_opt,
+            ..default
+        });
+        if drawn { return Ok(()); }
+    }
+
+    let fallback_tint = if enabled { p.muted } else { (p.muted & 0xffffff00u32) | 0x57u32 };
+    return icons.draw(f, ICON_LAYERS, sz, fallback_tint);
+}
+
+fn draw_toolbar_badge(f: Frame, p: Palette, badge: Slice[u8], raw_bg: u32, raw_fg: u32, btn_sz: f32) -> Result[(), UiError] can(Alloc, Ffi) {
+    let bg = if raw_bg != 0u32 { raw_bg } else { p.accent };
+    let fg = if raw_fg != 0u32 { raw_fg } else if raw_bg == 0u32 { p.accent_ink } else { 0xffffffffu32 };
+    let est_w = (badge.len() as f32) * 5.5f32 + 6.0f32;
+    let min_w = 12.0f32;
+    let bw = if est_w < min_w { min_w } else if est_w > btn_sz { btn_sz } else { est_w };
+    let bh = 12.0f32;
+    let bx = if btn_sz > bw { btn_sz - bw } else { 0.0f32 };
+    let by = if btn_sz > bh { btn_sz - bh } else { 0.0f32 };
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: bx, y: by }),
+        width: bw,
+        height: bh,
+        radius: 4.0f32,
+        pad_x: 2.0f32,
+        align: 1u8,
+        justify: 1u8,
+        bg_rgba: bg,
+        clip: true,
+        ..default
+    });
+    try f.label_styled(badge, UiStyle {
+        fg_rgba: fg,
+        font_size: 8.5f32,
+        font_weight: Some(FontWeight.SemiBold),
+        center_text: true,
+        ellipsis: true,
+        ..default
+    });
+    try f.end();
+    return Ok(());
+}
+
+// Renders pinned extension buttons + Extensions launcher inline inside an existing horizontal toolbar.
+pub fn render_buttons(ext: ExtensionUI, icons: IconBank, f: Frame, p: Palette, size: f32, max_pinned: usize) -> Result[(), UiError] can(Alloc, Ffi) {
+    if !ext.loaded { return Ok(()); }
+
+    let btn_sz = if size > 0.0f32 { size } else { 28.0f32 };
+    let ic_sz = if btn_sz >= 26.0f32 { 16.0f32 } else if btn_sz >= 20.0f32 { 14.0f32 } else { 12.0f32 };
+
+    var shown: usize = 0usize;
+    for i in 0usize..ext.actions.len() {
+        if shown >= max_pinned { break; }
+        if !ext.actions.at[i].pinned { continue; }
+        if !ext.actions.at[i].enabled {
+            try f.disabled_button_begin(ext.actions.at[i].toolbar_target, ext.actions.at[i].title.as_slice(), UiStyle {
+                width: btn_sz, height: btn_sz, radius: 7.0f32, align: 1u8, justify: 1u8, ..default
+            });
+            try draw_ext_icon(ext, icons, f, p, i, ic_sz, 3.0f32);
+            try f.end();
+        } else {
+            try f.hover_button_begin(ext.actions.at[i].toolbar_target, ext.actions.at[i].title.as_slice(), UiStyle {
+                width: btn_sz, height: btn_sz, radius: 7.0f32, align: 1u8, justify: 1u8,
+                hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
+            }, p.raised, p.hover);
+            try draw_ext_icon(ext, icons, f, p, i, ic_sz, 3.0f32);
+            if !ext.actions.at[i].badge.is_empty() {
+                try draw_toolbar_badge(f, p, ext.actions.at[i].badge.as_slice(), ext.actions.at[i].badge_bg, ext.actions.at[i].badge_fg, btn_sz);
+            }
+            try f.end();
+        }
+        shown = shown + 1usize;
+    }
+
+    // Extensions menu launcher button
+    let launcher_ic = if btn_sz >= 26.0f32 { 17.0f32 } else { ic_sz };
+    try f.hover_button_begin(ext.launcher_btn, "Extensions", UiStyle {
+        width: btn_sz, height: btn_sz, radius: 7.0f32, align: 1u8, justify: 1u8,
+        bg_rgba: if ext.menu_open { p.hover } else { 0u32 },
+        hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
+    }, p.raised, p.hover);
+    try icons.draw(f, ICON_LAYERS, launcher_ic, if ext.menu_open { p.text } else { p.muted });
+    try f.end();
+
+    return Ok(());
+}
+
+fn render_panel_header(icons: IconBank, f: Frame, p: Palette, rect: Rect, title: Slice[u8], close_target: Target, close_label: Slice[u8], rounded_top: bool) -> Result[(), UiError] can(Alloc, Ffi) {
+    let display_title = if title.is_empty() { "Extension" } else { title };
+    let header_h = if rect.height < EXT_HEADER_HEIGHT { rect.height } else { EXT_HEADER_HEIGHT };
+
+    // Only paint the 36px header strip; the WebView rect below stays 100% transparent.
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: rect.x, y: rect.y }),
+        width: rect.width,
+        height: header_h,
+        dir: 1u8,
+        align: 1u8,
+        gap: 8.0f32,
+        padding: Some(pad(0.0f32, 8.0f32, 0.0f32, 12.0f32)),
+        bg_rgba: p.panel,
+        border_rgba: if rounded_top { p.line_strong } else { 0u32 },
+        border_width: if rounded_top { 1.0f32 } else { 0.0f32 },
+        radii: if rounded_top { Some(radii_top(10.0f32)) } else { None },
+        clip: true,
+        ..default
+    });
+    try f.label_styled(display_title, UiStyle {
+        fg_rgba: p.text,
+        font_size: 13.0f32,
+        font_weight: Some(FontWeight.SemiBold),
+        flex_grow: 1.0f32,
+        ellipsis: true,
+        ..default
+    });
+    try f.hover_button_begin(close_target, close_label, UiStyle {
+        width: 26.0f32,
+        height: 26.0f32,
+        radius: RADIUS_CONTROL,
+        align: 1u8,
+        justify: 1u8,
+        hover_ms: EASE_CONTROL_MS,
+        hover_bezier: Some(EASE_CONTROL_BEZIER),
+        ..default
+    }, p.raised, p.hover);
+    try icons.draw(f, ICON_X, 14.0f32, p.muted);
+    try f.end();
+    try f.end();
+
+    // Crisp 1px bottom hairline separating header from transparent page below.
+    if !rounded_top && header_h >= 2.0f32 {
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: rect.x, y: rect.y + header_h - 1.0f32 }),
+            width: rect.width,
+            height: 1.0f32,
+            bg_rgba: p.line,
+            ..default
+        });
+        try f.end();
+    }
+    return Ok(());
+}
+
+fn draw_menu_action_row(ext: ExtensionUI, icons: IconBank, f: Frame, p: Palette, idx: usize) -> Result[(), UiError] can(Alloc, Ffi) {
+    let enabled = ext.actions.at[idx].enabled;
+    let pinned = ext.actions.at[idx].pinned;
+    let has_options = ext.actions.at[idx].options;
+
+    try f.begin_styled(UiStyle {
+        dir: 1u8,
+        height: EXT_MENU_ROW_HEIGHT,
+        align: 1u8,
+        gap: 4.0f32,
+        padding: Some(pad(0.0f32, 4.0f32, 0.0f32, 0.0f32)),
+        ..default
+    });
+
+    // Primary row button: icon + name + optional badge/disabled state
+    if !enabled {
+        try f.disabled_button_begin(ext.actions.at[idx].menu_open_target, ext.actions.at[idx].title.as_slice(), UiStyle {
+            dir: 1u8,
+            flex_grow: 1.0f32,
+            height: EXT_MENU_ROW_HEIGHT,
+            align: 1u8,
+            gap: 10.0f32,
+            padding: Some(pad(0.0f32, 8.0f32, 0.0f32, 10.0f32)),
+            radius: RADIUS_ITEM,
+            clip: true,
+            ..default
+        });
+    } else {
+        try f.hover_button_begin(ext.actions.at[idx].menu_open_target, ext.actions.at[idx].title.as_slice(), UiStyle {
+            dir: 1u8,
+            flex_grow: 1.0f32,
+            height: EXT_MENU_ROW_HEIGHT,
+            align: 1u8,
+            gap: 10.0f32,
+            padding: Some(pad(0.0f32, 8.0f32, 0.0f32, 10.0f32)),
+            radius: RADIUS_ITEM,
+            clip: true,
+            hover_ms: EASE_CONTROL_MS,
+            hover_bezier: Some(EASE_CONTROL_BEZIER),
+            ..default
+        }, p.raised, p.hover);
+    }
+
+    try draw_ext_icon(ext, icons, f, p, idx, 20.0f32, 4.0f32);
+    try f.label_styled(ext.actions.at[idx].name.as_slice(), UiStyle {
+        fg_rgba: if enabled { p.text } else { p.subtle },
+        font_size: 13.0f32,
+        font_weight: Some(FontWeight.Medium),
+        flex_grow: 1.0f32,
+        ellipsis: true,
+        ..default
+    });
+    if !enabled {
+        try f.label_styled("Off", UiStyle {
+            fg_rgba: p.subtle,
+            font_size: 11.0f32,
+            font_weight: Some(FontWeight.Medium),
+            ..default
+        });
+    } else if !ext.actions.at[idx].badge.is_empty() {
+        let raw_bg = ext.actions.at[idx].badge_bg;
+        let raw_fg = ext.actions.at[idx].badge_fg;
+        let bg = if raw_bg != 0u32 { raw_bg } else { p.accent_soft };
+        let fg = if raw_fg != 0u32 { raw_fg } else if raw_bg == 0u32 { p.accent_text } else { 0xffffffffu32 };
+        try f.begin_styled(UiStyle {
+            height: 18.0f32,
+            pad_x: 6.0f32,
+            radius: 9.0f32,
+            align: 1u8,
+            justify: 1u8,
+            bg_rgba: bg,
+            ..default
+        });
+        try f.label_styled(ext.actions.at[idx].badge.as_slice(), UiStyle {
+            fg_rgba: fg,
+            font_size: 10.5f32,
+            font_weight: Some(FontWeight.SemiBold),
+            ..default
+        });
+        try f.end();
+    }
+    try f.end();
+
+    // Optional extension options button
+    if has_options {
+        try f.hover_button_begin(ext.actions.at[idx].menu_options_target, "Extension options", UiStyle {
+            width: 28.0f32,
+            height: 28.0f32,
+            radius: RADIUS_CONTROL,
+            align: 1u8,
+            justify: 1u8,
+            hover_ms: EASE_CONTROL_MS,
+            hover_bezier: Some(EASE_CONTROL_BEZIER),
+            ..default
+        }, p.raised, p.hover);
+        try icons.draw(f, ICON_SLIDERS_HORIZONTAL, 14.0f32, p.muted);
+        try f.end();
+    }
+
+    if ext.actions.at[idx].can_pin {
+        try f.hover_button_begin(
+            ext.actions.at[idx].menu_pin_target,
+            if pinned { "Unpin extension" } else { "Pin extension" },
+            UiStyle {
+                width: 28.0f32,
+                height: 28.0f32,
+                radius: RADIUS_CONTROL,
+                align: 1u8,
+                justify: 1u8,
+                bg_rgba: if pinned { p.accent_soft } else { 0u32 },
+                hover_ms: EASE_CONTROL_MS,
+                hover_bezier: Some(EASE_CONTROL_BEZIER),
+                ..default
+            },
+            if pinned { p.hover } else { p.raised },
+            if pinned { p.press } else { p.hover }
+        );
+        try icons.draw(f, ICON_BOOKMARK, 14.0f32, if pinned { p.accent_text } else { p.subtle });
+        try f.end();
+    }
+
+    try f.end();
+    return Ok(());
+}
+
+fn render_menu(ext: ExtensionUI, icons: IconBank, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    let r = ext.menu_rect;
+    let footer_h = EXT_MENU_DIVIDER_HEIGHT + EXT_MENU_ROW_HEIGHT;
+    let inner_h = if r.height > EXT_MENU_PAD_Y * 2.0f32 { r.height - EXT_MENU_PAD_Y * 2.0f32 } else { 0.0f32 };
+    let list_avail_h = if inner_h > footer_h { inner_h - footer_h } else { 0.0f32 };
+    let natural_list_h = if ext.actions.len() == 0usize {
+        EXT_MENU_ROW_HEIGHT
+    } else {
+        (ext.actions.len() as f32) * EXT_MENU_ROW_HEIGHT
+    };
+    let scrollable = list_avail_h > 0.0f32 && natural_list_h > list_avail_h;
+
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: r.x, y: r.y }),
+        width: r.width,
+        height: r.height,
+        align: 3u8,
+        clip: true,
+        bg_rgba: p.panel,
+        border_rgba: p.line_strong,
+        border_width: 1.0f32,
+        radius: RADIUS_SURFACE,
+        padding: Some(pad(EXT_MENU_PAD_Y, 8.0f32, EXT_MENU_PAD_Y, 8.0f32)),
+        shadow: Some(p.shadow_popover),
+        ..default
+    });
+
+    if scrollable {
+        try f.scroll_begin(ext.menu_scroll, UiStyle {
+            height: list_avail_h,
+            align: 3u8,
+            clip: true,
+            ..default
+        });
+    } else {
+        try f.begin_styled(UiStyle {
+            flex_grow: 1.0f32,
+            align: 3u8,
+            clip: true,
+            ..default
+        });
+    }
+
+    if ext.actions.len() == 0usize {
+        try f.begin_styled(UiStyle {
+            height: EXT_MENU_ROW_HEIGHT,
+            dir: 1u8,
+            align: 1u8,
+            padding: Some(pad(0.0f32, 12.0f32, 0.0f32, 12.0f32)),
+            ..default
+        });
+        try f.label_styled("No extensions installed", UiStyle {
+            fg_rgba: p.subtle,
+            font_size: 13.0f32,
+            ..default
+        });
+        try f.end();
+    } else {
+        for i in 0usize..ext.actions.len() {
+            try draw_menu_action_row(ext, icons, f, p, i);
+        }
+    }
+
+    if scrollable {
+        try f.scroll_end();
+    } else {
+        try f.end();
+    }
+
+    // Divider
+    try f.begin_styled(UiStyle {
+        height: EXT_MENU_DIVIDER_HEIGHT,
+        align: 3u8,
+        padding: Some(pad(4.0f32, 4.0f32, 4.0f32, 4.0f32)),
+        ..default
+    });
+    try f.begin_styled(UiStyle { height: 1.0f32, bg_rgba: p.line, ..default });
+    try f.end();
+    try f.end();
+
+    // Bottom Manage extensions row (40px)
+    try f.hover_button_begin(ext.manage_btn, "Manage extensions", UiStyle {
+        dir: 1u8,
+        height: EXT_MENU_ROW_HEIGHT,
+        align: 1u8,
+        gap: 10.0f32,
+        padding: Some(pad(0.0f32, 12.0f32, 0.0f32, 10.0f32)),
+        radius: RADIUS_ITEM,
+        clip: true,
+        hover_ms: EASE_CONTROL_MS,
+        hover_bezier: Some(EASE_CONTROL_BEZIER),
+        ..default
+    }, p.raised, p.hover);
+    try icons.draw(f, ICON_SLIDERS_HORIZONTAL, 15.0f32, p.muted);
+    try f.label_styled("Manage extensions", UiStyle {
+        fg_rgba: p.text,
+        font_size: 13.0f32,
+        font_weight: Some(FontWeight.Medium),
+        flex_grow: 1.0f32,
+        ellipsis: true,
+        ..default
+    });
+    try f.end();
+
+    try f.end();
+    return Ok(());
+}
+
+// Renders extension sidebar header, popup header, and extensions menu in absolute window coordinates.
+pub fn render_panels(ext: ExtensionUI, icons: IconBank, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    if ext.sidebar_open {
+        try render_panel_header(icons, f, p, ext.sidebar_rect, ext.sidebar_name.as_slice(), ext.sidebar_close_btn, "Close sidebar", false);
+    }
+    if ext.popup_open {
+        try render_panel_header(icons, f, p, ext.popup_rect, ext.popup_name.as_slice(), ext.popup_close_btn, "Close popup", true);
+    }
+    if ext.menu_open {
+        try render_menu(ext, icons, f, p);
+    }
+    return Ok(());
+}
+
+pub fn handle_click(ext: ExtensionUI, inout cmds: StrBuf, id: u64) -> bool can(Alloc) {
+    if id == ext.launcher_btn.id() {
+        emit_cmd(inout cmds, "extension.menu", "", false);
+        return true;
+    }
+    if ext.menu_open && id == ext.manage_btn.id() {
+        emit_cmd(inout cmds, "extension.manage", "", false);
+        return true;
+    }
+    if ext.popup_open && id == ext.popup_close_btn.id() {
+        emit_cmd(inout cmds, "extension.close-popup", "", false);
+        return true;
+    }
+    if ext.sidebar_open && id == ext.sidebar_close_btn.id() {
+        emit_cmd(inout cmds, "extension.close-sidebar", "", false);
+        return true;
+    }
+
+    for i in 0usize..ext.actions.len() {
+        if id == ext.actions.at[i].toolbar_target.id() || id == ext.actions.at[i].menu_open_target.id() {
+            if ext.actions.at[i].enabled {
+                emit_cmd(inout cmds, "extension.open", ext.actions.at[i].id.as_slice(), true);
+            }
+            return true;
+        }
+        if ext.actions.at[i].can_pin && id == ext.actions.at[i].menu_pin_target.id() {
+            emit_cmd(inout cmds, "extension.pin", ext.actions.at[i].id.as_slice(), true);
+            return true;
+        }
+        if id == ext.actions.at[i].menu_options_target.id() {
+            if ext.actions.at[i].options {
+                emit_cmd(inout cmds, "extension.options", ext.actions.at[i].id.as_slice(), true);
+            }
+            return true;
+        }
+    }
+
+    return false;
+}

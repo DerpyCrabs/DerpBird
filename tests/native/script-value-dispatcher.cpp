@@ -1,8 +1,7 @@
 #include <DerpBirdValueDispatcher.h>
+#include <LibCore/EventLoop.h>
+#include <LibCore/Timer.h>
 #include <LibURL/Parser.h>
-#include <QCoreApplication>
-#include <QEventLoop>
-#include <QTimer>
 #include <cstdio>
 
 using Protocol = Web::DerpBirdValueProtocol;
@@ -14,22 +13,26 @@ static Authority::Context context { 1, Web::PageId { 1 }, { 2, 3 } };
 static ErrorOr<Protocol::Response> execute(Authority& authority, Protocol::Request const& request, Dispatcher::EventSink events = {}, Dispatcher::ReserveEventSink reserve = {})
 {
     auto payload = TRY(Protocol::encode(request));
-    QEventLoop loop;
-    QTimer timer;
-    timer.setSingleShot(true);
-    QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
     Optional<ErrorOr<ByteBuffer>> response;
     TRY(Dispatcher::dispatch(authority, context, URL::Parser::basic_parse("https://example.com/"sv).release_value(), true, payload.bytes(), [&](auto value) {
-        response = move(value); loop.quit();
+        response = move(value);
     }, move(events), move(reserve)));
-    if (!response.has_value()) { timer.start(5000); loop.exec(); }
+    if (!response.has_value()) {
+        bool timed_out = false;
+        auto deadline = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(5000), [&] {
+            timed_out = true;
+        });
+        deadline->start();
+        Core::EventLoop::current().spin_until([&] { return response.has_value() || timed_out; });
+        deadline->stop();
+    }
     VERIFY(response.has_value());
     auto bytes = TRY(response.release_value());
     return Protocol::decode_response(bytes.bytes());
 }
-int main(int argc, char** argv)
+int main()
 {
-    QCoreApplication app(argc, argv);
+    Core::EventLoop event_loop;
     Protocol::Request request { Protocol::Method::Set, true, "capability"_string, {}, {
         { "key"_string, MUST(ByteBuffer::copy("\0\1\2\xff"sv.bytes())) } } };
     auto encoded = MUST(Protocol::encode(request));

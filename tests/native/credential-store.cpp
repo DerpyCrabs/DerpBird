@@ -1,15 +1,14 @@
+#include "TemporaryDirectory.h"
 #include <DerpBirdCredentialStore.h>
-#include <QTemporaryDir>
 #include <cstdio>
 
 using Store = WebView::DerpBirdCredentialStore;
 static URL::URL url(StringView text) { return URL::Parser::basic_parse(text).release_value(); }
 int main()
 {
-    QTemporaryDir directory;
-    VERIFY(directory.isValid());
-    auto path = directory.path().toUtf8();
-    auto db = MUST(Database::Database::create(ByteString(path.constData()), "Credentials"sv));
+    TemporaryDirectory directory("derpbird-credential-store-");
+    auto path = directory.byte_path();
+    auto db = MUST(Database::Database::create(path, "Credentials"sv));
     auto store = MUST(Store::create(db));
     auto site = url("https://example.com/login?next=1#x"sv);
     VERIFY(MUST(Store::origin_for(url("https://EXAMPLE.com:443/path"sv))) == "https://example.com"sv);
@@ -76,7 +75,7 @@ int main()
     VERIFY(store->put(entry, changed).is_error()); // Same ID cannot revive an old revision.
     for (auto const& id : MUST(store->garbage())) MUST(store->forget_garbage(id));
     VERIFY(MUST(store->garbage()).is_empty());
-    store = MUST(Store::create(MUST(Database::Database::create(ByteString(path.constData()), "Credentials"sv))));
+    store = MUST(Store::create(MUST(Database::Database::create(path, "Credentials"sv))));
     VERIFY(MUST(store->get(entry.id, site))->revision == restored);
     VERIFY(MUST(store->save_suggestions_blocked(site)));
     MUST(store->set_save_exception(site, false));

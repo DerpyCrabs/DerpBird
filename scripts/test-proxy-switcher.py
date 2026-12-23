@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Verify proxy IPC, persistence and real HTTP/subresource/WebSocket routing in an isolated Qt profile."""
-import argparse, base64, hashlib, json, os, signal, socket, subprocess, tempfile, time
+"""Verify proxy IPC, persistence and real HTTP/subresource/WebSocket routing in an isolated Rune window."""
+import argparse, base64, hashlib, json, runpy, socket, tempfile, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from build_config import engine_build
+from desktop_perf_harness import wait_for, stop_process
 from threading import Thread
 
 root = Path(__file__).resolve().parents[1]
@@ -45,47 +46,47 @@ class Proxy(BaseHTTPRequestHandler):
     def log_message(self,*_): pass
 origin=ThreadingHTTPServer(('127.0.0.1',0),Origin);proxy=ThreadingHTTPServer(('127.0.0.1',0),Proxy)
 for server in [origin,proxy]:Thread(target=server.serve_forever,daemon=True).start()
-with socket.socket() as sock:sock.bind(('127.0.0.1',0));devtools=sock.getsockname()[1]
-env=dict(os.environ, QT_QPA_PLATFORM='offscreen', DERPBIRD_UI='1')
-for key in list(env):
-    if key.lower() in ['http_proxy','https_proxy','all_proxy','no_proxy']:env.pop(key)
-browser=None
-log=(output/'browser.log').open('w')
-def start():
-    global browser
-    browser=subprocess.Popen([str(engine_build()/'bin/ladybird'),'--profile-path',str(profile.resolve()),f'--devtools={devtools}','about:blank'],env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
-def stop():
-    if browser and browser.poll() is None:
-        os.killpg(browser.pid,signal.SIGTERM)
-        try:browser.wait(timeout=5)
-        except subprocess.TimeoutExpired:os.killpg(browser.pid,signal.SIGKILL);browser.wait()
-def evaluate(code):
-    path=output/'evaluate.js';path.write_text(code)
-    result=subprocess.run(['python3',str(root/'scripts/ladybird-devtools-eval.py'),'--port',str(devtools),'--url','about:derpbird','--script',str(path)],capture_output=True,text=True,check=True,timeout=15)
-    return json.loads(result.stdout)['result']
-def until(code):
-    end=time.monotonic()+15
-    while time.monotonic()<end:
-        assert browser.poll() is None, 'Browser exited'
-        try:
-            result=evaluate(code)
-            if result:return result
-        except subprocess.CalledProcessError:pass
-        time.sleep(.05)
-    raise AssertionError('Timed out: '+code)
-def rpc(payload):
-    evaluate('window.proxyTestResult=null;window.proxyTestId=(window.proxyTestId??1000000)+1;document.addEventListener("WebUIMessage",window.proxyTestListener??=(e)=>{if(e.detail.name==="derpbird.response"&&e.detail.data.requestId===window.proxyTestId)window.proxyTestResult=e.detail.data});window.ladybird.sendMessage("derpbird.request",{requestId:window.proxyTestId,payload:'+json.dumps(payload)+'});true')
-    response=json.loads(until('window.proxyTestResult&&JSON.stringify(window.proxyTestResult)'))
-    return response
-def request(payload):
-    response=rpc(payload);assert response['ok'],response;return response.get('value')
+golden = runpy.run_path(str(root/'scripts/capture-rune-golden.py'))
+
+
+class ProxySession(golden['GoldenSession']):
+    def launch_browser(self, log, *urls):
+        self.profile = profile.resolve()
+        for key in list(self.env):
+            if key.lower() == 'no_proxy':
+                del self.env[key]
+        super().launch_browser(log, 'about:blank')
+
+
+session = ProxySession(output, engine_build()/'bin/ladybird', 'about:blank', 'rune')
+request = session.rpc
+
+
+def rejected(payload):
+    try:
+        request(payload)
+    except RuntimeError as error:
+        return isinstance(error.args[0], dict) and error.args[0].get('type') == 'error'
+    return False
+
+
+def active():
+    state = session.snap()
+    return next(t for t in state['tabs'] if t['id'] == state['activeTabId'])
+
+
 def navigate(url):
-    tab=until('document.querySelector("[role=tab][aria-selected=true]")?.dataset.tabId')
-    request({'type':'command','command':{'type':'tab.navigate','tabId':tab,'url':url}})
-def title(text):until('document.querySelector(".tab.active .tab-title")?.textContent==='+json.dumps(text))
+    session.cmd(type='tab.navigate', tabId=active()['id'], url=url)
+    wait_for(lambda: active()['url'] == url, 15)
+
+
+def title(text):
+    wait_for(lambda: active()['title'] == text, 15)
+
+
 results={}
 try:
-    start();until('!!window.ladybird&&!!document.querySelector("[role=tab]")')
+    session.__enter__()
     snapshot=request({'type':'proxy.get'})
     options={'schemaVersion':2,'+proxy':{'name':'proxy','profileType':'FixedProfile','fallbackProxy':{'scheme':'http','host':'127.0.0.1','port':proxy.server_port}},'+auto':{'name':'auto','profileType':'SwitchProfile','defaultProfileName':'direct','rules':[{'condition':{'conditionType':'HostWildcardCondition','pattern':'*.proxy-fixture.invalid'},'profileName':'proxy'}]}}
     snapshot=request({'type':'proxy.replace','revision':snapshot['revision'],'options':options,'active':'auto'})
@@ -101,10 +102,10 @@ try:
     snapshot=request({'type':'proxy.replace',**snapshot,'active':'proxy'})
     navigate(f'http://127.0.0.1:{origin.server_port}/forced');title('PROXIED fixture');assert '/forced' not in origin_requests
     results['live_switch_existing_request_server']=True
-    assert not rpc({'type':'proxy.replace',**old,'active':'direct'})['ok']
+    assert rejected({'type':'proxy.replace',**old,'active':'direct'})
     results['stale_window_rejected']=True
     invalid=json.loads(json.dumps(snapshot));invalid['options']['+auto']['defaultProfileName']='auto'
-    assert not rpc({'type':'proxy.replace',**invalid})['ok']
+    assert rejected({'type':'proxy.replace',**invalid})
     assert request({'type':'proxy.get'})==snapshot
     results['invalid_import_is_atomic']=True
     snapshot=request({'type':'proxy.replace',**snapshot,'active':'direct'})
@@ -115,13 +116,16 @@ try:
     site=request({'type':'proxy.site','url':failure_url})
     assert site['profile']=='direct' and not site['proxied'],site
     assert any(f['host']=='127.0.0.2' and f['count']>=1 for f in site['failures']),site
-    assert not rpc({'type':'proxy.site','url':'https://stale.invalid/'})['ok']
+    assert rejected({'type':'proxy.site','url':'https://stale.invalid/'})
     changed=json.loads(json.dumps(snapshot));changed['options']['-derpbirdDomainRules']={'127.0.0.2':'proxy'}
-    assert not rpc({'type':'proxy.replace',**changed,'currentURL':'https://stale.invalid/'})['ok']
+    assert rejected({'type':'proxy.replace',**changed,'currentURL':'https://stale.invalid/'})
     snapshot=request({'type':'proxy.replace',**changed,'currentURL':failure_url})
     site=request({'type':'proxy.site','url':failure_url})
     assert site['failures'][0]['proxied'] and site['failures'][0]['count']>=1,site
-    navigate(failure_url);title('Failure recorded')
+    # The previous document already has the expected title.
+    navigate(failure_url)
+    wait_for(lambda: any('127.0.0.2:' in url and '/failure' in url for url in proxy_requests), 15)
+    title('Failure recorded')
     site=request({'type':'proxy.site','url':failure_url})
     assert site['failures']==[],site
     assert any('127.0.0.2:' in url and '/failure' in url for url in proxy_requests),proxy_requests
@@ -138,7 +142,9 @@ try:
     assert '/domain-off' in origin_requests
     results['domain_toggle_preserves_global_default']=snapshot['active']=='direct'
     snapshot=request({'type':'proxy.replace',**snapshot,'active':'auto'})
-    stop();start();until('!!window.ladybird&&!!document.querySelector("[role=tab]")')
+    session.conn.close()
+    stop_process(session.browser)
+    session.launch_browser('restarted.log')
     assert request({'type':'proxy.get'})==snapshot
     navigate('http://page.proxy-fixture.invalid/restarted');title('PROXIED fixture')
     results['restart_persistence_before_first_request']=True
@@ -149,12 +155,12 @@ try:
         broken=json.loads(json.dumps(snapshot));broken['options']['+proxy']['fallbackProxy']['port']=unavailable.getsockname()[1]
         broken=request({'type':'proxy.replace',**broken,'active':'proxy'})
         navigate(f'http://127.0.0.1:{origin.server_port}/must-not-connect-directly')
-        until('!document.querySelector(".tab.active .tab-loading")')
+        wait_for(lambda: not active()["loading"], 15)
         assert '/must-not-connect-directly' not in origin_requests
         assert request({'type':'proxy.get'})['active']=='proxy'
     results['failed_proxy_does_not_fall_back_to_direct']=True
     (output/'results.json').write_text(json.dumps(results,indent=2)+'\n')
     print(json.dumps(results));print('Artifacts:',output)
 finally:
-    stop();log.close()
+    session.__exit__(None, None, None)
     for server in [origin,proxy]:server.shutdown();server.server_close()

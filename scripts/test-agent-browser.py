@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Exercise the actual agent adapter in an owned Wayland compositor and profiles."""
+import argparse
 import json
 import os
 from pathlib import Path
-from test_compositor import sway_executable
+from test_compositor import gpu_environment, sway_executable
 import signal
 import subprocess
 import tempfile
@@ -12,6 +13,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from urllib.parse import urlparse, parse_qs
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--packaged', action='store_true', help='Use /usr/bin/derpbird and /usr/bin/derpbird-mcp')
+args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 out = Path(tempfile.mkdtemp(prefix='agent-browser-', dir=root / 'artifacts'))
 runtime = out / 'runtime'
@@ -20,9 +24,10 @@ config = out / 'sway.conf'
 config.write_text('output HEADLESS-1 resolution 1280x900\noutput * bg #222222 solid_color\ndefault_border none\n')
 compositor = sway_executable()
 assert compositor.exists(), 'Set DERPBIRD_TEST_SWAY to the test compositor'
-env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime), WLR_BACKENDS='headless', WLR_RENDERER='pixman', WLR_LIBINPUT_NO_DEVICES='1', LD_LIBRARY_PATH=str(compositor.parent.parent / 'lib'))
-env.pop('WAYLAND_DISPLAY', None)
-env.pop('DISPLAY', None)
+env = dict(gpu_environment(), XDG_RUNTIME_DIR=str(runtime),  LD_LIBRARY_PATH=str(compositor.parent.parent / 'lib'))
+for key in ('WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'DISPLAY', 'SWAYSOCK', 'DERPBIRD_AUTOMATION_SOCKET',
+            'DERPBIRD_AGENT', 'DERPBIRD_AGENT_WINDOW', 'DERPBIRD_EXECUTABLE', 'AGENT_TEST_MCP'):
+    env.pop(key, None)
 comp = subprocess.Popen([str(compositor), '-c', str(config)], env=env, stdout=(out / 'compositor.log').open('w'), stderr=subprocess.STDOUT, start_new_session=True)
 keyboard = None
 
@@ -62,8 +67,12 @@ try:
         assert comp.poll() is None and time.monotonic() < deadline, 'Test compositor failed'
         time.sleep(.1)
     display = next(path.name[:-5] for path in runtime.glob('wayland-*.lock'))
-    env.update(WAYLAND_DISPLAY=display, QT_QPA_PLATFORM='wayland', AGENT_FIXTURE=f'http://127.0.0.1:{server.server_port}/', AGENT_OUTPUT=str(out))
+    env.update(WAYLAND_DISPLAY=display, AGENT_FIXTURE=f'http://127.0.0.1:{server.server_port}/', AGENT_OUTPUT=str(out))
     env.pop('LD_LIBRARY_PATH', None)
+    if args.packaged:
+        env.update(DERPBIRD_EXECUTABLE='/usr/bin/derpbird', AGENT_TEST_MCP='/usr/bin/derpbird-mcp')
+        print('Testing packaged browser and MCP server')
+    env["DBUS_SESSION_BUS_ADDRESS"] = "disabled:"
     keyboard = subprocess.Popen(['wtype', '-s', '240000'], env=env)
     result = subprocess.run(['bun', 'scripts/test-agent-browser.ts'], cwd=root, env=env, stdout=(out / 'test.log').open('w'), stderr=subprocess.STDOUT, timeout=180)
     print((out / 'test.log').read_text())

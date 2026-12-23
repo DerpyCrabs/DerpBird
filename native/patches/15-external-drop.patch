@@ -1,0 +1,54 @@
+diff --git i/Libraries/LibWeb/Bindings/Rust/src/html/drag_and_drop.rs w/Libraries/LibWeb/Bindings/Rust/src/html/drag_and_drop.rs
+index fd14cacc68f..80ef7c79b3c 100644
+--- i/Libraries/LibWeb/Bindings/Rust/src/html/drag_and_drop.rs
++++ w/Libraries/LibWeb/Bindings/Rust/src/html/drag_and_drop.rs
+@@ -115,6 +115,8 @@ pub(crate) enum DragAndDropResult {
+     /// An end that arrived while the iteration was running ended the operation after it, which the event handler
+     /// finishes as it would have finished that end.
+     Ended,
++    /// An external drop reached no accepting target. The browser may handle it.
++    UnhandledExternalDrop,
+ }
+ 
+ /// Whether the user ended the drag-and-drop operation by canceling it.
+@@ -592,6 +594,10 @@ impl DragAndDropOperation {
+         //    is "move", and the source of the drag-and-drop operation is a selection in a text control
+         //        FIXME: The user agent should delete the dragged selection from the relevant text control.
+         // -> If dropped is false or if the current drag operation is "none"
++        // Preserve explicit cancellation, including drop handlers that set dropEffect to none.
++        if !dropped && cancelled == Cancelled::No && self.source_node.is_none() {
++            return DragAndDropResult::UnhandledExternalDrop;
++        }
+         if !dropped || *self.current_drag_operation.borrow() == none() {
+             // The drag was canceled. If the platform conventions dictate that this be represented to the user (e.g. by
+             // animating the dragged selection going back to the source of the drag-and-drop operation), then do so.
+diff --git i/Libraries/LibWeb/Page/EventHandler.cpp w/Libraries/LibWeb/Page/EventHandler.cpp
+index 340ca74a95e..d0b2b6bcb7b 100644
+--- i/Libraries/LibWeb/Page/EventHandler.cpp
++++ w/Libraries/LibWeb/Page/EventHandler.cpp
+@@ -108,6 +108,7 @@ enum class DragAndDropResult : u8 {
+     Cancelled,
+     Skipped,
+     Ended,
++    UnhandledExternalDrop,
+ };
+ 
+ extern "C" {
+@@ -2045,6 +2046,8 @@ EventResult EventHandler::handle_drag_and_drop_event(DragEvent::Type type, CSSPi
+         case DragAndDropResult::Handled:
+         case DragAndDropResult::Skipped:
+             return EventResult::Handled;
++        case DragAndDropResult::UnhandledExternalDrop:
++            VERIFY_NOT_REACHED(); // Only returned by the final drop.
+         case DragAndDropResult::Cancelled:
+             m_drag_and_drop_operation = nullptr;
+             return EventResult::Cancelled;
+@@ -2092,6 +2095,8 @@ EventResult EventHandler::handle_drag_and_drop_event(DragEvent::Type type, CSSPi
+     if (result == DragAndDropResult::Skipped)
+         return EventResult::Handled;
+     m_drag_and_drop_operation = nullptr;
++    if (result == DragAndDropResult::UnhandledExternalDrop)
++        return EventResult::Accepted;
+     return result == DragAndDropResult::Handled ? EventResult::Handled : EventResult::Cancelled;
+ }
+ 

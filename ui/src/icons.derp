@@ -1,22 +1,134 @@
 import std.alloc.vec.{Vec, LinearVec};
+import std.core.math.{sqrt_f64};
 import std.core.storage.{Unstored};
 import rune.{Frame, UiStyle, UiError, ImageHandle};
+import rune.scene.{Point};
 import icon_data.{ICON_SIZE, ICON_STRIDE, ICON_COUNT, ICON_ALPHA_ATLAS};
 
+const ARROW_TEX_W: u32 = 64u32;
+const ARROW_TEX_H: u32 = 80u32;
+const ARROW_LOGICAL_W: f32 = 32.0f32;
+const ARROW_LOGICAL_H: f32 = 40.0f32;
+const ARROW_PAD: f32 = 4.0f32;
+
+fn arrow_clamp01(x: f32) -> f32 {
+    return if x <= 0.0f32 { 0.0f32 } else if x >= 1.0f32 { 1.0f32 } else { x };
+}
+
+fn arrow_u8(x: f32) -> u8 {
+    let c = arrow_clamp01(x) * 255.0f32 + 0.5f32;
+    return if c >= 255.0f32 { 255u8 } else { c as u8 };
+}
+
+fn seg_dist_sq(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let abx = bx - ax;
+    let aby = by - ay;
+    let apx = px - ax;
+    let apy = py - ay;
+    let ab_len2 = abx * abx + aby * aby;
+    var t = if ab_len2 > 0.0f32 { (apx * abx + apy * aby) / ab_len2 } else { 0.0f32 };
+    if t < 0.0f32 { t = 0.0f32; } else if t > 1.0f32 { t = 1.0f32; }
+    let dx = px - (ax + abx * t);
+    let dy = py - (ay + aby * t);
+    return dx * dx + dy * dy;
+}
+
+// Signed distance to Qt DerpBirdActivityOverlay arrow polygon:
+// (0,0)->(0,21)->(5,16)->(9,25)->(13,23)->(9,14)->(17,14)->close.
+fn arrow_signed_distance(px: f32, py: f32) -> f32 {
+    let vx = [0.0f32, 0.0f32, 5.0f32, 9.0f32, 13.0f32, 9.0f32, 17.0f32];
+    let vy = [0.0f32, 21.0f32, 16.0f32, 25.0f32, 23.0f32, 14.0f32, 14.0f32];
+    var min_d2: f32 = 1e9f32;
+    var inside = false;
+    for i in 0usize..7usize {
+        let j = if i + 1usize < 7usize { i + 1usize } else { 0usize };
+        let ax = vx[i];
+        let ay = vy[i];
+        let bx = vx[j];
+        let by = vy[j];
+        let d2 = seg_dist_sq(px, py, ax, ay, bx, by);
+        if d2 < min_d2 { min_d2 = d2; }
+        let cond_y = (ay > py) != (by > py);
+        if cond_y {
+            let ix = ax + (py - ay) * (bx - ax) / (by - ay);
+            if px < ix { inside = !inside; }
+        }
+    }
+    let d = sqrt_f64(min_d2 as f64) as f32;
+    return if inside { -d } else { d };
+}
+
+fn scale_rgba_alpha(rgba: u32, factor: f32) -> u32 {
+    let f = arrow_clamp01(factor);
+    let a = ((rgba & 0xffu32) as f32) * f + 0.5f32;
+    let na: u32 = if a <= 0.0f32 { 0u32 } else if a >= 255.0f32 { 255u32 } else { a as u32 };
+    return (rgba & 0xffffff00u32) | na;
+}
+
+fn build_activity_arrow_layers() -> Result[(ImageHandle, ImageHandle, ImageHandle), UiError] can(Alloc) {
+    let w = ARROW_TEX_W as usize;
+    let h = ARROW_TEX_H as usize;
+    let stride = w * 4usize;
+    let total = stride * h;
+    var fill_buf = try Vec::[u8].filled(total, 0u8) else |e| return Err(UiError.Native);
+    errdefer (move fill_buf).dispose();
+    var dark_buf = try Vec::[u8].filled(total, 0u8) else |e| return Err(UiError.Native);
+    errdefer (move dark_buf).dispose();
+    var halo_buf = try Vec::[u8].filled(total, 0u8) else |e| return Err(UiError.Native);
+    errdefer (move halo_buf).dispose();
+
+    let fdst = fill_buf.as_mut_slice();
+    let ddst = dark_buf.as_mut_slice();
+    let hdst = halo_buf.as_mut_slice();
+    // 1 texture px = 0.5 logical px = 0.4 pre-scale (1.25x) units.
+    let aa: f32 = 0.4f32;
+    for py in 0usize..h {
+        let ly = ((py as f32) + 0.5f32) * 0.5f32 - ARROW_PAD;
+        let ay = ly * 0.8f32;
+        for px in 0usize..w {
+            let lx = ((px as f32) + 0.5f32) * 0.5f32 - ARROW_PAD;
+            let ax = lx * 0.8f32;
+            let sd = arrow_signed_distance(ax, ay);
+            if sd > 1.5f32 + aa { continue; }
+            let cov_outer = arrow_clamp01(0.5f32 + (1.5f32 - sd) / aa);
+            let cov_dark_out = arrow_clamp01(0.5f32 + (0.5f32 - sd) / aa);
+            let cov_fill = arrow_clamp01(0.5f32 + (-0.5f32 - sd) / aa);
+            let fa = arrow_u8(cov_fill);
+            let da = arrow_u8(cov_dark_out - cov_fill);
+            let ha = arrow_u8(cov_outer - cov_dark_out);
+            let o = (py * w + px) * 4usize;
+            if fa != 0u8 {
+                fdst[o] = 255u8; fdst[o + 1usize] = 255u8; fdst[o + 2usize] = 255u8; fdst[o + 3usize] = fa;
+            }
+            if da != 0u8 {
+                ddst[o] = 255u8; ddst[o + 1usize] = 255u8; ddst[o + 2usize] = 255u8; ddst[o + 3usize] = da;
+            }
+            if ha != 0u8 {
+                hdst[o] = 255u8; hdst[o + 1usize] = 255u8; hdst[o + 2usize] = 255u8; hdst[o + 3usize] = ha;
+            }
+        }
+    }
+    let h_fill = ImageHandle.new(ARROW_TEX_W, ARROW_TEX_H, stride, move fill_buf) ?? return Err(UiError.Native);
+    errdefer (move h_fill).dispose();
+    let h_dark = ImageHandle.new(ARROW_TEX_W, ARROW_TEX_H, stride, move dark_buf) ?? return Err(UiError.Native);
+    errdefer (move h_dark).dispose();
+    let h_halo = ImageHandle.new(ARROW_TEX_W, ARROW_TEX_H, stride, move halo_buf) ?? return Err(UiError.Native);
+    return Ok((move h_fill, move h_dark, move h_halo));
+}
+
+@derive(std.core.dispose.Dispose)
 pub linear struct ImageSlot {
     pub key: u64,
     pub handle: ImageHandle,
 }
-impl ImageSlot {
-    pub fn dispose(own self) can(Alloc) {
-        let ImageSlot { key: _, handle } = move self;
-        (move handle).dispose();
-    }
-}
 
+@derive(std.core.dispose.Dispose)
 pub linear struct IconBank {
     icons: LinearVec[ImageHandle],
     dynamic: LinearVec[ImageSlot],
+    arrow_fill: ImageHandle,
+    arrow_dark: ImageHandle,
+    arrow_halo: ImageHandle,
 }
 
 impl IconBank {
@@ -50,13 +162,45 @@ impl IconBank {
                 },
             }
         }
-        return Ok(IconBank { icons: move icons, dynamic: LinearVec::[ImageSlot].new() });
+        let (arrow_fill, arrow_dark, arrow_halo) = try build_activity_arrow_layers();
+        return Ok(IconBank {
+            icons: move icons,
+            dynamic: LinearVec::[ImageSlot].new(),
+            arrow_fill: move arrow_fill,
+            arrow_dark: move arrow_dark,
+            arrow_halo: move arrow_halo,
+        });
     }
 
-    pub fn dispose(own self) can(Alloc) {
-        let IconBank { icons, dynamic } = move self;
-        (move icons).dispose();
-        (move dynamic).dispose();
+    pub fn draw_activity_arrow(self, f: Frame, x: f32, y: f32, accent: u32, fade: f32) -> Result[(), UiError] can(Alloc, Ffi) {
+        let pos = Point { x: x - ARROW_PAD, y: y - ARROW_PAD };
+        let h_halo = self.arrow_halo.clone() ?? return Err(UiError.Native);
+        defer (move h_halo).dispose();
+        try f.image_handle(h_halo, 0u8, UiStyle {
+            absolute: Some(pos),
+            width: ARROW_LOGICAL_W,
+            height: ARROW_LOGICAL_H,
+            image_tint: Some(scale_rgba_alpha(0xffffffffu32, fade)),
+            ..default
+        });
+        let h_fill = self.arrow_fill.clone() ?? return Err(UiError.Native);
+        defer (move h_fill).dispose();
+        try f.image_handle(h_fill, 0u8, UiStyle {
+            absolute: Some(pos),
+            width: ARROW_LOGICAL_W,
+            height: ARROW_LOGICAL_H,
+            image_tint: Some(scale_rgba_alpha(accent, fade)),
+            ..default
+        });
+        let h_dark = self.arrow_dark.clone() ?? return Err(UiError.Native);
+        defer (move h_dark).dispose();
+        return f.image_handle(h_dark, 0u8, UiStyle {
+            absolute: Some(pos),
+            width: ARROW_LOGICAL_W,
+            height: ARROW_LOGICAL_H,
+            image_tint: Some(scale_rgba_alpha(0x202124ffu32, fade)),
+            ..default
+        });
     }
 
     pub fn draw(self, f: Frame, id: usize, size: f32, tint: u32) -> Result[(), UiError] can(Alloc, Ffi) {

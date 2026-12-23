@@ -1,5 +1,5 @@
+#include "TemporaryDirectory.h"
 #include <DerpBirdValueStore.h>
-#include <QTemporaryDir>
 #include <cstdio>
 
 using Store = WebView::DerpBirdValueStore;
@@ -9,10 +9,9 @@ static Store::Update value(String key, StringView payload)
 }
 int main()
 {
-    QTemporaryDir directory;
-    VERIFY(directory.isValid());
-    auto path = directory.path().toUtf8();
-    auto open = [&] { return MUST(Database::Database::create(ByteString(path.constData()), "GMValues"sv)); };
+    TemporaryDirectory directory("derpbird-script-values-");
+    auto path = directory.byte_path();
+    auto open = [&] { return MUST(Database::Database::create(path, "GMValues"sv)); };
     auto db = open();
     auto store = MUST(Store::create(db));
     auto first = "one"_string, second = "two"_string;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the native Qt URL-bar benchmark in an owned headless Wayland session."""
+"""Run the native Rune URL-bar benchmark in an owned headless Wayland session."""
 import argparse
 import json
 import os
@@ -11,7 +11,7 @@ import sys
 import time
 import tempfile
 from build_config import ROOT, engine_build
-from test_compositor import sway_executable
+from test_compositor import gpu_environment, sway_executable
 from performance_suite import FixtureServer
 
 
@@ -27,7 +27,7 @@ def main():
     config=out/'sway.conf'
     config.write_text('output HEADLESS-1 resolution 1280x720\noutput * bg #222222 solid_color\ndefault_border none\ndefault_floating_border none\n')
     compositor=sway_executable()
-    env=dict(os.environ,XDG_RUNTIME_DIR=str(runtime),WLR_BACKENDS='headless',WLR_RENDERER='pixman',WLR_LIBINPUT_NO_DEVICES='1',LD_LIBRARY_PATH=str(compositor.parent.parent/'lib'))
+    env=dict(gpu_environment(),XDG_RUNTIME_DIR=str(runtime),LD_LIBRARY_PATH=str(compositor.parent.parent/'lib'))
     env.pop('WAYLAND_DISPLAY',None);env.pop('DISPLAY',None)
     with (out/'compositor.log').open('w') as log:
         process=subprocess.Popen([str(compositor),'-c',str(config)],env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)

@@ -1,0 +1,1001 @@
+import std.alloc.str.{StrBuf};
+import std.alloc.vec.{LinearVec};
+import std.codec.json_dom.{JsonDoc, JsonWriter, JSON_ARRAY, JSON_OBJECT};
+import std.core.registration.{Target};
+import std.core.storage.{Unstored};
+import std.core.text.{slice_eq};
+import rune.{Frame, UiStyle, UiError};
+import rune.scene.{Point, Rect, FontWeight};
+import icons.{IconBank};
+import theme.{Palette, pad, RADIUS_SURFACE, INSET_SURFACE, RADIUS_ITEM};
+import chrome_motion.{EASE_CONTROL_MS, EASE_CONTROL_BEZIER};
+import icon_data.{ICON_CHECK, ICON_CHEVRON_RIGHT};
+
+fn str_eq(a: Slice[u8], b: Slice[u8]) -> bool {
+    return slice_eq(a, b);
+}
+
+fn str_set(inout dst: StrBuf, src: Slice[u8]) can(Alloc) {
+    dst.clear();
+    if !src.is_empty() { let _ = dst.push_slice(src); }
+}
+
+fn emit_raw(inout cmds: StrBuf, line: Slice[u8]) can(Alloc) {
+    let _ = cmds.push_slice(line);
+    let _ = cmds.push_slice("\n");
+}
+
+fn draw_hr(f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    try f.begin_styled(UiStyle {
+        height: 11.0f32,
+        align: 3u8,
+        padding: Some(pad(5.0f32, 6.0f32, 5.0f32, 6.0f32)),
+        ..default
+    });
+    try f.begin_styled(UiStyle { height: 1.0f32, bg_rgba: p.line, ..default });
+    try f.end();
+    try f.end();
+    return Ok(());
+}
+
+pub struct PageMenuBoxes {
+    pub has_main: bool,
+    pub main: Rect,
+    pub has_sub: bool,
+    pub sub: Rect,
+}
+
+pub const MENU_KIND_ACTION: u8 = 0u8;
+pub const MENU_KIND_SEPARATOR: u8 = 1u8;
+pub const MENU_KIND_SUBMENU: u8 = 2u8;
+pub const MENU_KIND_PLAYBACK_SPEED: u8 = 3u8;
+
+pub const SELECT_KIND_OPTION: u8 = 0u8;
+pub const SELECT_KIND_GROUP: u8 = 1u8;
+pub const SELECT_KIND_SEPARATOR: u8 = 2u8;
+pub const SELECT_KIND_SUGGESTION: u8 = 3u8;
+
+@derive(std.core.dispose.Dispose)
+pub linear struct PageMenuItem {
+    pub kind: u8,
+    pub parent_idx: i32,
+    pub id: StrBuf,
+    pub label: StrBuf,
+    pub enabled: bool,
+    pub checkable: bool,
+    pub checked: bool,
+    pub playback_rate: f32,
+    pub target: Target,
+}
+
+@derive(std.core.dispose.Dispose)
+pub linear struct PageSelectItem {
+    pub kind: u8,
+    pub item_id: u32,
+    pub label: StrBuf,
+    pub value: StrBuf,
+    pub selected: bool,
+    pub disabled: bool,
+    pub indented: bool,
+    pub highlighted: bool,
+    pub target: Target,
+}
+
+@derive(std.core.dispose.Dispose)
+pub linear struct PageMenusState {
+    // Context menu
+    pub ctx_open: bool,
+    pub ctx_id: StrBuf,
+    pub ctx_x: f32,
+    pub ctx_y: f32,
+    pub ctx_items: LinearVec[PageMenuItem],
+    pub ctx_open_submenu: i32,
+    pub ctx_submenu_y: f32,
+
+    // Select / DataList dropdown
+    pub sel_open: bool,
+    pub sel_id: StrBuf,
+    pub sel_is_datalist: bool,
+    pub sel_x: f32,
+    pub sel_y: f32,
+    pub sel_w: f32,
+    pub sel_h: f32,
+    pub sel_font_size: f32,
+    pub sel_items: LinearVec[PageSelectItem],
+    pub sel_highlight_idx: i32,
+
+    // Fixed targets (slot range 20000+)
+    pub backdrop: Target,
+    pub ctx_scroll: Target,
+    pub sub_scroll: Target,
+    pub sel_scroll: Target,
+    pub rate_0: Target,
+    pub rate_1: Target,
+    pub rate_2: Target,
+    pub rate_3: Target,
+    pub rate_4: Target,
+}
+
+fn fresh(slot: usize) -> Result[Target, UiError] {
+    return match Target.fresh(slot) { Some(t) => Ok(t), None => Err(UiError.Native) };
+}
+
+fn rate_preset_value(idx: usize) -> f64 {
+    return match idx {
+        0usize => 0.5f64,
+        1usize => 1.0f64,
+        2usize => 1.25f64,
+        3usize => 1.5f64,
+        _ => 2.0f64,
+    };
+}
+
+fn rate_preset_label(idx: usize) -> Slice[u8] {
+    return match idx {
+        0usize => "0.5×",
+        1usize => "1×",
+        2usize => "1.25×",
+        3usize => "1.5×",
+        _ => "2×",
+    };
+}
+
+fn rate_preset_target(pm: PageMenusState, idx: usize) -> Target {
+    return match idx {
+        0usize => pm.rate_0,
+        1usize => pm.rate_1,
+        2usize => pm.rate_2,
+        3usize => pm.rate_3,
+        _ => pm.rate_4,
+    };
+}
+
+fn parse_menu_items(doc: JsonDoc, arr: u32, parent_idx: i32, inout out: LinearVec[PageMenuItem]) can(Alloc) {
+    if doc.kind(arr) != JSON_ARRAY { return; }
+    let n = doc.array_len(arr);
+    for i in 0usize..n {
+        let it = doc.array_get(arr, i) ?? continue;
+        let kind_str = doc.obj_get_str(it, "kind") ?? "action";
+        let kind = if str_eq(kind_str, "separator") { MENU_KIND_SEPARATOR }
+            else if str_eq(kind_str, "submenu") { MENU_KIND_SUBMENU }
+            else if str_eq(kind_str, "playback-speed") { MENU_KIND_PLAYBACK_SPEED }
+            else { MENU_KIND_ACTION };
+
+        let slot = 21000usize + out.len();
+        let tgt = Target.fresh(slot) ?? continue;
+
+        var id = StrBuf.new();
+        if let Some(v) = doc.obj_get_str(it, "id") { let _ = id.push_slice(v); }
+        var label = StrBuf.new();
+        if let Some(v) = doc.obj_get_str(it, "label") { let _ = label.push_slice(v); }
+
+        let enabled = doc.obj_get_bool(it, "enabled") ?? true;
+        let checkable = doc.obj_get_bool(it, "checkable") ?? false;
+        let checked = doc.obj_get_bool(it, "checked") ?? false;
+        let rate = (doc.obj_get_f64(it, "rate") ?? 1.0f64) as f32;
+
+        let my_idx = out.len() as i32;
+        match out.push(PageMenuItem {
+            kind: kind,
+            parent_idx: parent_idx,
+            id: move id,
+            label: move label,
+            enabled: enabled,
+            checkable: checkable,
+            checked: checked,
+            playback_rate: rate,
+            target: tgt,
+        }) {
+            Ok(_) => {},
+            Err(e) => {
+                let Unstored { item: d, reason: _ } = move e;
+                (move d).dispose();
+                continue;
+            },
+        }
+
+        if kind == MENU_KIND_SUBMENU {
+            if let Some(children) = doc.obj_get(it, "items") {
+                parse_menu_items(doc, children, my_idx, inout out);
+            }
+        }
+    }
+}
+
+impl PageMenusState {
+    pub fn new() -> Result[PageMenusState, UiError] can(Alloc) {
+        let backdrop = try fresh(20000usize);
+        let ctx_scroll = try fresh(20001usize);
+        let sub_scroll = try fresh(20002usize);
+        let sel_scroll = try fresh(20003usize);
+        let rate_0 = try fresh(20010usize);
+        let rate_1 = try fresh(20011usize);
+        let rate_2 = try fresh(20012usize);
+        let rate_3 = try fresh(20013usize);
+        let rate_4 = try fresh(20014usize);
+        return Ok(PageMenusState {
+            ctx_open: false,
+            ctx_id: StrBuf.new(),
+            ctx_x: 0.0f32,
+            ctx_y: 0.0f32,
+            ctx_items: LinearVec::[PageMenuItem].new(),
+            ctx_open_submenu: -1i32,
+            ctx_submenu_y: 0.0f32,
+
+            sel_open: false,
+            sel_id: StrBuf.new(),
+            sel_is_datalist: false,
+            sel_x: 0.0f32,
+            sel_y: 0.0f32,
+            sel_w: 0.0f32,
+            sel_h: 0.0f32,
+            sel_font_size: 13.0f32,
+            sel_items: LinearVec::[PageSelectItem].new(),
+            sel_highlight_idx: -1i32,
+
+            backdrop: backdrop,
+            ctx_scroll: ctx_scroll,
+            sub_scroll: sub_scroll,
+            sel_scroll: sel_scroll,
+            rate_0: rate_0,
+            rate_1: rate_1,
+            rate_2: rate_2,
+            rate_3: rate_3,
+            rate_4: rate_4,
+        });
+    }
+
+    pub fn is_open(self) -> bool {
+        return self.ctx_open || self.sel_open;
+    }
+
+    pub fn apply_snapshot(inout self, doc: JsonDoc, root: u32) can(Alloc) {
+        // 1. Page context menu
+        var ctx_active = false;
+        if let Some(cm) = doc.obj_get(root, "pageContextMenu") {
+            if doc.kind(cm) == JSON_OBJECT {
+                ctx_active = true;
+                let new_id = doc.obj_get_str(cm, "id") ?? "";
+                let same_menu = self.ctx_open && str_eq(self.ctx_id.as_slice(), new_id);
+                self.ctx_open = true;
+                str_set(inout self.ctx_id, new_id);
+                self.ctx_x = (doc.obj_get_f64(cm, "x") ?? 0.0f64) as f32;
+                self.ctx_y = (doc.obj_get_f64(cm, "y") ?? 0.0f64) as f32;
+                self.ctx_items.clear();
+                if let Some(arr) = doc.obj_get(cm, "items") {
+                    parse_menu_items(doc, arr, -1i32, inout self.ctx_items);
+                }
+                if !same_menu || self.ctx_open_submenu < 0i32 || (self.ctx_open_submenu as usize) >= self.ctx_items.len() {
+                    self.ctx_open_submenu = -1i32;
+                }
+            }
+        }
+        if !ctx_active && self.ctx_open {
+            self.ctx_open = false;
+            self.ctx_id.clear();
+            self.ctx_items.clear();
+            self.ctx_open_submenu = -1i32;
+        }
+
+        // 2. Page select / datalist dropdown
+        var sel_active = false;
+        if let Some(sd) = doc.obj_get(root, "pageSelectDropdown") {
+            if doc.kind(sd) == JSON_OBJECT {
+                sel_active = true;
+                let new_id = doc.obj_get_str(sd, "id") ?? "";
+                let same_dropdown = self.sel_open && str_eq(self.sel_id.as_slice(), new_id);
+                let prev_highlight = self.sel_highlight_idx;
+                self.sel_open = true;
+                str_set(inout self.sel_id, new_id);
+                let kind_str = doc.obj_get_str(sd, "kind") ?? "select";
+                self.sel_is_datalist = str_eq(kind_str, "datalist");
+                self.sel_x = (doc.obj_get_f64(sd, "x") ?? 0.0f64) as f32;
+                self.sel_y = (doc.obj_get_f64(sd, "y") ?? 0.0f64) as f32;
+                self.sel_w = (doc.obj_get_f64(sd, "width") ?? 0.0f64) as f32;
+                self.sel_h = (doc.obj_get_f64(sd, "height") ?? 0.0f64) as f32;
+                let fs = (doc.obj_get_f64(sd, "fontSize") ?? 13.0f64) as f32;
+                self.sel_font_size = if fs < 11.0f32 { 11.0f32 } else if fs > 22.0f32 { 22.0f32 } else { fs };
+
+                self.sel_items.clear();
+                var initial_highlight = -1i32;
+                if let Some(arr) = doc.obj_get(sd, "items") {
+                    if doc.kind(arr) == JSON_ARRAY {
+                        let n = doc.array_len(arr);
+                        for i in 0usize..n {
+                            let it = doc.array_get(arr, i) ?? continue;
+                            let kstr = doc.obj_get_str(it, "kind") ?? "option";
+                            let ikind = if str_eq(kstr, "group") { SELECT_KIND_GROUP }
+                                else if str_eq(kstr, "separator") { SELECT_KIND_SEPARATOR }
+                                else if str_eq(kstr, "suggestion") { SELECT_KIND_SUGGESTION }
+                                else { SELECT_KIND_OPTION };
+
+                            let tgt = Target.fresh(23000usize + i) ?? continue;
+                            let item_id = doc.obj_get_u32(it, "itemId") ?? 0u32;
+                            var label = StrBuf.new();
+                            if let Some(v) = doc.obj_get_str(it, "label") { let _ = label.push_slice(v); }
+                            var value = StrBuf.new();
+                            if let Some(v) = doc.obj_get_str(it, "value") { let _ = value.push_slice(v); }
+                            let selected = doc.obj_get_bool(it, "selected") ?? false;
+                            let disabled = doc.obj_get_bool(it, "disabled") ?? false;
+                            let indented = doc.obj_get_bool(it, "indented") ?? false;
+                            let highlighted = doc.obj_get_bool(it, "highlighted") ?? false;
+
+                            let idx = self.sel_items.len() as i32;
+                            if (selected || highlighted) && !disabled && initial_highlight < 0i32 {
+                                initial_highlight = idx;
+                            }
+                            match self.sel_items.push(PageSelectItem {
+                                kind: ikind,
+                                item_id: item_id,
+                                label: move label,
+                                value: move value,
+                                selected: selected,
+                                disabled: disabled,
+                                indented: indented,
+                                highlighted: highlighted,
+                                target: tgt,
+                            }) {
+                                Ok(_) => {},
+                                Err(e) => {
+                                    let Unstored { item: d, reason: _ } = move e;
+                                    (move d).dispose();
+                                },
+                            }
+                        }
+                    }
+                }
+                if same_dropdown && prev_highlight >= 0i32 && (prev_highlight as usize) < self.sel_items.len() {
+                    self.sel_highlight_idx = prev_highlight;
+                } else {
+                    self.sel_highlight_idx = initial_highlight;
+                }
+            }
+        }
+        if !sel_active && self.sel_open {
+            self.sel_open = false;
+            self.sel_id.clear();
+            self.sel_items.clear();
+            self.sel_highlight_idx = -1i32;
+        }
+    }
+}
+
+fn emit_ctx_close(inout pm: PageMenusState, inout cmds: StrBuf) can(Alloc) {
+    if !pm.ctx_open { return; }
+    var w = JsonWriter.new();
+    w.begin_object();
+    w.field_str("type", "page-menu.close");
+    w.field_str("id", pm.ctx_id.as_slice());
+    w.end_object();
+    if let Ok(line) = (move w).finish() { defer (move line).dispose(); emit_raw(inout cmds, line.as_slice()); }
+    pm.ctx_open = false;
+    pm.ctx_open_submenu = -1i32;
+}
+
+fn emit_ctx_invoke(inout pm: PageMenusState, inout cmds: StrBuf, item_id: Slice[u8]) can(Alloc) {
+    var w = JsonWriter.new();
+    w.begin_object();
+    w.field_str("type", "page-menu.invoke");
+    w.field_str("id", pm.ctx_id.as_slice());
+    w.field_str("itemId", item_id);
+    w.field_u64("modifiers", 0u64);
+    w.end_object();
+    if let Ok(line) = (move w).finish() { defer (move line).dispose(); emit_raw(inout cmds, line.as_slice()); }
+    pm.ctx_open = false;
+    pm.ctx_open_submenu = -1i32;
+}
+
+fn emit_ctx_playback_rate(inout pm: PageMenusState, inout cmds: StrBuf, rate: f64) can(Alloc) {
+    var w = JsonWriter.new();
+    w.begin_object();
+    w.field_str("type", "page-menu.playback-rate");
+    w.field_str("id", pm.ctx_id.as_slice());
+    w.field_f64("rate", rate);
+    w.end_object();
+    if let Ok(line) = (move w).finish() { defer (move line).dispose(); emit_raw(inout cmds, line.as_slice()); }
+}
+
+fn emit_select_close(inout pm: PageMenusState, inout cmds: StrBuf) can(Alloc) {
+    if !pm.sel_open { return; }
+    var w = JsonWriter.new();
+    w.begin_object();
+    w.field_str("type", "page-select.close");
+    w.field_str("id", pm.sel_id.as_slice());
+    w.end_object();
+    if let Ok(line) = (move w).finish() { defer (move line).dispose(); emit_raw(inout cmds, line.as_slice()); }
+    pm.sel_open = false;
+}
+
+fn emit_select_choose(inout pm: PageMenusState, inout cmds: StrBuf, item_id: u32) can(Alloc) {
+    var w = JsonWriter.new();
+    w.begin_object();
+    w.field_str("type", "page-select.choose");
+    w.field_str("id", pm.sel_id.as_slice());
+    w.field_u64("itemId", item_id as u64);
+    w.end_object();
+    if let Ok(line) = (move w).finish() { defer (move line).dispose(); emit_raw(inout cmds, line.as_slice()); }
+    pm.sel_open = false;
+}
+
+pub fn handle_click(inout pm: PageMenusState, inout cmds: StrBuf, id: u64) -> bool can(Alloc) {
+    if !pm.is_open() { return false; }
+
+    if id == pm.backdrop.id() {
+        if pm.ctx_open { emit_ctx_close(inout pm, inout cmds); }
+        if pm.sel_open { emit_select_close(inout pm, inout cmds); }
+        return true;
+    }
+
+    if pm.ctx_open {
+        for r in 0usize..5usize {
+            if id == rate_preset_target(pm, r).id() {
+                emit_ctx_playback_rate(inout pm, inout cmds, rate_preset_value(r));
+                return true;
+            }
+        }
+        for i in 0usize..pm.ctx_items.len() {
+            if id == pm.ctx_items.at[i].target.id() {
+                if !pm.ctx_items.at[i].enabled { return true; }
+                if pm.ctx_items.at[i].kind == MENU_KIND_SUBMENU {
+                    pm.ctx_open_submenu = if pm.ctx_open_submenu == (i as i32) { -1i32 } else { i as i32 };
+                    return true;
+                }
+                if pm.ctx_items.at[i].kind == MENU_KIND_ACTION {
+                    var item_id = StrBuf.new();
+                    defer (move item_id).dispose();
+                    let _ = item_id.push_slice(pm.ctx_items.at[i].id.as_slice());
+                    emit_ctx_invoke(inout pm, inout cmds, item_id.as_slice());
+                    return true;
+                }
+            }
+        }
+    }
+
+    if pm.sel_open {
+        for i in 0usize..pm.sel_items.len() {
+            if id == pm.sel_items.at[i].target.id() {
+                let k = pm.sel_items.at[i].kind;
+                if (k == SELECT_KIND_OPTION || k == SELECT_KIND_SUGGESTION) && !pm.sel_items.at[i].disabled {
+                    let chosen = pm.sel_items.at[i].item_id;
+                    emit_select_choose(inout pm, inout cmds, chosen);
+                }
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+pub fn handle_hover(inout pm: PageMenusState, hit_id: u64, hy: f32) -> bool {
+    if !pm.ctx_open { return false; }
+    for i in 0usize..pm.ctx_items.len() {
+        if hit_id == pm.ctx_items.at[i].target.id() {
+            if pm.ctx_items.at[i].parent_idx == -1i32 {
+                if pm.ctx_items.at[i].kind == MENU_KIND_SUBMENU && pm.ctx_items.at[i].enabled {
+                    pm.ctx_open_submenu = i as i32;
+                    pm.ctx_submenu_y = hy - 16.0f32;
+                } else {
+                    pm.ctx_open_submenu = -1i32;
+                }
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn handle_pointer_down(inout pm: PageMenusState, inout cmds: StrBuf, hit_id: u64) -> bool can(Alloc) {
+    if !pm.is_open() { return false; }
+    if hit_id == 0u64 || hit_id == pm.backdrop.id() {
+        if pm.ctx_open { emit_ctx_close(inout pm, inout cmds); }
+        if pm.sel_open { emit_select_close(inout pm, inout cmds); }
+        return true;
+    }
+    return false;
+}
+
+fn is_selectable_option(pm: PageMenusState, idx: usize) -> bool {
+    let k = pm.sel_items.at[idx].kind;
+    return (k == SELECT_KIND_OPTION || k == SELECT_KIND_SUGGESTION) && !pm.sel_items.at[idx].disabled;
+}
+
+fn step_select_highlight(inout pm: PageMenusState, delta: i32) {
+    let n = pm.sel_items.len();
+    if n == 0usize { return; }
+    var cur = pm.sel_highlight_idx;
+    if cur < 0i32 || (cur as usize) >= n {
+        cur = if delta > 0i32 { -1i32 } else { n as i32 };
+    }
+    for _step in 0usize..n {
+        cur = cur + delta;
+        if cur < 0i32 { cur = (n as i32) - 1i32; }
+        else if (cur as usize) >= n { cur = 0i32; }
+        if is_selectable_option(pm, cur as usize) {
+            pm.sel_highlight_idx = cur;
+            return;
+        }
+    }
+}
+
+pub fn handle_key_down(inout pm: PageMenusState, inout cmds: StrBuf, sym: u32) -> bool can(Alloc) {
+    if !pm.is_open() { return false; }
+
+    // Escape
+    if sym == 65307u32 {
+        if pm.ctx_open { emit_ctx_close(inout pm, inout cmds); }
+        if pm.sel_open { emit_select_close(inout pm, inout cmds); }
+        return true;
+    }
+
+    if pm.sel_open {
+        // Up arrow
+        if sym == 65362u32 {
+            step_select_highlight(inout pm, -1i32);
+            return true;
+        }
+        // Down arrow
+        if sym == 65364u32 {
+            step_select_highlight(inout pm, 1i32);
+            return true;
+        }
+        // Return / KP_Enter
+        if sym == 65293u32 || sym == 65421u32 {
+            if pm.sel_highlight_idx >= 0i32 && (pm.sel_highlight_idx as usize) < pm.sel_items.len() {
+                let idx = pm.sel_highlight_idx as usize;
+                if is_selectable_option(pm, idx) {
+                    let chosen = pm.sel_items.at[idx].item_id;
+                    emit_select_choose(inout pm, inout cmds, chosen);
+                    return true;
+                }
+            }
+            emit_select_close(inout pm, inout cmds);
+            return true;
+        }
+    }
+
+    return false;
+}
+
+fn estimate_menu_height(pm: PageMenusState, parent_idx: i32) -> f32 {
+    var h = 12.0f32;
+    for i in 0usize..pm.ctx_items.len() {
+        if pm.ctx_items.at[i].parent_idx != parent_idx { continue; }
+        let k = pm.ctx_items.at[i].kind;
+        if k == MENU_KIND_SEPARATOR { h = h + 11.0f32; }
+        else if k == MENU_KIND_PLAYBACK_SPEED { h = h + 56.0f32; }
+        else { h = h + 30.0f32; }
+    }
+    return h;
+}
+
+fn draw_context_item(pm: PageMenusState, icons: IconBank, f: Frame, p: Palette, idx: usize) -> Result[(), UiError] can(Alloc, Ffi) {
+    let k = pm.ctx_items.at[idx].kind;
+    if k == MENU_KIND_SEPARATOR {
+        try draw_hr(f, p);
+        return Ok(());
+    }
+
+    if k == MENU_KIND_PLAYBACK_SPEED {
+        let cur_rate = pm.ctx_items.at[idx].playback_rate;
+        try f.begin_styled(UiStyle {
+            align: 3u8, gap: 4.0f32, padding: Some(pad(4.0f32, 8.0f32, 4.0f32, 8.0f32)), ..default
+        });
+        try f.label_styled(pm.ctx_items.at[idx].label.as_slice(), UiStyle {
+            fg_rgba: p.muted, font_size: 11.0f32, font_weight: Some(FontWeight.SemiBold), ..default
+        });
+        try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, gap: 4.0f32, ..default });
+        for r in 0usize..5usize {
+            let pv = rate_preset_value(r) as f32;
+            let diff = if cur_rate > pv { cur_rate - pv } else { pv - cur_rate };
+            let active = diff < 0.05f32;
+            let bg = if active { p.accent } else { p.raised };
+            let hv = if active { p.accent } else { p.hover };
+            let fg = if active { 0xffffffffu32 } else { p.text };
+            try f.hover_button_begin(rate_preset_target(pm, r), rate_preset_label(r), UiStyle {
+                flex_grow: 1.0f32, height: 24.0f32, align: 1u8, justify: 1u8,
+                radius: RADIUS_ITEM, bg_rgba: bg,
+                hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
+            }, hv, hv);
+            try f.label_styled(rate_preset_label(r), UiStyle {
+                fg_rgba: fg, font_size: 11.5f32,
+                font_weight: Some(if active { FontWeight.SemiBold } else { FontWeight.Medium }), ..default
+            });
+            try f.end();
+        }
+        try f.end();
+        try f.end();
+        return Ok(());
+    }
+
+    let disabled = !pm.ctx_items.at[idx].enabled;
+    let is_sub = k == MENU_KIND_SUBMENU;
+    let sub_open = is_sub && pm.ctx_open_submenu == (idx as i32);
+
+    if disabled {
+        try f.disabled_button_begin(pm.ctx_items.at[idx].target, pm.ctx_items.at[idx].label.as_slice(), UiStyle {
+            dir: 1u8, height: 30.0f32, align: 1u8, justify: 3u8, gap: 8.0f32,
+            pad_x: 10.0f32, radius: RADIUS_ITEM, clip: true, ..default
+        });
+    } else {
+        let base_bg = if sub_open { p.hover } else { 0u32 };
+        try f.hover_button_begin(pm.ctx_items.at[idx].target, pm.ctx_items.at[idx].label.as_slice(), UiStyle {
+            dir: 1u8, height: 30.0f32, align: 1u8, justify: 3u8, gap: 8.0f32,
+            pad_x: 10.0f32, radius: RADIUS_ITEM, bg_rgba: base_bg, clip: true,
+            hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
+        }, p.raised, p.hover);
+    }
+    try f.label_styled(pm.ctx_items.at[idx].label.as_slice(), UiStyle {
+        fg_rgba: if disabled { p.subtle } else { p.text },
+        font_size: 13.0f32,
+        flex_grow: 1.0f32,
+        ellipsis: true,
+        ..default
+    });
+    if pm.ctx_items.at[idx].checkable && pm.ctx_items.at[idx].checked {
+        try icons.draw(f, ICON_CHECK, 14.0f32, p.accent_text);
+    } else if is_sub {
+        try icons.draw(f, ICON_CHEVRON_RIGHT, 14.0f32, if disabled { p.subtle } else { p.muted });
+    }
+    try f.end();
+    return Ok(());
+}
+
+fn render_context_menu(pm: PageMenusState, icons: IconBank, win_w: f32, win_h: f32, f: Frame, p: Palette) -> Result[PageMenuBoxes, UiError] can(Alloc, Ffi) {
+    let mw = 236.0f32;
+    let est_h = estimate_menu_height(pm, -1i32);
+    let max_h = if win_h > 24.0f32 { win_h - 16.0f32 } else { 200.0f32 };
+    let mh = if est_h > max_h { max_h } else { est_h };
+    let scrollable = est_h > max_h;
+
+    var mx = pm.ctx_x;
+    if mx + mw > win_w - 8.0f32 { mx = win_w - mw - 8.0f32; }
+    if mx < 8.0f32 { mx = 8.0f32; }
+
+    var my = pm.ctx_y;
+    if my + mh > win_h - 8.0f32 { my = win_h - mh - 8.0f32; }
+    if my < 8.0f32 { my = 8.0f32; }
+
+    var boxes = PageMenuBoxes {
+        has_main: true,
+        main: Rect { x: mx, y: my, width: mw, height: mh },
+        has_sub: false,
+        sub: Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 },
+    };
+
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: mx, y: my }),
+        width: mw,
+        align: 3u8,
+        clip: true,
+        bg_rgba: p.panel,
+        border_rgba: p.line_strong,
+        border_width: 1.0f32,
+        radius: RADIUS_SURFACE,
+        pad_x: INSET_SURFACE,
+        pad_y: INSET_SURFACE,
+        shadow: Some(p.shadow_popover),
+        ..default
+    });
+
+    if scrollable {
+        try f.scroll_begin(pm.ctx_scroll, UiStyle {
+            height: mh - (INSET_SURFACE * 2.0f32),
+            align: 3u8,
+            clip: true,
+            ..default
+        });
+    }
+    for i in 0usize..pm.ctx_items.len() {
+        if pm.ctx_items.at[i].parent_idx != -1i32 { continue; }
+        try draw_context_item(pm, icons, f, p, i);
+    }
+    if scrollable {
+        try f.scroll_end();
+    }
+    try f.end();
+
+    // Open submenu (if any)
+    if pm.ctx_open_submenu >= 0i32 && (pm.ctx_open_submenu as usize) < pm.ctx_items.len() {
+        let sub_parent = pm.ctx_open_submenu;
+        let sw = 220.0f32;
+        let sub_est_h = estimate_menu_height(pm, sub_parent);
+        let sub_h = if sub_est_h > max_h { max_h } else { sub_est_h };
+        let sub_scroll = sub_est_h > max_h;
+
+        var sx = mx + mw + 4.0f32;
+        if sx + sw > win_w - 8.0f32 { sx = mx - sw - 4.0f32; }
+        if sx < 8.0f32 { sx = 8.0f32; }
+
+        var sy = if pm.ctx_submenu_y > 0.0f32 { pm.ctx_submenu_y } else { my };
+        if sy + sub_h > win_h - 8.0f32 { sy = win_h - sub_h - 8.0f32; }
+        if sy < 8.0f32 { sy = 8.0f32; }
+
+        boxes.has_sub = true;
+        boxes.sub = Rect { x: sx, y: sy, width: sw, height: sub_h };
+
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: sx, y: sy }),
+            width: sw,
+            align: 3u8,
+            clip: true,
+            bg_rgba: p.panel,
+            border_rgba: p.line_strong,
+            border_width: 1.0f32,
+            radius: RADIUS_SURFACE,
+            pad_x: INSET_SURFACE,
+            pad_y: INSET_SURFACE,
+            shadow: Some(p.shadow_popover),
+            ..default
+        });
+        if sub_scroll {
+            try f.scroll_begin(pm.sub_scroll, UiStyle {
+                height: sub_h - (INSET_SURFACE * 2.0f32),
+                align: 3u8,
+                clip: true,
+                ..default
+            });
+        }
+        for i in 0usize..pm.ctx_items.len() {
+            if pm.ctx_items.at[i].parent_idx != sub_parent { continue; }
+            try draw_context_item(pm, icons, f, p, i);
+        }
+        if sub_scroll {
+            try f.scroll_end();
+        }
+        try f.end();
+    }
+
+    return Ok(boxes);
+}
+
+fn render_select_dropdown(pm: PageMenusState, icons: IconBank, win_w: f32, win_h: f32, f: Frame, p: Palette) -> Result[PageMenuBoxes, UiError] can(Alloc, Ffi) {
+    let row_h = if pm.sel_font_size + 14.0f32 > 28.0f32 { pm.sel_font_size + 14.0f32 } else { 28.0f32 };
+    var est_h = INSET_SURFACE * 2.0f32 + 2.0f32;
+    for i in 0usize..pm.sel_items.len() {
+        let k = pm.sel_items.at[i].kind;
+        if k == SELECT_KIND_SEPARATOR { est_h = est_h + 11.0f32; }
+        else if k == SELECT_KIND_GROUP { est_h = est_h + 24.0f32; }
+        else { est_h = est_h + row_h; }
+    }
+
+    let space_above = if pm.sel_y > 10.0f32 { pm.sel_y - 10.0f32 } else { 0.0f32 };
+    let anchor_bottom = pm.sel_y + pm.sel_h;
+    let space_below = if win_h > anchor_bottom + 10.0f32 { win_h - anchor_bottom - 10.0f32 } else { 0.0f32 };
+    let max_rows_h = if pm.sel_is_datalist { row_h * 8.0f32 + 12.0f32 } else { row_h * 14.0f32 + 12.0f32 };
+    let avail_h = if space_below >= space_above { space_below } else { space_above };
+    let cap_h = if avail_h < max_rows_h { avail_h } else { max_rows_h };
+    let eff_cap_h = if cap_h < 64.0f32 { 64.0f32 } else { cap_h };
+    let pop_h = if est_h > eff_cap_h { eff_cap_h } else { est_h };
+    let scrollable = est_h > eff_cap_h;
+
+    let min_w = if pm.sel_w > 160.0f32 { pm.sel_w } else { 160.0f32 };
+    let max_w = if win_w > 24.0f32 { win_w - 16.0f32 } else { 160.0f32 };
+    let pop_w = if min_w > max_w { max_w } else { min_w };
+
+    var px = pm.sel_x;
+    if px + pop_w > win_w - 8.0f32 { px = win_w - pop_w - 8.0f32; }
+    if px < 8.0f32 { px = 8.0f32; }
+
+    var py = if pop_h <= space_below || space_below >= space_above {
+        anchor_bottom + 2.0f32
+    } else {
+        pm.sel_y - pop_h - 2.0f32
+    };
+    if py + pop_h > win_h - 8.0f32 { py = win_h - pop_h - 8.0f32; }
+    if py < 8.0f32 { py = 8.0f32; }
+
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: px, y: py }),
+        width: pop_w,
+        align: 3u8,
+        clip: true,
+        bg_rgba: p.panel,
+        border_rgba: p.line_strong,
+        border_width: 1.0f32,
+        radius: RADIUS_SURFACE,
+        pad_x: INSET_SURFACE,
+        pad_y: INSET_SURFACE,
+        shadow: Some(p.shadow_popover),
+        ..default
+    });
+
+    if scrollable {
+        try f.scroll_begin(pm.sel_scroll, UiStyle {
+            height: pop_h - (INSET_SURFACE * 2.0f32),
+            align: 3u8,
+            clip: true,
+            ..default
+        });
+    }
+
+    for i in 0usize..pm.sel_items.len() {
+        let k = pm.sel_items.at[i].kind;
+        if k == SELECT_KIND_SEPARATOR {
+            try draw_hr(f, p);
+            continue;
+        }
+        if k == SELECT_KIND_GROUP {
+            try f.begin_styled(UiStyle {
+                height: 24.0f32,
+                align: 1u8,
+                padding: Some(pad(2.0f32, 10.0f32, 2.0f32, 10.0f32)),
+                ..default
+            });
+            try f.label_styled(pm.sel_items.at[i].label.as_slice(), UiStyle {
+                fg_rgba: p.muted,
+                font_size: 11.5f32,
+                font_weight: Some(FontWeight.SemiBold),
+                ellipsis: true,
+                ..default
+            });
+            try f.end();
+            continue;
+        }
+
+        let is_highlighted = pm.sel_highlight_idx == (i as i32);
+        let base_bg = if is_highlighted { p.hover } else { 0u32 };
+        let disabled = pm.sel_items.at[i].disabled;
+        let pad_left = if pm.sel_items.at[i].indented { 20.0f32 } else { 10.0f32 };
+
+        if k == SELECT_KIND_SUGGESTION {
+            try f.hover_button_begin(pm.sel_items.at[i].target, pm.sel_items.at[i].value.as_slice(), UiStyle {
+                dir: 1u8, height: row_h, align: 1u8, justify: 3u8, gap: 10.0f32,
+                padding: Some(pad(0.0f32, 10.0f32, 0.0f32, 10.0f32)),
+                bg_rgba: base_bg, radius: RADIUS_ITEM, clip: true,
+                hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
+            }, p.raised, p.hover);
+            try f.label_styled(pm.sel_items.at[i].value.as_slice(), UiStyle {
+                fg_rgba: p.text, font_size: pm.sel_font_size, flex_grow: 1.0f32, ellipsis: true, ..default
+            });
+            if !pm.sel_items.at[i].label.is_empty() {
+                try f.label_styled(pm.sel_items.at[i].label.as_slice(), UiStyle {
+                    fg_rgba: p.muted, font_size: 11.5f32, ellipsis: true, ..default
+                });
+            }
+            try f.end();
+            continue;
+        }
+
+        if disabled {
+            try f.disabled_button_begin(pm.sel_items.at[i].target, pm.sel_items.at[i].label.as_slice(), UiStyle {
+                dir: 1u8, height: row_h, align: 1u8, justify: 3u8, gap: 8.0f32,
+                padding: Some(pad(0.0f32, 10.0f32, 0.0f32, pad_left)),
+                radius: RADIUS_ITEM, clip: true, ..default
+            });
+        } else {
+            try f.hover_button_begin(pm.sel_items.at[i].target, pm.sel_items.at[i].label.as_slice(), UiStyle {
+                dir: 1u8, height: row_h, align: 1u8, justify: 3u8, gap: 8.0f32,
+                padding: Some(pad(0.0f32, 10.0f32, 0.0f32, pad_left)),
+                bg_rgba: base_bg, radius: RADIUS_ITEM, clip: true,
+                hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
+            }, p.raised, p.hover);
+        }
+        try f.label_styled(pm.sel_items.at[i].label.as_slice(), UiStyle {
+            fg_rgba: if disabled { p.subtle } else { p.text },
+            font_size: pm.sel_font_size,
+            flex_grow: 1.0f32,
+            ellipsis: true,
+            ..default
+        });
+        if pm.sel_items.at[i].selected {
+            try icons.draw(f, ICON_CHECK, 14.0f32, p.accent_text);
+        }
+        try f.end();
+    }
+
+    if scrollable {
+        try f.scroll_end();
+    }
+    try f.end();
+    return Ok(PageMenuBoxes {
+        has_main: true,
+        main: Rect { x: px, y: py, width: pop_w, height: pop_h },
+        has_sub: false,
+        sub: Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 },
+    });
+}
+
+pub fn render_page_menus(pm: PageMenusState, icons: IconBank, win_w: f32, win_h: f32, f: Frame, p: Palette) -> Result[PageMenuBoxes, UiError] can(Alloc, Ffi) {
+    if !pm.is_open() {
+        return Ok(PageMenuBoxes {
+            has_main: false,
+            main: Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 },
+            has_sub: false,
+            sub: Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 },
+        });
+    }
+
+    // Invisible full-window backdrop for reliable outside-click dismissal
+    try f.button_begin(pm.backdrop, "", UiStyle {
+        absolute: Some(Point { x: 0.0f32, y: 0.0f32 }),
+        width: win_w,
+        height: win_h,
+        bg_rgba: 0u32,
+        ..default
+    });
+    try f.end();
+
+    if pm.ctx_open {
+        return render_context_menu(pm, icons, win_w, win_h, f, p);
+    } else if pm.sel_open {
+        return render_select_dropdown(pm, icons, win_w, win_h, f, p);
+    }
+
+    return Ok(PageMenuBoxes {
+        has_main: false,
+        main: Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 },
+        has_sub: false,
+        sub: Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 },
+    });
+}
+
+@test
+fn page_menus_inactive_and_null_snapshot() can(Alloc, Panic) {
+    var pm = match PageMenusState.new() { Ok(v) => move v, Err(_) => panic("init failed") };
+    defer (move pm).dispose();
+    var cmds = StrBuf.new();
+    defer (move cmds).dispose();
+
+    assert(!pm.is_open());
+    assert(!handle_click(inout pm, inout cmds, pm.backdrop.id()));
+    assert(!handle_hover(inout pm, pm.backdrop.id(), 50.0f32));
+    assert(!handle_pointer_down(inout pm, inout cmds, 0u64));
+    assert(!handle_key_down(inout pm, inout cmds, 65307u32));
+    assert(cmds.is_empty());
+
+    let null_snap = "{\"pageContextMenu\":null,\"pageSelectDropdown\":null}";
+    let doc = match JsonDoc.parse(null_snap) { Ok(d) => move d, Err(_) => panic("parse failed") };
+    defer (move doc).dispose();
+    pm.apply_snapshot(doc, doc.root());
+    assert(!pm.is_open());
+}
+
+@test
+fn page_menus_context_and_select_interactions() can(Alloc, Panic) {
+    var pm = match PageMenusState.new() { Ok(v) => move v, Err(_) => panic("init failed") };
+    defer (move pm).dispose();
+    var cmds = StrBuf.new();
+    defer (move cmds).dispose();
+
+    // Context menu with action, disabled item, submenu, and playback-speed
+    let ctx_snap = "{\"pageContextMenu\":{\"id\":\"ctx-1\",\"x\":100,\"y\":120,\"items\":[{\"kind\":\"action\",\"id\":\"copy\",\"label\":\"Copy\",\"enabled\":true},{\"kind\":\"submenu\",\"id\":\"more\",\"label\":\"More\",\"enabled\":true,\"items\":[{\"kind\":\"action\",\"id\":\"sub-act\",\"label\":\"Sub Action\",\"enabled\":true}]},{\"kind\":\"playback-speed\",\"id\":\"spd\",\"label\":\"Speed\",\"rate\":1.0}]}}";
+    let d1 = match JsonDoc.parse(ctx_snap) { Ok(d) => move d, Err(_) => panic("parse ctx failed") };
+    defer (move d1).dispose();
+    pm.apply_snapshot(d1, d1.root());
+    assert(pm.ctx_open && !pm.sel_open && pm.ctx_items.len() == 4usize);
+
+    // Hover submenu opens it
+    let sub_tid = pm.ctx_items.at[1].target.id();
+    assert(handle_hover(inout pm, sub_tid, 160.0f32));
+    assert(pm.ctx_open_submenu == 1i32);
+
+    // Click playback speed preset 1.5x (index 3)
+    assert(handle_click(inout pm, inout cmds, pm.rate_3.id()));
+    assert(pm.ctx_open);
+    assert(!cmds.is_empty());
+
+    // Click submenu action invokes and closes
+    cmds.clear();
+    let sub_act_tid = pm.ctx_items.at[2].target.id();
+    assert(handle_click(inout pm, inout cmds, sub_act_tid));
+    assert(!pm.ctx_open);
+    assert(!cmds.is_empty());
+
+    // Select dropdown with group, disabled, and options
+    let sel_snap = "{\"pageSelectDropdown\":{\"id\":\"sel-1\",\"kind\":\"select\",\"x\":50,\"y\":80,\"width\":180,\"height\":32,\"fontSize\":14,\"items\":[{\"kind\":\"group\",\"label\":\"Group A\"},{\"kind\":\"option\",\"itemId\":1,\"label\":\"One\",\"selected\":true},{\"kind\":\"option\",\"itemId\":2,\"label\":\"Two\",\"disabled\":true},{\"kind\":\"option\",\"itemId\":3,\"label\":\"Three\"}]}}";
+    let d2 = match JsonDoc.parse(sel_snap) { Ok(d) => move d, Err(_) => panic("parse sel failed") };
+    defer (move d2).dispose();
+    pm.apply_snapshot(d2, d2.root());
+    assert(pm.sel_open && pm.sel_highlight_idx == 1i32);
+
+    // Down arrow skips disabled index 2 -> lands on index 3
+    assert(handle_key_down(inout pm, inout cmds, 65364u32));
+    assert(pm.sel_highlight_idx == 3i32);
+
+    // Enter chooses itemId 3 and closes
+    cmds.clear();
+    assert(handle_key_down(inout pm, inout cmds, 65293u32));
+    assert(!pm.sel_open);
+    assert(!cmds.is_empty());
+}

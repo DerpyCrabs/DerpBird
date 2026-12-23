@@ -2,6 +2,7 @@ node_modules/
 dist/
 artifacts/
 /target/
+/ui/target/
 *.log
 __pycache__/
 *.py[cod]

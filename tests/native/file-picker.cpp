@@ -1,7 +1,7 @@
 #include "HeadlessTest.h"
 #include <AK/JsonObject.h>
 #include <AK/LexicalPath.h>
-#include <DerpBirdFilePicker.h>
+#include "DerpBirdFilePicker.h"
 #include <LibCore/EventLoop.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibURL/Parser.h>

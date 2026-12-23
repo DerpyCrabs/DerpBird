@@ -20,11 +20,13 @@ for patch in sorted((root / 'native/patches').glob('*.patch')):
     subprocess.run(['git', '-C', str(source), 'apply', str(patch)], check=True)
 
 subprocess.run(['python3', str(root / 'scripts/generate-json-response-runtime.py')], check=True)
-# Build DerpL + Rune native UI static library and C header into UI/Qt.
+# Build the same Rune library for the browser and the standalone GPU test.
 derp_bin = os.environ.get('DERP_BIN') or str(root.parent / 'DerpL/bin/derp')
 ui_dir = root / 'ui'
-ui_lib = source / 'UI/Qt/libderpbird_ui.a'
-ui_header = source / 'UI/Qt/derpbird_ui.h'
+ui_output = source / 'UI/Rune'
+ui_output.mkdir(exist_ok=True)
+ui_lib = ui_output / 'libderpbird_ui.a'
+ui_header = ui_output / 'derpbird_ui.h'
 ui_inputs = [ui_dir / 'derp.toml', *(ui_dir / 'src').glob('*.derp')]
 rune_dir = root.parent / 'DerpL/libs/rune'
 if rune_dir.is_dir():
@@ -33,17 +35,12 @@ latest_ui = max((p.stat().st_mtime for p in ui_inputs if p.is_file()), default=0
 if not ui_lib.is_file() or not ui_header.is_file() or latest_ui > min(ui_lib.stat().st_mtime, ui_header.stat().st_mtime):
     subprocess.run([derp_bin, 'build', str(ui_dir / 'derp.toml'), '--lib', '--release', '-o', str(ui_lib)], check=True)
     subprocess.run([derp_bin, 'emit-h', str(ui_dir / 'derp.toml'), '-o', str(ui_header)], check=True)
-for directory, destination in [('Fetch', 'Libraries/LibFetch/Loader'), ('HTTP', 'Libraries/LibHTTP'), ('WebUI', 'Libraries/LibWebView/WebUI'), ('Qt', 'UI/Qt'), ('Tests', 'Tests/LibWebView'), ('EngineTests', 'Tests/LibWeb'), ('WebContent', 'Libraries/LibWeb/Page')]:
+for directory, destination in [('Fetch', 'Libraries/LibFetch/Loader'), ('HTTP', 'Libraries/LibHTTP'), ('WebUI', 'Libraries/LibWebView/WebUI'), ('Rune', 'UI/Rune'), ('Qt', 'UI/Qt'), ('Tests', 'Tests/LibWebView'), ('EngineTests', 'Tests/LibWeb'), ('WebContent', 'Libraries/LibWeb/Page')]:
     for file in (root / 'native' / directory).glob('*'):
         target = source / destination / file.name
         if not target.exists() or target.read_bytes() != file.read_bytes():
             shutil.copyfile(file, target)
 shutil.copyfile(root / "native/Resources/DerpBirdClickToLoad.html", source / "Base/res/ladybird/templates/derpbird-click-to-load.html")
-# Share one icon between the desktop launcher and the native Qt window.
-icon_source = root / 'packaging/derpbird.svg'
-icon_target = source / 'UI/Qt/derpbird.svg'
-if not icon_target.exists() or icon_target.read_bytes() != icon_source.read_bytes():
-    shutil.copyfile(icon_source, icon_target)
 # The content-blocker fork is source-controlled, not a mutable Cargo cache.
 blocker_source = root / 'third_party/adblock'
 blocker_target = source / 'Libraries/LibFetch/Rust/adblock'

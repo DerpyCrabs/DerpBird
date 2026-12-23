@@ -145,7 +145,7 @@ pub fn workspace_icon_id(name: Slice[u8]) -> usize {
 
 pub fn begin_faded(f: Frame, tgt: Target, style: UiStyle, opacity: f32, inert: bool) -> Result[(), UiError] can(Alloc, Ffi) {
     if opacity >= 0.999f32 && !inert {
-        return f.begin_styled(style);
+        return f.anchor_begin(tgt, style);
     }
     var st = style;
     st.clip = true;
@@ -177,7 +177,7 @@ fn render_panel_body(
             let rx = s.width - mw - 6.0f32;
             if rx < 8.0f32 { 8.0f32 } else { rx }
         };
-        let menu_est = 640.0f32;
+        let menu_est = 674.0f32;
         let my = if s.is_bottom_address() {
             let y0 = nav_y - menu_est - 4.0f32;
             if y0 < 8.0f32 { 8.0f32 } else { y0 }
@@ -187,7 +187,6 @@ fn render_panel_body(
         let ov_h = if s.height > my { s.height - my } else { menu_est };
         s.add_overlay(mx - 4.0f32, my - 4.0f32, mw + 8.0f32, ov_h);
         if !inert {
-            s.add_popover_box(mx, my, mw, ov_h);
             s.capture_input = true;
         }
 
@@ -267,6 +266,7 @@ fn render_panel_body(
         try draw_menu_row(f, p, s.t.m_downloads, "Downloads", "Ctrl J", !s.connected);
         try draw_menu_row(f, p, s.t.m_bookmarks, "Bookmarks", "", !s.connected);
         try draw_menu_row(f, p, s.t.m_passwords, "Passwords", "", !s.connected || is_priv);
+        try draw_menu_row(f, p, s.t.m_extensions, "Extensions", "", !s.connected || is_priv);
         try draw_menu_row(f, p, s.t.m_settings, "Settings", "", !s.connected);
         try draw_hr(f, p);
         if s.win_client_frame {
@@ -292,7 +292,6 @@ fn render_panel_body(
         let vy = if s.is_bottom_address() { nav_y - vh - 6.0f32 } else { nav_y + nav_h + 2.0f32 };
         s.add_overlay(vx - 4.0f32, vy - 4.0f32, vw + 8.0f32, vh + 8.0f32);
         if !inert {
-            s.add_popover_box(vx, vy, vw, vh);
             s.capture_input = true;
         }
 
@@ -386,7 +385,6 @@ fn render_panel_body(
         let ph_est = if s.height > py { s.height - py } else { 520.0f32 };
         s.add_overlay(px - 4.0f32, py - 4.0f32, pw + 8.0f32, ph_est);
         if !inert {
-            s.add_popover_box(px, py, pw, ph_est);
             s.capture_input = true;
         }
 
@@ -411,6 +409,10 @@ fn render_panel_body(
         try f.label_styled("Proxy", UiStyle { fg_rgba: p.muted, font_size: 12.0f32, font_weight: Some(FontWeight.SemiBold), ..default });
         if s.proxy_busy {
             try f.label_styled("Loading…", UiStyle { fg_rgba: p.accent_text, font_size: 11.0f32, ..default });
+        } else if s.proxy_error.is_empty() {
+            try f.hover_button_begin(s.t.proxy_manage, "Manage profiles", UiStyle { height: 28.0f32, align: 1u8, justify: 1u8, pad_x: 8.0f32, radius: RADIUS_ITEM, ..default }, p.tab_hover, p.hover);
+            try f.label_styled("Manage profiles", UiStyle { fg_rgba: p.accent_text, font_size: 13.0f32, font_weight: Some(FontWeight.Medium), ..default });
+            try f.end();
         }
         try f.end();
 
@@ -532,7 +534,6 @@ fn render_panel_body(
         let dh_est = if s.height > dy { s.height - dy } else { 480.0f32 };
         s.add_overlay(dx - 4.0f32, dy - 4.0f32, dw + 8.0f32, dh_est);
         if !inert {
-            s.add_popover_box(dx, dy, dw, dh_est);
             s.capture_input = true;
         }
 
@@ -566,18 +567,26 @@ fn render_panel_body(
 
             try f.begin_styled(UiStyle { height: 1.0f32, bg_rgba: p.line, ..default }); try f.end();
 
-            try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, gap: 6.0f32, padding: Some(pad(6.0f32, 10.0f32, 2.0f32, 10.0f32)), ..default });
-            try f.label_styled("~/Downloads", UiStyle { fg_rgba: p.muted, font_size: 11.5f32, ellipsis: true, ..default });
-            try f.end();
-
+            let room = if s.height > dy + 84.0f32 { s.height - dy - 84.0f32 } else { 64.0f32 };
+            try f.scroll_begin(s.t.dl_scroll, UiStyle {
+                align: 3u8, max_height: Some(if room > 440.0f32 { 440.0f32 } else { room }), ..default
+            });
             for i in 0usize..s.downloads.len() {
                 let d_recv = s.downloads.at[i].received;
                 let d_tot = s.downloads.at[i].total;
                 let d_tkey = s.downloads.at[i].thumb_key;
                 try f.begin_styled(UiStyle {
-                    dir: 1u8, align: 1u8, gap: 8.0f32, padding: Some(pad(8.0f32, 8.0f32, 8.0f32, 10.0f32)),
-                    radius: RADIUS_ITEM, ..default
+                    dir: 1u8, align: 1u8, gap: 4.0f32, pad_y: 1.0f32, pad_x: 2.0f32, ..default
                 });
+                let row = UiStyle {
+                    dir: 1u8, flex_grow: 1.0f32, align: 1u8, gap: 10.0f32, clip: true,
+                    pad_y: 8.0f32, pad_x: 8.0f32, radius: RADIUS_ITEM, ..default
+                };
+                if str_eq(s.downloads.at[i].status.as_slice(), "Finished") {
+                    try f.hover_button_begin(s.downloads.at[i].row_target, "Open file", row, p.hover, p.press);
+                } else {
+                    try f.begin_styled(row);
+                }
                 let drawn = try s.icons.draw_dynamic(f, d_tkey, 28.0f32, 4.0f32);
                 if !drawn { try s.icons.draw(f, ICON_FILE_TEXT, 20.0f32, p.muted); }
                 try f.begin_styled(UiStyle { flex_grow: 1.0f32, align: 3u8, gap: 2.0f32, clip: true, ..default });
@@ -602,6 +611,7 @@ fn render_panel_body(
                     }
                 }
                 try f.end();
+                try f.end();
                 try f.hover_button_begin(s.downloads.at[i].menu_target, "Download actions", UiStyle {
                     width: 28.0f32, height: 28.0f32, radius: 7.0f32, align: 1u8, justify: 1u8, ..default
                 }, p.hover, p.press);
@@ -609,21 +619,42 @@ fn render_panel_body(
                 try f.end();
                 try f.end();
             }
+            try f.scroll_end();
         }
         try f.end();
 
-        if !s.dl_action_id.is_empty() {
-            let ax = dx + dw - 168.0f32;
-            let ay = dy + 84.0f32;
-            try f.begin_styled(UiStyle {
-                absolute: Some(Point { x: ax, y: ay }),
-                width: 164.0f32, align: 3u8, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
-                radius: RADIUS_SURFACE, pad_x: INSET_SURFACE, pad_y: INSET_SURFACE, shadow: Some(p.shadow_popover), ..default
-            });
-            try draw_menu_row(f, p, s.t.dl_act_open, "Open", "", false);
-            try draw_menu_row(f, p, s.t.dl_act_reveal, "Show in folder", "", false);
-            try draw_menu_row(f, p, s.t.dl_act_cancel, "Cancel", "", false);
-            try f.end();
+        if !inert && !s.dl_action_id.is_empty() {
+            for i in 0usize..s.downloads.len() {
+                if !str_eq(s.downloads.at[i].id.as_slice(), s.dl_action_id.as_slice()) { continue; }
+                let finished = str_eq(s.downloads.at[i].status.as_slice(), "Finished");
+                let active = str_eq(s.downloads.at[i].status.as_slice(), "Downloading") || str_eq(s.downloads.at[i].status.as_slice(), "Paused");
+                let resume = s.downloads.at[i].resumable && (str_eq(s.downloads.at[i].status.as_slice(), "Paused") || str_eq(s.downloads.at[i].status.as_slice(), "Failed"));
+                let pause = s.downloads.at[i].resumable && str_eq(s.downloads.at[i].status.as_slice(), "Downloading");
+                let retry = s.downloads.at[i].retryable && !active && !finished;
+                var ah = 32.0f32 + 2.0f32 * INSET_SURFACE;
+                if finished { ah = ah + 64.0f32; }
+                if resume || pause { ah = ah + 32.0f32; }
+                if retry { ah = ah + 32.0f32; }
+                let ax = dx + dw - 168.0f32;
+                let ay = if s.dl_action_y + ah + 18.0f32 < s.height { s.dl_action_y + 10.0f32 } else { s.dl_action_y - ah - 10.0f32 };
+                s.add_popover_box(ax, ay, 164.0f32, ah);
+                try f.begin_styled(UiStyle {
+                    absolute: Some(Point { x: ax, y: ay }),
+                    width: 164.0f32, align: 3u8, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+                    radius: RADIUS_SURFACE, pad_x: INSET_SURFACE, pad_y: INSET_SURFACE, shadow: Some(p.shadow_popover), ..default
+                });
+                if finished {
+                    try draw_menu_row(f, p, s.t.dl_act_open, "Open", "", false);
+                    try draw_menu_row(f, p, s.t.dl_act_reveal, "Show in folder", "", false);
+                }
+                if pause { try draw_menu_row(f, p, s.t.dl_act_pause, "Pause", "", false); }
+                if resume { try draw_menu_row(f, p, s.t.dl_act_resume, "Resume", "", false); }
+                if retry { try draw_menu_row(f, p, s.t.dl_act_retry, "Retry", "", false); }
+                if active { try draw_menu_row(f, p, s.t.dl_act_cancel, "Cancel", "", false); }
+                else { try draw_menu_row(f, p, s.t.dl_act_remove, "Remove from list", "", false); }
+                try f.end();
+                break;
+            }
         }
     }
 
@@ -635,7 +666,6 @@ fn render_panel_body(
         let sh_est = if s.height > sy { s.height - sy } else { 480.0f32 };
         s.add_overlay(sx - 4.0f32, sy - 4.0f32, sw + 8.0f32, sh_est);
         if !inert {
-            s.add_popover_box(sx, sy, sw, sh_est);
             s.capture_input = true;
         }
 
@@ -708,7 +738,6 @@ fn render_panel_body(
         };
         s.add_overlay(wx - 4.0f32, wy - 4.0f32, ww + 8.0f32, wh + 8.0f32);
         if !inert {
-            s.add_popover_box(wx, wy, ww, wh);
             s.capture_input = true;
         }
 
@@ -790,7 +819,6 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
             CLASSIC_TAB_HEIGHT + 6.0f32
         };
         s.add_overlay(ex - 4.0f32, ey - 4.0f32, ew + 8.0f32, eh + 8.0f32);
-        s.add_popover_box(ex, ey, ew, eh);
         s.capture_input = true;
 
         try begin_faded(f, s.t.layer_panel, UiStyle {
@@ -855,23 +883,40 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
     // 8. Tab Context Menu
     if s.tab_menu_open {
         if let Some(tidx) = s.find_tab_index(s.tab_menu_tab_id.as_slice()) {
-            let tw = 242.0f32;
-            let raw_tx = s.tab_menu_x - tw;
-            let tx = if raw_tx < 8.0f32 { 8.0f32 } else if raw_tx + tw + 8.0f32 > s.width { s.width - tw - 8.0f32 } else { raw_tx };
-            let ty = if s.tab_menu_y + 340.0f32 > s.height {
-                let above = s.tab_menu_y - 340.0f32;
-                if above < 8.0f32 { 8.0f32 } else { above }
-            } else if s.tab_menu_y < 8.0f32 { 8.0f32 } else { s.tab_menu_y };
-            let th_est = if s.height > ty { s.height - ty } else { 520.0f32 };
-            s.add_overlay(tx - 4.0f32, ty - 4.0f32, tw + 8.0f32, th_est);
-            s.add_popover_box(tx, ty, tw, th_est);
-            s.capture_input = true;
-
             let is_pinned = s.tabs.at[tidx].pinned;
             let is_muted = s.tabs.at[tidx].muted;
+            let can_unload = s.can_unload_tab(tidx);
             let has_parent = !s.tabs.at[tidx].parent_id.is_empty();
             let has_children = s.tab_has_children(s.tabs.at[tidx].id.as_slice());
             let split_opt = s.split_index_for(s.tabs.at[tidx].id.as_slice());
+            let has_top_group = split_opt != None || has_parent || has_children;
+
+            var row_count: usize = 8usize;
+            var hr_count: usize = 2usize;
+            if split_opt != None { row_count = row_count + 1usize; }
+            if has_parent || has_children { row_count = row_count + 1usize; }
+            if has_top_group { hr_count = hr_count + 1usize; }
+            if can_unload { row_count = row_count + 1usize; }
+            if s.tabs.len() > 1usize { row_count = row_count + 1usize; }
+            if has_children { row_count = row_count + 1usize; }
+            let menu_h = (row_count as f32) * 32.0f32 + (hr_count as f32) * 11.0f32 + 2.0f32 * INSET_SURFACE + 2.0f32;
+
+            let tw = 242.0f32;
+            let raw_tx = s.tab_menu_x - tw;
+            let tx = if raw_tx < 8.0f32 { 8.0f32 } else if raw_tx + tw + 8.0f32 > s.width { s.width - tw - 8.0f32 } else { raw_tx };
+            let ty = if s.tab_menu_y + menu_h + 8.0f32 > s.height {
+                let above = s.tab_menu_y - menu_h;
+                if above < 8.0f32 {
+                    let clamped = s.height - menu_h - 8.0f32;
+                    if clamped < 8.0f32 { 8.0f32 } else { clamped }
+                } else { above }
+            } else if s.tab_menu_y < 8.0f32 { 8.0f32 } else { s.tab_menu_y };
+            let th_est = if s.height > ty {
+                let avail = s.height - ty;
+                if menu_h < avail { menu_h } else { avail }
+            } else { menu_h };
+            s.add_overlay(tx - 4.0f32, ty - 4.0f32, tw + 8.0f32, th_est + 8.0f32);
+            s.capture_input = true;
 
             try begin_faded(f, s.t.layer_panel, UiStyle {
                 absolute: Some(Point { x: tx, y: ty + enter_dy }),
@@ -886,8 +931,11 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
             if has_parent || has_children {
                 try draw_menu_row(f, p, s.t.tm_ungroup, if has_parent { "Move out of group" } else { "Ungroup tabs" }, "", false);
             }
-            if split_opt != None || has_parent || has_children { try draw_hr(f, p); }
+            if has_top_group { try draw_hr(f, p); }
             try draw_menu_row(f, p, s.t.tm_duplicate, "Duplicate tab", "", false);
+            if can_unload {
+                try draw_menu_row(f, p, s.t.tm_unload, "Unload tab", "", false);
+            }
             try draw_menu_row(f, p, s.t.tm_pin, if is_pinned { "Unpin tab" } else { "Pin tab" }, "", false);
             try draw_menu_row(f, p, s.t.tm_mute, if is_muted { "Unmute" } else { "Mute" }, "", false);
             try draw_hr(f, p);
@@ -918,7 +966,6 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
             if above < 8.0f32 { 8.0f32 } else { above }
         } else if s.chrome_menu_y < 8.0f32 { 8.0f32 } else { s.chrome_menu_y };
         s.add_overlay(cx - 4.0f32, cy - 4.0f32, cw + 8.0f32, 220.0f32);
-        s.add_popover_box(cx, cy, cw, 220.0f32);
         s.capture_input = true;
 
         try begin_faded(f, s.t.layer_panel, UiStyle {
@@ -940,7 +987,6 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
             let sub_x = if cx + cw + 256.0f32 <= s.width { cx + cw + 4.0f32 } else { cx - 252.0f32 };
             let ly = if cy + 360.0f32 > s.height { s.height - 368.0f32 } else { cy };
             s.add_overlay(sub_x - 4.0f32, ly - 4.0f32, 256.0f32, 372.0f32);
-            s.add_popover_box(sub_x, ly, 248.0f32, 368.0f32);
             let bx = if sub_x < cx { sub_x } else { cx + cw - 2.0f32 };
             let br = if sub_x < cx { cx + 2.0f32 } else { sub_x + 248.0f32 };
             s.submenu_rect = Rect { x: bx, y: ly, width: br - bx, height: 368.0f32 };
@@ -984,8 +1030,9 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
 
     // 10. Address Suggestions Popover (non-compact)
     if !s.is_compact() && s.address_focused && s.suggestions.len() > 0usize && s.panel == PANEL_NONE && !s.has_modal_open() {
-        let ax = 112.0f32;
-        let aw = if s.width > 240.0f32 { s.width - 224.0f32 } else { s.width - 16.0f32 };
+        let field = f.bounds(s.t.address_input) ?? return Ok(());
+        let ax = field.x - 32.0f32;
+        let aw = field.width + 39.0f32;
         let ah = (s.suggestions.len() as f32) * 44.0f32 + 16.0f32;
         let ay = if s.is_bottom_address() { nav_y - ah - 4.0f32 } else { nav_y + nav_h + 2.0f32 };
         s.add_overlay(ax - 4.0f32, ay - 4.0f32, aw + 8.0f32, ah + 8.0f32);
@@ -1036,7 +1083,6 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
 
         // Backdrop button (clicking outside palette card closes palette)
         let pal_h = 56.0f32 + (s.suggestions.len() as f32) * 46.0f32 + (if s.suggestions.len() > 0usize { 44.0f32 } else { 0.0f32 });
-        s.add_popover_box(px, py, pw, pal_h);
         try f.button_begin(s.t.popover_backdrop, "", UiStyle {
             absolute: Some(Point { x: 0.0f32, y: 0.0f32 }),
             width: s.width, height: s.height, bg_rgba: p.backdrop, ..default
@@ -1117,19 +1163,103 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
 
     // 12. Credential Autofill Popup
     if s.autofill_open && s.autofill_items.len() > 0usize {
-        let fw = 280.0f32;
-        let fx = if s.autofill_x + fw > s.width - 8.0f32 { s.width - fw - 8.0f32 } else if s.autofill_x < 8.0f32 { 8.0f32 } else { s.autofill_x };
-        let fy = if s.autofill_y + 160.0f32 > s.height - 8.0f32 { s.height - 168.0f32 } else if s.autofill_y < 8.0f32 { 8.0f32 } else { s.autofill_y };
-        s.add_overlay(fx - 4.0f32, fy - 4.0f32, fw + 8.0f32, 240.0f32);
+        let margin = 8.0f32;
+        let max_w = if s.width > margin * 2.0f32 { s.width - margin * 2.0f32 } else { 1.0f32 };
+        let fw = if 280.0f32 < max_w { 280.0f32 } else { max_w };
+        var fx = s.autofill_x;
+        if fx + fw > s.width - margin { fx = s.width - fw - margin; }
+        if fx < margin { fx = margin; }
+
+        let row_h = 32.0f32;
+        let max_list_h = row_h * 6.0f32;
+        let has_origin = !s.autofill_origin.is_empty();
+        let header_h = if has_origin { 38.0f32 } else { 24.0f32 };
+        let divider_h = 11.0f32;
+        let chrome_h = 2.0f32 * INSET_SURFACE + 2.0f32 + header_h + divider_h;
+        let rows_h = (s.autofill_items.len() as f32) * row_h;
+        let desired_list_h = if rows_h > max_list_h { max_list_h } else { rows_h };
+        let desired_h = chrome_h + desired_list_h;
+
+        let max_win_h = if s.height > margin * 2.0f32 { s.height - margin * 2.0f32 } else { 1.0f32 };
+        let below_y = if s.autofill_y < margin { margin } else { s.autofill_y };
+        let space_below = if s.height - margin > below_y { s.height - margin - below_y } else { 0.0f32 };
+        let above_bottom = if let Some(top) = s.autofill_top {
+            let b = top - 4.0f32;
+            if b > s.height - margin { s.height - margin } else { b }
+        } else { 0.0f32 };
+        let space_above = if s.autofill_top != None && above_bottom > margin { above_bottom - margin } else { 0.0f32 };
+
+        let place_above = desired_h > space_below && s.autofill_top != None && space_above > space_below;
+        let avail_h = if place_above { space_above } else { space_below };
+        let min_h = if chrome_h + row_h < max_win_h { chrome_h + row_h } else { max_win_h };
+        var fh = desired_h;
+        if fh > max_win_h { fh = max_win_h; }
+        if fh > avail_h {
+            fh = if avail_h >= min_h { avail_h } else { min_h };
+        }
+        let list_h = if fh > chrome_h { fh - chrome_h } else { 0.0f32 };
+        let scrollable = rows_h > list_h + 0.5f32;
+
+        var fy = if place_above { above_bottom - fh } else { s.autofill_y };
+        if fy + fh > s.height - margin { fy = s.height - margin - fh; }
+        if fy < margin { fy = margin; }
+
+        let ov_x = if fx > 4.0f32 { fx - 4.0f32 } else { 0.0f32 };
+        let ov_y = if fy > 4.0f32 { fy - 4.0f32 } else { 0.0f32 };
+        let ov_r = if fx + fw + 4.0f32 < s.width { fx + fw + 4.0f32 } else { s.width };
+        let ov_b = if fy + fh + 4.0f32 < s.height { fy + fh + 4.0f32 } else { s.height };
+        s.add_overlay(ov_x, ov_y, ov_r - ov_x, ov_b - ov_y);
+
         try f.begin_styled(UiStyle {
             absolute: Some(Point { x: fx, y: fy }),
-            width: fw, align: 3u8, bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
-            radius: RADIUS_SURFACE, pad_x: INSET_SURFACE, pad_y: INSET_SURFACE,
-            shadow: Some(p.shadow_popover), ..default
+            width: fw,
+            height: fh,
+            max_height: Some(fh),
+            align: 3u8,
+            clip: true,
+            bg_rgba: p.panel,
+            border_rgba: p.line_strong,
+            border_width: 1.0f32,
+            radius: RADIUS_SURFACE,
+            pad_x: INSET_SURFACE,
+            pad_y: INSET_SURFACE,
+            shadow: Some(p.shadow_popover),
+            ..default
         });
-        try f.begin_styled(UiStyle { pad_x: 6.0f32, pad_y: 4.0f32, ..default });
-        try f.label_styled("Saved logins", UiStyle { fg_rgba: p.muted, font_size: 11.0f32, ..default });
+        try f.begin_styled(UiStyle {
+            height: header_h,
+            align: 3u8,
+            justify: 1u8,
+            gap: 2.0f32,
+            pad_x: 10.0f32,
+            clip: true,
+            ..default
+        });
+        try f.label_styled("Saved logins", UiStyle {
+            fg_rgba: p.muted,
+            font_size: 11.5f32,
+            font_weight: Some(FontWeight.SemiBold),
+            ellipsis: true,
+            ..default
+        });
+        if has_origin {
+            try f.label_styled(s.autofill_origin.as_slice(), UiStyle {
+                fg_rgba: p.subtle,
+                font_size: 11.0f32,
+                ellipsis: true,
+                ..default
+            });
+        }
         try f.end();
+        try draw_hr(f, p);
+        if scrollable {
+            try f.scroll_begin(s.t.autofill_scroll, UiStyle {
+                height: list_h,
+                align: 3u8,
+                clip: true,
+                ..default
+            });
+        }
         for i in 0usize..s.autofill_items.len() {
             if s.autofill_items.at[i].username.is_empty() {
                 try draw_menu_row(f, p, s.autofill_items.at[i].target, "No username", "", false);
@@ -1137,9 +1267,9 @@ pub fn render_popovers(inout s: ChromeState, f: Frame, p: Palette, nav_y: f32, n
                 try draw_menu_row(f, p, s.autofill_items.at[i].target, s.autofill_items.at[i].username.as_slice(), "", false);
             }
         }
-        try f.begin_styled(UiStyle { pad_x: 6.0f32, pad_y: 4.0f32, ..default });
-        try f.label_styled(s.autofill_origin.as_slice(), UiStyle { fg_rgba: p.subtle, font_size: 10.5f32, ellipsis: true, ..default });
-        try f.end();
+        if scrollable {
+            try f.scroll_end();
+        }
         try f.end();
     }
 
@@ -1151,7 +1281,6 @@ fn render_windows_submenu(inout s: ChromeState, f: Frame, p: Palette, x: f32, y:
     let sy = if y + 260.0f32 > s.height { s.height - 268.0f32 } else if y < 8.0f32 { 8.0f32 } else { y };
     let sh = 320.0f32;
     s.add_overlay(x - 4.0f32, sy - 4.0f32, sw + 8.0f32, sh);
-    s.add_popover_box(x, sy, sw, sh);
     let bx = if x < parent_x { x } else { parent_x + parent_w - 2.0f32 };
     let br = if x < parent_x { parent_x + 2.0f32 } else { x + sw };
     s.submenu_rect = Rect { x: bx, y: sy, width: br - bx, height: sh };
@@ -1221,7 +1350,6 @@ fn render_scripts_submenu(inout s: ChromeState, f: Frame, p: Palette, x: f32, y:
     let sy = if y + 200.0f32 > s.height { s.height - 208.0f32 } else if y < 8.0f32 { 8.0f32 } else { y };
     let sh = 260.0f32;
     s.add_overlay(x - 4.0f32, sy - 4.0f32, sw + 8.0f32, sh);
-    s.add_popover_box(x, sy, sw, sh);
     let bx = if x < parent_x { x } else { parent_x + parent_w - 2.0f32 };
     let br = if x < parent_x { parent_x + 2.0f32 } else { x + sw };
     s.submenu_rect = Rect { x: bx, y: sy, width: br - bx, height: sh };

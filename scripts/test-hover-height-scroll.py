@@ -12,7 +12,7 @@ import time
 from PIL import Image
 from build_config import ROOT, engine_build
 from desktop_perf_harness import stop_process, wait_for
-from test_compositor import sway_executable
+from test_compositor import gpu_environment, sway_executable
 
 
 def capture(env, region=None):
@@ -38,14 +38,13 @@ def find_sidebar(env):
 def run(binary, instant, seconds):
     with tempfile.TemporaryDirectory(prefix='hover-height-') as temporary:
         root = Path(temporary)
-        env = os.environ.copy()
+        env = gpu_environment()
         for key in ('DISPLAY', 'WAYLAND_DISPLAY', 'SWAYSOCK', 'DERPBIRD_PROFILE',
                     'DERPBIRD_UI', 'DERPBIRD_AGENT', 'DERPBIRD_AGENT_WINDOW', 'DERPBIRD_AUTOMATION_SOCKET'):
             env.pop(key, None)
         env.update(XDG_RUNTIME_DIR=temporary, XDG_CONFIG_HOME=str(root / 'config'),
                    XDG_DATA_HOME=str(root / 'data'), XDG_CACHE_HOME=str(root / 'cache'),
-                   QT_QPA_PLATFORM='wayland', WLR_BACKENDS='headless', WLR_RENDERER='pixman',
-                   WLR_LIBINPUT_NO_DEVICES='1', DBUS_SESSION_BUS_ADDRESS='unix:path=' + temporary + '/bus')
+                   QT_QPA_PLATFORM='wayland',  DBUS_SESSION_BUS_ADDRESS='unix:path=' + temporary + '/bus')
         config = root / 'sway.conf'
         config.write_text('output HEADLESS-1 resolution 1280x800@120Hz\ndefault_border none\n')
         profile = root / 'profile'

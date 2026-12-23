@@ -1,22 +1,24 @@
 import std.alloc.mem.{alloc_typed, free_typed};
 import std.alloc.str.{StrBuf};
 import std.alloc.vec.{Vec, LinearVec};
-import std.core.storage.{Unstored};
+import std.core.storage.{Unstored, replace};
 import std.core.time.{Instant};
 import std.linux.time.{monotonic};
 import rune.{Surface, Frame, Event, UiStyle, UiError};
 import rune.scene.{Size, Point, Rect, PlatformEvent, MouseButton, KeyMod, KeyEvent, ByteRange, CursorShape};
-import rune.render_pixman.{PixelBuffer};
-import rune.damage.{Region};
+import rune.render_vulkan.{Offscreen, Swapchain};
+import rune.a11y.{serialize_accessibility_json};
+import rune.platform_wayland.{editor_shortcut};
+import rune.damage.{Region, damage_region};
 import app_downloads.{AppDownloadsState, dispatch_app_downloads};
 import devtools.{
     DevToolsState, dispatch_devtools,
-    PUSH_DT_PACKET, PUSH_DT_THEME, PUSH_DT_SOURCE, PUSH_DT_RESPONSE, PUSH_DT_EVAL
+    PUSH_DT_PACKET, PUSH_DT_THEME, PUSH_DT_SOURCE, PUSH_DT_RESPONSE, PUSH_DT_EVAL, PUSH_DT_COMPLETIONS
 };
 import chrome_state.{
     ChromeState, PUSH_SNAPSHOT, PUSH_PROXY_STATE, PUSH_PAGE_SOURCES, PUSH_FOCUS_ADDRESS,
     PUSH_FOCUS_FIND, PUSH_CREDENTIALS_LIST, PUSH_CREDENTIALS_REVEAL, PUSH_SHOW_DOWNLOADS, PUSH_ERROR, PUSH_NEW_TAB,
-    PANEL_DOWNLOADS, str_set, str_contains_ci
+    PUSH_AUTOMATION_ACTIVITY, PANEL_DOWNLOADS, str_set, str_contains_ci
 };
 import chrome_view.{dispatch_chrome};
 
@@ -82,40 +84,22 @@ fn button_from_u32(b: u32) -> MouseButton {
     };
 }
 
+@derive(std.core.dispose.Dispose)
 linear struct DevToolsPair {
     pub surf: Surface[DevToolsState],
     pub st: DevToolsState,
 }
-impl DevToolsPair {
-    pub fn dispose(own self) can(Alloc, Ffi, Block) {
-        let DevToolsPair { surf, st } = move self;
-        (move surf).dispose();
-        (move st).dispose();
-    }
-}
 
+@derive(std.core.dispose.Dispose)
 linear struct ChromePair {
     pub surf: Surface[ChromeState],
     pub st: ChromeState,
 }
-impl ChromePair {
-    pub fn dispose(own self) can(Alloc, Ffi, Block) {
-        let ChromePair { surf, st } = move self;
-        (move surf).dispose();
-        (move st).dispose();
-    }
-}
 
+@derive(std.core.dispose.Dispose)
 linear struct AppDownloadsPair {
     pub surf: Surface[AppDownloadsState],
     pub st: AppDownloadsState,
-}
-impl AppDownloadsPair {
-    pub fn dispose(own self) can(Alloc, Ffi, Block) {
-        let AppDownloadsPair { surf, st } = move self;
-        (move surf).dispose();
-        (move st).dispose();
-    }
 }
 
 fn step_chrome(
@@ -123,7 +107,7 @@ fn step_chrome(
     evs: Slice[PlatformEvent],
     bytes: Slice[u8],
     now: Instant,
-    inout pixels: LinearVec[PixelBuffer],
+    inout pixels: GpuFrame,
     inout info: UiFrameInfo,
     inout clip: StrBuf,
     inout drag: StrBuf,
@@ -158,7 +142,7 @@ fn step_devtools(
     evs: Slice[PlatformEvent],
     bytes: Slice[u8],
     now: Instant,
-    inout pixels: LinearVec[PixelBuffer],
+    inout pixels: GpuFrame,
     inout info: UiFrameInfo,
     inout clip: StrBuf,
     inout drag: StrBuf,
@@ -178,7 +162,7 @@ fn step_downloads(
     evs: Slice[PlatformEvent],
     bytes: Slice[u8],
     now: Instant,
-    inout pixels: LinearVec[PixelBuffer],
+    inout pixels: GpuFrame,
     inout info: UiFrameInfo,
     inout clip: StrBuf,
     inout drag: StrBuf,
@@ -198,9 +182,10 @@ linear struct UiHost {
     chrome: LinearVec[ChromePair],
     downloads: LinearVec[AppDownloadsPair],
     devtools: LinearVec[DevToolsPair],
-    pixels: LinearVec[PixelBuffer],
+    pixels: GpuFrame,
     events: Vec[PlatformEvent],
     event_bytes: Vec[u8],
+    out_accessibility: StrBuf,
     out_commands: StrBuf,
     out_clipboard: StrBuf,
     out_drag: StrBuf,
@@ -209,13 +194,17 @@ linear struct UiHost {
 
 impl UiHost {
     fn dispose(own self) can(Alloc, Ffi, Block) {
-        let UiHost { kind: _, chrome, downloads, devtools, pixels, events, event_bytes, out_commands, out_clipboard, out_drag, info: _ } = move self;
+        let UiHost {
+            chrome, downloads, devtools, pixels, events, event_bytes, out_accessibility, out_commands,
+            out_clipboard, out_drag, ..
+        } = move self;
         (move chrome).dispose();
         (move downloads).dispose();
         (move devtools).dispose();
         (move pixels).dispose();
         (move events).dispose();
         (move event_bytes).dispose();
+        (move out_accessibility).dispose();
         (move out_commands).dispose();
         (move out_clipboard).dispose();
         (move out_drag).dispose();
@@ -248,6 +237,12 @@ impl UiHost {
         } else if self.devtools.len() > 0usize {
             updated = step_devtools(inout self.devtools.at[0], evs, bytes, now, inout self.pixels, inout self.info, inout self.out_clipboard, inout self.out_drag, inout self.out_commands);
         }
+        // A failed submission leaves Rune's frame pending. Retry a static
+        // window too, with backoff if the device remains unavailable.
+        if self.pixels.retry_ms > 0i32 && (self.info.next_timer_ms < 0i32 || self.info.next_timer_ms > self.pixels.retry_ms) {
+            self.info.next_timer_ms = self.pixels.retry_ms;
+        }
+        self.pixels.capture = false;
         self.events.clear();
         self.event_bytes.clear();
         self.info.has_commands = if self.out_commands.is_empty() { 0u8 } else { 1u8 };
@@ -262,41 +257,129 @@ fn drain_str(inout src: StrBuf, inout dst: StrBuf) can(Alloc) {
     }
 }
 
-fn render_surface_pixels[linear T](inout surf: Surface[T], inout target: LinearVec[PixelBuffer], inout info: UiFrameInfo) -> bool can(Alloc, Ffi) {
-    // A changed buffer without a partial list needs a full widget repaint.
-    info.damage_count = 0u32;
-    if target.len() > 0usize {
-        let res = surf.frame::[Region](|frame, inout engine, bytes| {
-            return match target.at[0].update_with_damage(frame, inout engine, bytes) {
-                Ok(region) => Ok(region),
-                Err(_) => Err(UiError.Invalid)
-            };
-        });
-        if let Ok(region) = res {
-            surf.presented();
-            if region.full { return true; }
-            info.damage_count = region.count as u32;
-            for i in 0usize..region.count {
-                let tile = region.tile(i);
-                info.damage_rects[i*4usize] = tile.x as u32;
-                info.damage_rects[i*4usize + 1usize] = tile.y as u32;
-                info.damage_rects[i*4usize + 2usize] = tile.right as u32;
-                info.damage_rects[i*4usize + 3usize] = tile.bottom as u32;
-            }
-            return region.count > 0usize;
-        }
+linear struct GpuFrame {
+    renderer: Offscreen,
+    swapchain: Swapchain,
+    display: usize = 0usize,
+    surface: usize = 0usize,
+    capture: bool = false,
+    capture_ready: bool = false,
+    retry_ms: i32 = 0i32,
+    paced_out: bool = false,
+    deferred: bool = false,
+    width: usize,
+    height: usize,
+    argb: Vec[u32],
+}
+
+impl GpuFrame {
+    fn new() -> GpuFrame {
+        return GpuFrame { renderer: Offscreen.new(), swapchain: Swapchain.new(), width: 0usize, height: 0usize, argb: Vec::[u32].new(), ..default };
+    }
+
+    fn dispose(own self) can(Alloc, Ffi) {
+        let GpuFrame { renderer, swapchain, argb, .. } = move self;
+        (move swapchain).dispose();
+        (move renderer).dispose();
+        (move argb).dispose();
+    }
+}
+
+fn render_surface_pixels[linear T](inout surf: Surface[T], inout target: GpuFrame, inout info: UiFrameInfo) -> bool can(Alloc, Ffi) {
+    if target.paced_out && !target.capture {
+        target.deferred = true;
         return false;
     }
-    if let Ok(buf) = surf.pixels() {
-        match target.push(move buf) {
-            Ok(_) => { surf.presented(); return true; },
-            Err(e) => {
-                let Unstored { item, reason: _ } = move e;
-                (move item).dispose();
+    if target.surface != 0usize {
+        let presented = surf.frame::[bool](|frame, inout engine, bytes| {
+            if target.capture {
+                return match trust(RawPtr) { target.swapchain.present(frame, inout engine, bytes, target.display, target.surface) } {
+                    Ok(_) => Ok(true), Err(_) => Err(UiError.Vulkan),
+                };
+            }
+            return match trust(RawPtr) { target.swapchain.try_present(frame, inout engine, bytes, target.display, target.surface) } {
+                Ok(ready) => Ok(ready),
+                Err(_) => Err(UiError.Vulkan),
+            };
+        });
+        if let Ok(ready) = presented {
+            if !ready {
+                // No submission, hence no new frame callback. Retry with bounded backoff.
+                target.retry_ms = min(16i32, max(2i32, target.retry_ms * 2i32));
                 return false;
-            },
+            }
+            if target.capture {
+                let ready = read_frame(inout surf, inout target, inout info, true);
+                target.capture_ready = ready;
+            }
+            surf.presented();
+            target.retry_ms = 0i32;
+            info.damage_count = 0u32;
+            return true;
         }
+        // Some compositors cannot import a swapchain. Keep rendering with
+        // Vulkan offscreen, using the same pending frame and input batch.
+        target.swapchain.reset();
+        target.surface = 0usize;
+        target.display = 0usize;
     }
+    let changed = read_frame(inout surf, inout target, inout info, false);
+    if target.capture { target.capture_ready = changed; }
+    return changed;
+}
+
+fn read_frame[linear T](inout surf: Surface[T], inout target: GpuFrame, inout info: UiFrameInfo, capture: bool) -> bool can(Alloc, Ffi) {
+    info.damage_count = 0u32;
+    let res = surf.frame::[Region](|frame, inout engine, bytes| {
+        let (w, h) = frame.viewport.physical(frame.scale) ?? return Err(UiError.Invalid);
+        if target.width != w || target.height != h {
+            // Keep the last complete frame until the replacement is ready.
+            var next = match Vec::[u32].filled(w * h, 0u32) {
+                Ok(v) => move v,
+                Err(_) => return Err(UiError.Native),
+            };
+            if let Err(_) = target.renderer.render_bgra_premul(frame, inout engine, bytes, next.as_mut_slice()) {
+                (move next).dispose();
+                return Err(UiError.Vulkan);
+            }
+            let old = replace::[Vec[u32]](inout target.argb, move next);
+            (move old).dispose();
+            target.width = w;
+            target.height = h;
+            return Ok(Region.new(true));
+        }
+        let region = if capture {
+            Region.new(true)
+        } else {
+            match damage_region(frame) {
+                Ok(r) => r,
+                Err(_) => return Err(UiError.Invalid),
+            }
+        };
+        if region.full || region.count > 0usize {
+            if let Err(_) = target.renderer.render_bgra_premul(frame, inout engine, bytes, target.argb.as_mut_slice()) {
+                return Err(UiError.Vulkan);
+            }
+        }
+        return Ok(region);
+    });
+    if let Ok(region) = res {
+        if capture { return true; }
+        target.retry_ms = 0i32;
+        surf.presented();
+        if region.full { return true; }
+        info.damage_count = region.count as u32;
+        for i in 0usize..region.count {
+            let tile = region.tile(i);
+            info.damage_rects[i*4usize] = tile.x as u32;
+            info.damage_rects[i*4usize + 1usize] = tile.y as u32;
+            info.damage_rects[i*4usize + 2usize] = tile.right as u32;
+            info.damage_rects[i*4usize + 3usize] = tile.bottom as u32;
+        }
+        return region.count > 0usize;
+    }
+    if capture { return false; }
+    target.retry_ms = if target.retry_ms == 0i32 { 32i32 } else { min(1024i32, target.retry_ms * 2i32) };
     return false;
 }
 
@@ -423,9 +506,10 @@ pub fn derpbird_ui_create(kind: u32, width: f32, height: f32, scale: f32) -> *mu
         chrome: move chrome,
         downloads: move downloads,
         devtools: move devtools,
-        pixels: LinearVec::[PixelBuffer].new(),
+        pixels: GpuFrame.new(),
         events: Vec::[PlatformEvent].new(),
         event_bytes: Vec::[u8].new(),
+        out_accessibility: StrBuf.new(),
         out_commands: StrBuf.new(),
         out_clipboard: StrBuf.new(),
         out_drag: StrBuf.new(),
@@ -450,7 +534,11 @@ pub fn derpbird_ui_push_json(ptr: *mut u8, kind: u32, data: *u8, len: usize) -> 
     let p = ptr as *mut UiHost;
     let slice = if len == 0usize { "" } else { slice_from_raw(data, len) };
     if (*p).chrome.len() > 0usize {
-        let now_ns = match monotonic() { Ok(t) => t.as_ns(), Err(_) => 0u64 };
+        let now_ns = if (*p).chrome.at[0].st.test_now_ns > 0u64 {
+            (*p).chrome.at[0].st.test_now_ns
+        } else {
+            match monotonic() { Ok(t) => t.as_ns(), Err(_) => 0u64 }
+        };
         if kind == PUSH_SNAPSHOT { (*p).chrome.at[0].st.apply_snapshot(slice, now_ns); }
         else if kind == PUSH_PROXY_STATE { (*p).chrome.at[0].st.apply_proxy_state(slice); }
         else if kind == PUSH_PAGE_SOURCES { (*p).chrome.at[0].st.apply_page_sources(slice); }
@@ -458,12 +546,15 @@ pub fn derpbird_ui_push_json(ptr: *mut u8, kind: u32, data: *u8, len: usize) -> 
         else if kind == PUSH_CREDENTIALS_REVEAL { (*p).chrome.at[0].st.apply_credentials_reveal(slice); }
         else if kind == PUSH_FOCUS_ADDRESS { (*p).chrome.at[0].st.want_focus_address = true; }
         else if kind == PUSH_FOCUS_FIND { (*p).chrome.at[0].st.want_focus_find = true; }
-        else if kind == PUSH_SHOW_DOWNLOADS { (*p).chrome.at[0].st.close_popovers(); (*p).chrome.at[0].st.panel = PANEL_DOWNLOADS; }
+        else if kind == PUSH_SHOW_DOWNLOADS { (*p).chrome.at[0].st.close_popovers(); (*p).chrome.at[0].st.panel = PANEL_DOWNLOADS; (*p).chrome.at[0].st.request_download_previews(); }
         else if kind == PUSH_ERROR { str_set(inout (*p).chrome.at[0].st.error_msg, slice); }
         else if kind == PUSH_NEW_TAB {
             (*p).chrome.at[0].st.address_text.clear();
             (*p).chrome.at[0].st.address_dirty = true;
             (*p).chrome.at[0].st.want_focus_address = true;
+        }
+        else if kind == PUSH_AUTOMATION_ACTIVITY {
+            (*p).chrome.at[0].st.apply_automation_activity(slice, now_ns);
         }
     } else if (*p).downloads.len() > 0usize {
         if kind == 0u32 || kind == 9u32 { (*p).downloads.at[0].st.push_snapshot(slice); }
@@ -473,8 +564,16 @@ pub fn derpbird_ui_push_json(ptr: *mut u8, kind: u32, data: *u8, len: usize) -> 
         else if kind == PUSH_DT_SOURCE { (*p).devtools.at[0].st.apply_source_result(slice); }
         else if kind == PUSH_DT_RESPONSE { (*p).devtools.at[0].st.apply_response_result(slice); }
         else if kind == PUSH_DT_EVAL { (*p).devtools.at[0].st.apply_eval_result(slice); }
+        else if kind == PUSH_DT_COMPLETIONS { (*p).devtools.at[0].st.apply_completions(slice); }
     }
     return 0i32;
+}
+
+@export("C")
+pub fn derpbird_ui_remove_image(ptr: *mut u8, key: u64) can(Alloc, RawPtr) {
+    if ptr_is_null(ptr) { return; }
+    let p = ptr as *mut UiHost;
+    if (*p).chrome.len() > 0usize { (*p).chrome.at[0].st.icons.remove_dynamic(key); }
 }
 
 @export("C")
@@ -506,7 +605,20 @@ pub fn derpbird_ui_resize(ptr: *mut u8, w: f32, h: f32, scale: f32) can(Alloc, R
 pub fn derpbird_ui_pointer_move(ptr: *mut u8, x: f32, y: f32, mods: u32) can(Alloc, RawPtr) {
     if ptr_is_null(ptr) { return; }
     let p = ptr as *mut UiHost;
-    (*p).push_event(PlatformEvent.PointerMotion(Point { x: x, y: y }, unpack_mods(mods)));
+    // The host drains drag events immediately. Only consecutive hover
+    // positions can accumulate while waiting for the compositor.
+    let motion = PlatformEvent.PointerMotion(Point { x: x, y: y }, unpack_mods(mods));
+    let n = (*p).events.len();
+    if n > 0usize {
+        match (*p).events.as_slice()[n - 1usize] {
+            PointerMotion(_, _) => {
+                let _ = (*p).events.set(n - 1usize, motion);
+                return;
+            },
+            _ => {},
+        }
+    }
+    (*p).push_event(motion);
 }
 
 @export("C")
@@ -528,6 +640,11 @@ pub fn derpbird_ui_pointer_wheel(ptr: *mut u8, x: f32, y: f32, dx: f32, dy: f32,
     if ptr_is_null(ptr) { return; }
     let p = ptr as *mut UiHost;
     (*p).push_event(PlatformEvent.PointerWheel(Point { x: x, y: y }, Point { x: dx, y: dy }, unpack_mods(mods)));
+}
+
+@export("C")
+pub fn derpbird_ui_editor_shortcut(evdev: u32, keysym: u32, mods: u32) -> u32 {
+    return editor_shortcut(evdev, keysym, unpack_mods(mods));
 }
 
 @export("C")
@@ -597,14 +714,60 @@ pub fn derpbird_ui_update(ptr: *mut u8) -> u8 can(Alloc, Ffi, Block, RawPtr) {
     return (*(ptr as *mut UiHost)).update();
 }
 
+// Keep processing input and commands while the compositor owns the frame.
+// 0 = idle or timer retry, 1 = submitted, 2 = waiting for frame callback.
+@export("C")
+pub fn derpbird_ui_update_paced(ptr: *mut u8, waiting: u8) -> u8 can(Alloc, Ffi, Block, RawPtr) {
+    if ptr_is_null(ptr) { return 0u8; }
+    let p = ptr as *mut UiHost;
+    (*p).pixels.paced_out = waiting != 0u8;
+    (*p).pixels.deferred = false;
+    let result = (*p).update();
+    (*p).pixels.paced_out = false;
+    return if (*p).pixels.deferred { 2u8 } else { result };
+}
+
+// The host owns both Wayland objects and must detach before destroying them.
+@export("C")
+pub fn derpbird_ui_wayland(ptr: *mut u8, display: usize, surface: usize) can(Alloc, Ffi, RawPtr) {
+    if ptr_is_null(ptr) { return; }
+    let p = ptr as *mut UiHost;
+    if (*p).pixels.display == display && (*p).pixels.surface == surface { return; }
+    (*p).pixels.swapchain.reset();
+    (*p).pixels.display = display;
+    (*p).pixels.surface = surface;
+    (*p).push_event(PlatformEvent.RedrawRequested);
+}
+
+@export("C")
+pub fn derpbird_ui_direct(ptr: *mut u8) -> u8 can(RawPtr) {
+    if ptr_is_null(ptr) { return 0u8; }
+    return if (*(ptr as *mut UiHost)).pixels.surface != 0usize { 1u8 } else { 0u8 };
+}
+
+@export("C")
+pub fn derpbird_ui_request_capture(ptr: *mut u8) can(Alloc, RawPtr) {
+    if ptr_is_null(ptr) { return; }
+    let p = ptr as *mut UiHost;
+    (*p).pixels.capture_ready = false;
+    (*p).pixels.capture = true;
+    (*p).push_event(PlatformEvent.RedrawRequested);
+}
+
+@export("C")
+pub fn derpbird_ui_capture_ready(ptr: *mut u8) -> u8 can(RawPtr) {
+    if ptr_is_null(ptr) { return 0u8; }
+    return if (*(ptr as *mut UiHost)).pixels.capture_ready { 1u8 } else { 0u8 };
+}
+
 @export("C")
 pub fn derpbird_ui_pixels(ptr: *mut u8, out_w: *mut u32, out_h: *mut u32) -> *u32 can(RawPtr) {
     if ptr_is_null(ptr) { return null_mut::[u32]() as *u32; }
     let p = ptr as *mut UiHost;
-    if (*p).pixels.len() > 0usize {
-        if !ptr_is_null(out_w as *mut u8) { *out_w = (*p).pixels.at[0].width as u32; }
-        if !ptr_is_null(out_h as *mut u8) { *out_h = (*p).pixels.at[0].height as u32; }
-        return (*p).pixels.at[0].argb.as_ptr();
+    if (*p).pixels.width > 0usize {
+        if !ptr_is_null(out_w as *mut u8) { *out_w = (*p).pixels.width as u32; }
+        if !ptr_is_null(out_h as *mut u8) { *out_h = (*p).pixels.height as u32; }
+        return (*p).pixels.argb.as_ptr();
     }
     if !ptr_is_null(out_w as *mut u8) { *out_w = 0u32; }
     if !ptr_is_null(out_h as *mut u8) { *out_h = 0u32; }
@@ -615,6 +778,32 @@ pub fn derpbird_ui_pixels(ptr: *mut u8, out_w: *mut u32, out_h: *mut u32) -> *u3
 pub fn derpbird_ui_info(ptr: *mut u8, out: *mut UiFrameInfo) can(RawPtr) {
     if ptr_is_null(ptr) || ptr_is_null(out as *mut u8) { return; }
     *out = (*(ptr as *mut UiHost)).info;
+}
+
+@export("C")
+pub fn derpbird_ui_accessibility(ptr: *mut u8, out_len: *mut usize) -> *u8 can(Alloc, RawPtr) {
+    let empty = null_mut::[u8]() as *u8;
+    if ptr_is_null(ptr) || ptr_is_null(out_len as *mut u8) { return empty; }
+    *out_len = 0usize;
+    let p = ptr as *mut UiHost;
+    if (*p).chrome.len() == 0usize { return empty; }
+    (*p).out_accessibility.clear();
+    if let Ok(snapshot) = (*p).chrome.at[0].surf.snapshot("Browser controls") {
+        defer (move snapshot).dispose();
+        var ok = false;
+        snapshot.with_snapshot(|scene| { ok = serialize_accessibility_json(scene, inout (*p).out_accessibility) == Ok(()); });
+        if !ok { return empty; }
+    }
+    let bytes = (*p).out_accessibility.as_slice();
+    *out_len = bytes.len();
+    return if bytes.is_empty() { empty } else { raw_ptr(bytes[0]) };
+}
+
+@export("C")
+pub fn derpbird_ui_accessible_action(ptr: *mut u8, target: u64, focus: u8) can(Alloc, RawPtr) {
+    if ptr_is_null(ptr) || target == 0u64 { return; }
+    let p = ptr as *mut UiHost;
+    (*p).push_event(if focus != 0u8 { PlatformEvent.FocusNode(target) } else { PlatformEvent.ActivateNode(target) });
 }
 
 @export("C")
@@ -672,6 +861,28 @@ fn check_address_selection(ptr: *mut u8, compact: bool, url: Slice[u8]) can(Allo
         assert(req.enabled && req.anchor_byte==0usize && req.cursor_byte==req.surrounding_text.len());
         assert(req.cursor_byte==url.len());
     });
+}
+
+@test
+fn frame_callback_keeps_latest_hover_and_pending_damage() can(Alloc, Ffi, Block, Panic) {
+    trust(RawPtr) {
+        let ptr = derpbird_ui_create(UI_KIND_CHROME, 960.0f32, 640.0f32, 1.0f32);
+        assert(!ptr_is_null(ptr));
+        defer derpbird_ui_destroy(ptr);
+        let host = ptr as *mut UiHost;
+        assert(derpbird_ui_update_paced(ptr, 1u8) == 2u8);
+        for i in 0usize..100usize { derpbird_ui_pointer_move(ptr, i as f32, 50.0f32, 0u32); }
+        assert((*host).events.len() == 1usize);
+        match (*host).events.as_slice()[0] {
+            PointerMotion(point, _) => assert(point.x == 99.0f32),
+            _ => assert(false),
+        }
+        derpbird_ui_pointer_leave(ptr);
+        derpbird_ui_pointer_move(ptr, 120.0f32, 60.0f32, 0u32);
+        assert((*host).events.len() == 3usize);
+        assert(derpbird_ui_update_paced(ptr, 1u8) == 2u8);
+        assert(derpbird_ui_update_paced(ptr, 0u8) == 1u8);
+    }
 }
 
 @test
@@ -957,8 +1168,9 @@ fn smoke_menu_submenu_and_scroll() can(Alloc, Ffi, Block, Panic) {
         let _ = derpbird_ui_update(ptr);
         assert((*h).chrome.at[0].st.panel == 3u8); // stays open on release!
 
-        // 9. Click OUTSIDE menu (over tabs sidebar at x=90, y=220) -> closes with 120ms exit animation!
-        derpbird_ui_pointer_button(ptr, 90.0f32, 220.0f32, 0u32, 1u8, 0u32);
+        // A click directly below the menu is outside, even in its own column.
+        let panel = (*h).chrome.at[0].surf.bounds((*h).chrome.at[0].st.t.layer_panel.id()) ?? panic("proxy menu");
+        derpbird_ui_pointer_button(ptr, panel.x + 30.0f32, panel.y + panel.height + 30.0f32, 0u32, 1u8, 0u32);
         let _ = derpbird_ui_update(ptr);
         assert((*h).chrome.at[0].st.panel == 0u8);
         assert((*h).chrome.at[0].st.exiting_panel == 3u8);
@@ -1200,12 +1412,12 @@ fn smoke_wrap_tabs_overflow_and_keyboard_focus() can(Alloc, Ffi, Block, Panic) {
         let r0 = (*h2).chrome.at[0].st.tabs.at[0].rect;
         let r1 = (*h2).chrome.at[0].st.tabs.at[1].rect;
         let r2 = (*h2).chrome.at[0].st.tabs.at[2].rect;
-        let pw = (*h2).pixels.at[0].width;
+        let pw = (*h2).pixels.width;
         let sx = (150.0f32 * 1.6f32) as usize;
         let sy0 = ((r0.y + 4.0f32) * 1.6f32) as usize;
         let sy1 = ((r1.y + 4.0f32) * 1.6f32) as usize;
-        let rest0 = (*h2).pixels.at[0].argb.as_slice()[sy0 * pw + sx];
-        let rest1 = (*h2).pixels.at[0].argb.as_slice()[sy1 * pw + sx];
+        let rest0 = (*h2).pixels.argb.as_slice()[sy0 * pw + sx];
+        let rest1 = (*h2).pixels.argb.as_slice()[sy1 * pw + sx];
 
         // Hover t0 and advance 200ms via synthetic timestamps so hover fades IN cleanly
         var ts_ns: u64 = match monotonic() { Ok(t) => t.as_ns() + 1000000000u64, Err(_) => 1000000000u64 };
@@ -1227,7 +1439,7 @@ fn smoke_wrap_tabs_overflow_and_keyboard_focus() can(Alloc, Ffi, Block, Panic) {
             }
         }
         assert(partial_hover);
-        let lit0 = (*h2).pixels.at[0].argb.as_slice()[sy0 * pw + sx];
+        let lit0 = (*h2).pixels.argb.as_slice()[sy0 * pw + sx];
         assert(lit0 != rest0);
 
         // Move off t0 -> t1 -> t2 -> pointer leave, then advance >200ms so fade-out completes cleanly
@@ -1246,12 +1458,162 @@ fn smoke_wrap_tabs_overflow_and_keyboard_focus() can(Alloc, Ffi, Block, Panic) {
             ts_ns = ts_ns + 20000000u64;
             let _ = step_chrome(inout (*h2).chrome.at[0], tick_ev[..], "", Instant.at_ns(ts_ns), inout (*h2).pixels, inout (*h2).info, inout (*h2).out_clipboard, inout (*h2).out_drag, inout (*h2).out_commands);
         }
-        let after0 = (*h2).pixels.at[0].argb.as_slice()[sy0 * pw + sx];
-        let after1 = (*h2).pixels.at[0].argb.as_slice()[sy1 * pw + sx];
+        let after0 = (*h2).pixels.argb.as_slice()[sy0 * pw + sx];
+        let after1 = (*h2).pixels.argb.as_slice()[sy1 * pw + sx];
         assert(after0 == rest0);
         assert(after1 == rest1);
         derpbird_ui_destroy(ptr2);
 
         derpbird_ui_destroy(ptr);
+    }
+}
+
+@test fn automation_activity_overlay_gpu_and_semantics() can(Alloc, Ffi, Block, Panic) {
+    trust(RawPtr) {
+        assert(PUSH_AUTOMATION_ACTIVITY == 19u32);
+        let ptr = derpbird_ui_create(UI_KIND_CHROME, 1000.0f32, 700.0f32, 1.0f32);
+        assert(!ptr_is_null(ptr));
+        let h = ptr as *mut UiHost;
+
+        let snap1 = "{\"version\":1,\"revision\":1,\"activeTabId\":\"t1\",\"preferences\":{\"layout\":\"vertical\",\"theme\":\"dark\",\"sidebarWidth\":200,\"chromeLayout\":{\"preset\":\"sidebar\",\"side\":\"left\",\"address\":\"top\",\"autoHide\":false}},\"tabs\":[{\"id\":\"t1\",\"url\":\"https://example.com\",\"title\":\"One\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false},{\"id\":\"t2\",\"url\":\"https://example.org\",\"title\":\"Two\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false}]}";
+        assert(derpbird_ui_push_json(ptr, PUSH_SNAPSHOT, raw_ptr(snap1[0]), snap1.len()) == 0i32);
+        assert(derpbird_ui_update(ptr) == 1u8);
+
+        let tick_ev = [PlatformEvent.TimerDue];
+        var ts_ns: u64 = match monotonic() { Ok(t) => t.as_ns() + 1000000000u64, Err(_) => 10000000000u64 };
+        (*h).chrome.at[0].st.test_now_ns = ts_ns;
+
+        // 1. Click with point, viewport, zoom=1.5 -> GPU pixels drawn, pointer-transparent
+        let click_msg = "{\"type\":\"automation.activity\",\"tabId\":\"t1\",\"kind\":\"click\",\"point\":{\"x\":100,\"y\":80},\"viewport\":{\"x\":200,\"y\":40,\"width\":800,\"height\":660},\"zoom\":1.5}";
+        assert(derpbird_ui_push_json(ptr, PUSH_AUTOMATION_ACTIVITY, raw_ptr(click_msg[0]), click_msg.len()) == 0i32);
+        let _ = step_chrome(inout (*h).chrome.at[0], tick_ev[..], "", Instant.at_ns(ts_ns), inout (*h).pixels, inout (*h).info, inout (*h).out_clipboard, inout (*h).out_drag, inout (*h).out_commands);
+        assert((*h).info.overlay_count == 0u32);
+        assert((*h).info.capture_input == 0u8);
+        assert((*h).info.animating == 1u8);
+        assert((*h).chrome.at[0].st.activity_overlays.len() == 1usize);
+        assert((*h).chrome.at[0].st.activity_overlays.at[0].active);
+        assert((*h).chrome.at[0].st.activity_overlays.at[0].visible);
+
+        // Check rendered pixels inside viewport at zoomed arrow tip (200 + 150, 40 + 120) = (350, 160)
+        // and badge around (350 + 26, 160 + 33) = (376, 193)
+        let pw = (*h).pixels.width;
+        let arrow_px = (*h).pixels.argb.as_slice()[168usize * pw + 354usize];
+        let badge_px = (*h).pixels.argb.as_slice()[205usize * pw + 390usize];
+        let empty_px = (*h).pixels.argb.as_slice()[500usize * pw + 900usize];
+        assert(arrow_px != 0u32);
+        assert(badge_px != 0u32);
+        assert(empty_px == 0u32);
+
+        // At +700ms (past 650ms click ripple, before 1100ms fade): stops continuous animation, sleeps until 1100ms
+        ts_ns = ts_ns + 700000000u64;
+        (*h).chrome.at[0].st.test_now_ns = ts_ns;
+        let _ = step_chrome(inout (*h).chrome.at[0], tick_ev[..], "", Instant.at_ns(ts_ns), inout (*h).pixels, inout (*h).info, inout (*h).out_clipboard, inout (*h).out_drag, inout (*h).out_commands);
+        assert((*h).info.animating == 0u8);
+        assert((*h).info.next_timer_ms >= 350i32 && (*h).info.next_timer_ms <= 410i32);
+
+        // Keepalive at +900ms extends lifetime
+        ts_ns = ts_ns + 200000000u64;
+        (*h).chrome.at[0].st.test_now_ns = ts_ns;
+        let ka_msg = "{\"type\":\"automation.activity\",\"tabId\":\"t1\",\"kind\":\"keepalive\"}";
+        assert(derpbird_ui_push_json(ptr, PUSH_AUTOMATION_ACTIVITY, raw_ptr(ka_msg[0]), ka_msg.len()) == 0i32);
+        ts_ns = ts_ns + 800000000u64; // 1700ms since start, 800ms since keepalive -> still visible!
+        (*h).chrome.at[0].st.test_now_ns = ts_ns;
+        let _ = step_chrome(inout (*h).chrome.at[0], tick_ev[..], "", Instant.at_ns(ts_ns), inout (*h).pixels, inout (*h).info, inout (*h).out_clipboard, inout (*h).out_drag, inout (*h).out_commands);
+        assert((*h).chrome.at[0].st.activity_overlays.at[0].active);
+        assert((*h).chrome.at[0].st.activity_overlays.at[0].visible);
+        assert((*h).info.animating == 0u8);
+
+        // At +1250ms since keepalive -> fading out
+        ts_ns = ts_ns + 450000000u64;
+        (*h).chrome.at[0].st.test_now_ns = ts_ns;
+        let _ = step_chrome(inout (*h).chrome.at[0], tick_ev[..], "", Instant.at_ns(ts_ns), inout (*h).pixels, inout (*h).info, inout (*h).out_clipboard, inout (*h).out_drag, inout (*h).out_commands);
+        assert((*h).info.animating == 1u8);
+
+        // At +1450ms since keepalive -> hidden and cleared
+        ts_ns = ts_ns + 200000000u64;
+        (*h).chrome.at[0].st.test_now_ns = ts_ns;
+        let _ = step_chrome(inout (*h).chrome.at[0], tick_ev[..], "", Instant.at_ns(ts_ns), inout (*h).pixels, inout (*h).info, inout (*h).out_clipboard, inout (*h).out_drag, inout (*h).out_commands);
+        assert(!(*h).chrome.at[0].st.activity_overlays.at[0].active);
+        assert(!(*h).chrome.at[0].st.activity_overlays.at[0].visible);
+        assert((*h).info.animating == 0u8);
+        assert((*h).pixels.argb.as_slice()[168usize * pw + 354usize] == 0u32);
+        assert((*h).pixels.argb.as_slice()[205usize * pw + 390usize] == 0u32);
+
+        // 2. Evaluate + end before 300ms -> never flashes
+        let eval_msg = "{\"type\":\"automation.activity\",\"tabId\":\"t1\",\"kind\":\"evaluate\",\"viewport\":{\"x\":200,\"y\":40,\"width\":800,\"height\":660},\"zoom\":1.0}";
+        let end_msg = "{\"type\":\"automation.activity\",\"tabId\":\"t1\",\"kind\":\"end\"}";
+        assert(derpbird_ui_push_json(ptr, PUSH_AUTOMATION_ACTIVITY, raw_ptr(eval_msg[0]), eval_msg.len()) == 0i32);
+        let _ = step_chrome(inout (*h).chrome.at[0], tick_ev[..], "", Instant.at_ns(ts_ns), inout (*h).pixels, inout (*h).info, inout (*h).out_clipboard, inout (*h).out_drag, inout (*h).out_commands);
+        assert((*h).chrome.at[0].st.activity_overlays.at[0].active);
+        assert(!(*h).chrome.at[0].st.activity_overlays.at[0].visible);
+        assert((*h).info.animating == 0u8);
+        assert((*h).info.next_timer_ms >= 250i32 && (*h).info.next_timer_ms <= 310i32);
+        ts_ns = ts_ns + 150000000u64;
+        (*h).chrome.at[0].st.test_now_ns = ts_ns;
+        assert(derpbird_ui_push_json(ptr, PUSH_AUTOMATION_ACTIVITY, raw_ptr(end_msg[0]), end_msg.len()) == 0i32);
+        let _ = step_chrome(inout (*h).chrome.at[0], tick_ev[..], "", Instant.at_ns(ts_ns), inout (*h).pixels, inout (*h).info, inout (*h).out_clipboard, inout (*h).out_drag, inout (*h).out_commands);
+        assert(!(*h).chrome.at[0].st.activity_overlays.at[0].active);
+        assert(!(*h).chrome.at[0].st.activity_overlays.at[0].visible);
+
+        // 3. Evaluate + end after 300ms -> becomes visible, then end accelerates fade to 50ms + 300ms
+        assert(derpbird_ui_push_json(ptr, PUSH_AUTOMATION_ACTIVITY, raw_ptr(eval_msg[0]), eval_msg.len()) == 0i32);
+        ts_ns = ts_ns + 320000000u64;
+        (*h).chrome.at[0].st.test_now_ns = ts_ns;
+        let _ = step_chrome(inout (*h).chrome.at[0], tick_ev[..], "", Instant.at_ns(ts_ns), inout (*h).pixels, inout (*h).info, inout (*h).out_clipboard, inout (*h).out_drag, inout (*h).out_commands);
+        assert((*h).chrome.at[0].st.activity_overlays.at[0].visible);
+        ts_ns = ts_ns + 80000000u64;
+        (*h).chrome.at[0].st.test_now_ns = ts_ns;
+        assert(derpbird_ui_push_json(ptr, PUSH_AUTOMATION_ACTIVITY, raw_ptr(end_msg[0]), end_msg.len()) == 0i32);
+        let _ = step_chrome(inout (*h).chrome.at[0], tick_ev[..], "", Instant.at_ns(ts_ns), inout (*h).pixels, inout (*h).info, inout (*h).out_clipboard, inout (*h).out_drag, inout (*h).out_commands);
+        assert((*h).info.next_timer_ms >= 1i32 && (*h).info.next_timer_ms <= 55i32);
+        ts_ns = ts_ns + 60000000u64; // age = 1110ms -> fading
+        (*h).chrome.at[0].st.test_now_ns = ts_ns;
+        let _ = step_chrome(inout (*h).chrome.at[0], tick_ev[..], "", Instant.at_ns(ts_ns), inout (*h).pixels, inout (*h).info, inout (*h).out_clipboard, inout (*h).out_drag, inout (*h).out_commands);
+        assert((*h).info.animating == 1u8);
+        ts_ns = ts_ns + 300000000u64; // age = 1410ms -> hidden
+        (*h).chrome.at[0].st.test_now_ns = ts_ns;
+        let _ = step_chrome(inout (*h).chrome.at[0], tick_ev[..], "", Instant.at_ns(ts_ns), inout (*h).pixels, inout (*h).info, inout (*h).out_clipboard, inout (*h).out_drag, inout (*h).out_commands);
+        assert(!(*h).chrome.at[0].st.activity_overlays.at[0].active);
+
+        // 4. Drag preserves explicit `from` even when previously hidden, animates 300ms
+        let drag_msg = "{\"type\":\"automation.activity\",\"tabId\":\"t1\",\"kind\":\"drag\",\"from\":{\"x\":20,\"y\":20},\"point\":{\"x\":220,\"y\":120},\"viewport\":{\"x\":200,\"y\":40,\"width\":800,\"height\":660},\"zoom\":1.0}";
+        assert(derpbird_ui_push_json(ptr, PUSH_AUTOMATION_ACTIVITY, raw_ptr(drag_msg[0]), drag_msg.len()) == 0i32);
+        assert((*h).chrome.at[0].st.activity_overlays.at[0].from_x == 20.0f32);
+        assert((*h).chrome.at[0].st.activity_overlays.at[0].point_x == 220.0f32);
+        ts_ns = ts_ns + 150000000u64;
+        (*h).chrome.at[0].st.test_now_ns = ts_ns;
+        let _ = step_chrome(inout (*h).chrome.at[0], tick_ev[..], "", Instant.at_ns(ts_ns), inout (*h).pixels, inout (*h).info, inout (*h).out_clipboard, inout (*h).out_drag, inout (*h).out_commands);
+        assert((*h).info.animating == 1u8);
+        ts_ns = ts_ns + 200000000u64; // 350ms -> glide done
+        (*h).chrome.at[0].st.test_now_ns = ts_ns;
+        let _ = step_chrome(inout (*h).chrome.at[0], tick_ev[..], "", Instant.at_ns(ts_ns), inout (*h).pixels, inout (*h).info, inout (*h).out_clipboard, inout (*h).out_drag, inout (*h).out_commands);
+        assert((*h).info.animating == 0u8);
+
+        // 5. Type with field + zoom=2.0 renders focus ring at scaled border
+        ts_ns = ts_ns + 50000000u64;
+        (*h).chrome.at[0].st.test_now_ns = ts_ns;
+        let type_msg = "{\"type\":\"automation.activity\",\"tabId\":\"t1\",\"kind\":\"type\",\"field\":{\"x\":50,\"y\":60,\"width\":100,\"height\":20},\"viewport\":{\"x\":200,\"y\":40,\"width\":800,\"height\":660},\"zoom\":2.0}";
+        assert(derpbird_ui_push_json(ptr, PUSH_AUTOMATION_ACTIVITY, raw_ptr(type_msg[0]), type_msg.len()) == 0i32);
+        assert(step_chrome(inout (*h).chrome.at[0], tick_ev[..], "", Instant.at_ns(ts_ns), inout (*h).pixels, inout (*h).info, inout (*h).out_clipboard, inout (*h).out_drag, inout (*h).out_commands));
+        // Field scaled: x = 200 + 50*2 - 2 = 298, y = 40 + 60*2 - 2 = 158, w = 204, h = 44
+        let ring_px = (*h).pixels.argb.as_slice()[158usize * pw + 350usize];
+        assert(ring_px != 0u32);
+
+        // 6. Switching active tab away from t1 hides t1's overlay
+        let snap2 = "{\"version\":1,\"revision\":2,\"activeTabId\":\"t2\",\"preferences\":{\"layout\":\"vertical\",\"theme\":\"dark\",\"sidebarWidth\":200,\"chromeLayout\":{\"preset\":\"sidebar\",\"side\":\"left\",\"address\":\"top\",\"autoHide\":false}},\"tabs\":[{\"id\":\"t1\",\"url\":\"https://example.com\",\"title\":\"One\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false},{\"id\":\"t2\",\"url\":\"https://example.org\",\"title\":\"Two\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false}]}";
+        assert(derpbird_ui_push_json(ptr, PUSH_SNAPSHOT, raw_ptr(snap2[0]), snap2.len()) == 0i32);
+        assert(!(*h).chrome.at[0].st.activity_overlays.at[0].active);
+        assert(!(*h).chrome.at[0].st.activity_overlays.at[0].visible);
+
+        derpbird_ui_destroy(ptr);
+
+        // 7. Real-clock C-ABI smoke check (kind 19 + derpbird_ui_update)
+        let ptr_rt = derpbird_ui_create(UI_KIND_CHROME, 800.0f32, 600.0f32, 1.0f32);
+        assert(!ptr_is_null(ptr_rt));
+        assert(derpbird_ui_push_json(ptr_rt, PUSH_SNAPSHOT, raw_ptr(snap1[0]), snap1.len()) == 0i32);
+        assert(derpbird_ui_update(ptr_rt) == 1u8);
+        assert(derpbird_ui_push_json(ptr_rt, PUSH_AUTOMATION_ACTIVITY, raw_ptr(click_msg[0]), click_msg.len()) == 0i32);
+        assert(derpbird_ui_update(ptr_rt) == 1u8);
+        derpbird_ui_destroy(ptr_rt);
     }
 }

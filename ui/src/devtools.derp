@@ -25,6 +25,7 @@ pub const PUSH_DT_SOURCE: u32 = 2u32;
 pub const PUSH_DT_RESPONSE: u32 = 3u32;
 pub const PUSH_DT_EVAL: u32 = 4u32;
 pub const PUSH_DT_PREVIEW: u32 = 5u32;
+pub const PUSH_DT_COMPLETIONS: u32 = 6u32;
 
 pub const PANEL_ELEMENTS: u8 = 0u8;
 pub const PANEL_CONSOLE: u8 = 1u8;
@@ -126,60 +127,42 @@ fn push_i64_dec(inout out: StrBuf, v: i64) can(Alloc) {
     }
 }
 
+@derive(std.core.dispose.Dispose)
 pub linear struct KeyVal {
     pub key: StrBuf,
     pub val: StrBuf,
 }
-impl KeyVal {
-    pub fn dispose(own self) can(Alloc) {
-        let KeyVal { key, val } = move self;
-        (move key).dispose();
-        (move val).dispose();
-    }
-}
 
+@derive(std.core.dispose.Dispose)
 pub linear struct DomRow {
     pub id: StrBuf,
     pub depth: u32,
     pub text: StrBuf,
     pub target: Target,
 }
-impl DomRow {
-    pub fn dispose(own self) can(Alloc) {
-        let DomRow { id, depth: _, text, target: _ } = move self;
-        (move id).dispose();
-        (move text).dispose();
-    }
-}
 
+@derive(std.core.dispose.Dispose)
 pub linear struct SourceItem {
     pub id: StrBuf,
     pub name: StrBuf,
     pub text: StrBuf,
     pub target: Target,
 }
-impl SourceItem {
-    pub fn dispose(own self) can(Alloc) {
-        let SourceItem { id, name, text, target: _ } = move self;
-        (move id).dispose();
-        (move name).dispose();
-        (move text).dispose();
-    }
+
+@derive(std.core.dispose.Dispose)
+pub linear struct Proposal {
+    pub name: StrBuf,
+    pub target: Target,
 }
 
+@derive(std.core.dispose.Dispose)
 pub linear struct ConsoleMsg {
     pub level: u8,
     pub text: StrBuf,
     pub source: StrBuf,
 }
-impl ConsoleMsg {
-    pub fn dispose(own self) can(Alloc) {
-        let ConsoleMsg { level: _, text, source } = move self;
-        (move text).dispose();
-        (move source).dispose();
-    }
-}
 
+@derive(std.core.dispose.Dispose)
 pub linear struct RequestItem {
     pub id: StrBuf,
     pub url: StrBuf,
@@ -199,25 +182,8 @@ pub linear struct RequestItem {
     pub req_headers: LinearVec[KeyVal],
     pub target: Target,
 }
-impl RequestItem {
-    pub fn dispose(own self) can(Alloc) {
-        let RequestItem {
-            id, url, method, rtype, initiator, payload, content_type,
-            status: _, bytes: _, captured_bytes: _, start: _, duration: _,
-            complete: _, failed: _, headers, req_headers, target: _
-        } = move self;
-        (move id).dispose();
-        (move url).dispose();
-        (move method).dispose();
-        (move rtype).dispose();
-        (move initiator).dispose();
-        (move payload).dispose();
-        (move content_type).dispose();
-        (move headers).dispose();
-        (move req_headers).dispose();
-    }
-}
 
+@derive(std.core.dispose.Dispose)
 pub linear struct JsonRow {
     pub id: i64,
     pub parent: i64,
@@ -230,22 +196,10 @@ pub linear struct JsonRow {
     pub end_idx: usize,
     pub target: Target,
 }
-impl JsonRow {
-    pub fn dispose(own self) can(Alloc) {
-        let JsonRow { id: _, parent: _, depth: _, key, value, branch: _, is_string: _, expanded: _, end_idx: _, target: _ } = move self;
-        (move key).dispose();
-        (move value).dispose();
-    }
-}
 
+@derive(std.core.dispose.Dispose)
 pub linear struct LineItem {
     pub text: StrBuf,
-}
-impl LineItem {
-    pub fn dispose(own self) can(Alloc) {
-        let LineItem { text } = move self;
-        (move text).dispose();
-    }
 }
 
 pub struct DtTargets {
@@ -343,6 +297,7 @@ fn make_dt_targets() -> Result[DtTargets, UiError] {
     });
 }
 
+@derive(std.core.dispose.Dispose)
 pub linear struct DevToolsState {
     pub width: f32,
     pub height: f32,
@@ -367,6 +322,10 @@ pub linear struct DevToolsState {
     pub console_filter: StrBuf,
     pub console_expr: StrBuf,
     pub evaluating: bool,
+    pub proposals: LinearVec[Proposal],
+    pub choice: usize,
+    pub prefix_len: usize,
+    pub awaiting_matches: bool,
 
     pub sources: LinearVec[SourceItem],
     pub selected_source_idx: usize,
@@ -434,6 +393,7 @@ impl DevToolsState {
             console_filter: StrBuf.new(),
             console_expr: StrBuf.new(),
             evaluating: false,
+            proposals: LinearVec::[Proposal].new(), choice: 0usize, prefix_len: 0usize, awaiting_matches: false,
 
             sources: LinearVec::[SourceItem].new(),
             selected_source_idx: 0usize,
@@ -473,46 +433,6 @@ impl DevToolsState {
 
             want_focus_search: false,
         });
-    }
-
-    pub fn dispose(own self) can(Alloc) {
-        let DevToolsState {
-            width: _, height: _, dark: _, icons, t: _, commands,
-            panel: _, dock: _, has_dock: _, picking: _, dock_menu_open: _, error_msg,
-            elements, selected_elem_idx: _, selected_node_id, selected_styles,
-            messages, console_filter, console_expr, evaluating: _,
-            sources, selected_source_idx: _, source_query, source_loading: _, source_error, source_lines,
-            requests, filtered_indices, net_filter, net_type: _, net_sort: _, net_desc: _,
-            total_time: _, transferred: _, paged_preview_enabled: _,
-            has_selected_req: _, selected_req_id, detail_tab: _, resp_loading: _, resp_error,
-            resp_body, resp_bytes: _, resp_is_image: _, resp_img_key: _, resp_img_w: _, resp_img_h: _,
-            resp_img_mime, resp_json, resp_raw, resp_query, resp_sensitive: _, resp_matches, resp_match_idx: _,
-            want_focus_search: _
-        } = move self;
-        (move icons).dispose();
-        (move commands).dispose();
-        (move error_msg).dispose();
-        (move elements).dispose();
-        (move selected_node_id).dispose();
-        (move selected_styles).dispose();
-        (move messages).dispose();
-        (move console_filter).dispose();
-        (move console_expr).dispose();
-        (move sources).dispose();
-        (move source_query).dispose();
-        (move source_error).dispose();
-        (move source_lines).dispose();
-        (move requests).dispose();
-        (move filtered_indices).dispose();
-        (move net_filter).dispose();
-        (move selected_req_id).dispose();
-        (move resp_error).dispose();
-        (move resp_body).dispose();
-        (move resp_img_mime).dispose();
-        (move resp_json).dispose();
-        (move resp_raw).dispose();
-        (move resp_query).dispose();
-        (move resp_matches).dispose();
     }
 
     pub fn emit_simple(inout self, ty: Slice[u8]) can(Alloc) {
@@ -691,6 +611,36 @@ impl DevToolsState {
                         break;
                     }
                 }
+            }
+        }
+    }
+
+    pub fn dismiss_matches(inout self) can(Alloc) {
+        self.proposals.clear();
+        self.choice = 0usize;
+        self.awaiting_matches = false;
+    }
+
+    pub fn apply_completions(inout self, json: Slice[u8]) can(Alloc) {
+        if !self.awaiting_matches || self.panel != PANEL_CONSOLE { return; }
+        let doc = match JsonDoc.parse(json) { Ok(d) => move d, Err(_) => return };
+        defer (move doc).dispose();
+        let root = doc.root();
+        let query = doc.obj_get_str(root, "query") ?? return;
+        if !str_eq(query, self.console_expr.as_slice()) { return; }
+        self.dismiss_matches();
+        let prefix = doc.obj_get_str(root, "prefix") ?? return;
+        if prefix.len() > query.len() { return; }
+        self.prefix_len = prefix.len();
+        let items = doc.obj_get(root, "items") ?? return;
+        for i in 0usize..doc.array_len(items) {
+            let item = doc.array_get(items, i) ?? continue;
+            let target = fresh_row_target() ?? break;
+            var name = StrBuf.new();
+            let _ = doc.str_append(item, inout name);
+            match self.proposals.push(Proposal { name: move name, target }) {
+                Ok(_) => {},
+                Err(e) => { let Unstored { item, reason: _ } = move e; (move item).dispose(); break; }
             }
         }
     }
@@ -1516,21 +1466,33 @@ fn build_highlight_spans(text: Slice[u8], query: Slice[u8], sensitive: bool, fg:
 }
 
 fn switch_panel(inout s: DevToolsState, panel: u8) can(Alloc) {
+    s.dismiss_matches();
     s.panel = panel;
     s.dock_menu_open = false;
-    let name = match panel {
-        PANEL_ELEMENTS => "Elements",
-        PANEL_CONSOLE => "Console",
-        PANEL_SOURCES => "Sources",
-        _ => "Network",
-    };
-    s.emit_kv("devtools.panel", "panel", name);
+    if panel == PANEL_ELEMENTS {
+        s.emit_kv("devtools.panel", "panel", "Elements");
+    } else if panel == PANEL_CONSOLE {
+        s.emit_kv("devtools.panel", "panel", "Console");
+    } else if panel == PANEL_SOURCES {
+        s.emit_kv("devtools.panel", "panel", "Sources");
+    } else {
+        s.emit_kv("devtools.panel", "panel", "Network");
+    }
     if panel == PANEL_SOURCES && s.selected_source_idx < s.sources.len() {
         s.request_source(s.selected_source_idx);
     }
 }
 
+fn accept_proposal(inout s: DevToolsState, f: Frame, i: usize) -> Result[(), UiError] can(Alloc, Ffi) {
+    let end = s.console_expr.len();
+    try f.replace_range(s.t.console_expr, end - s.prefix_len, end, s.proposals.at[i].name.as_slice(), inout s.console_expr);
+    s.dismiss_matches();
+    f.focus(s.t.console_expr);
+    return Ok(());
+}
+
 fn evaluate_console(inout s: DevToolsState) can(Alloc) {
+    s.dismiss_matches();
     if s.evaluating || is_blank(s.console_expr.as_slice()) { return; }
     var expr = StrBuf.new();
     defer (move expr).dispose();
@@ -1551,9 +1513,27 @@ pub fn dispatch_devtools(inout s: DevToolsState, f: Frame, e: Event) -> Result[(
             s.width = w as f32;
             s.height = h as f32;
         },
+        Event.PointerDown(hit_id, _, _, _) => {
+            var on_match = false;
+            for i in 0usize..s.proposals.len() {
+                if hit_id == s.proposals.at[i].target.id() { on_match = true; break; }
+            }
+            if !on_match { s.dismiss_matches(); }
+        },
         Event.KeyDown(keysym, mods) => {
             let ctrl = (mods & 2u32) != 0u32;
-            if keysym == KEY_ESCAPE {
+            let n = s.proposals.len();
+            if keysym == KEY_ESCAPE && (n > 0usize || s.awaiting_matches) {
+                s.dismiss_matches();
+                f.consume_key();
+            } else if n > 0usize && mods == 0u32 && (keysym == KEY_UP || keysym == KEY_DOWN || keysym == 0xff09u32) {
+                f.consume_key();
+                if keysym == 0xff09u32 { try accept_proposal(inout s, f, s.choice); }
+                else if keysym == KEY_DOWN { s.choice = (s.choice + 1usize) % n; }
+                else { s.choice = (s.choice + n - 1usize) % n; }
+            } else if keysym == 0xff51u32 || keysym == 0xff53u32 || keysym == 0xff50u32 || keysym == 0xff57u32 {
+                s.dismiss_matches();
+            } else if keysym == KEY_ESCAPE {
                 if s.dock_menu_open {
                     s.dock_menu_open = false;
                 } else if s.panel == PANEL_ELEMENTS {
@@ -1583,6 +1563,12 @@ pub fn dispatch_devtools(inout s: DevToolsState, f: Frame, e: Event) -> Result[(
             }
         },
         Event.Press(id) => {
+            for i in 0usize..s.proposals.len() {
+                if id == s.proposals.at[i].target.id() {
+                    try accept_proposal(inout s, f, i);
+                    break;
+                }
+            }
             if id == s.t.pick.id() {
                 s.dock_menu_open = false;
                 s.emit_simple("devtools.pick");
@@ -1590,6 +1576,7 @@ pub fn dispatch_devtools(inout s: DevToolsState, f: Frame, e: Event) -> Result[(
                 switch_panel(inout s, PANEL_ELEMENTS);
             } else if id == s.t.tab_console.id() {
                 switch_panel(inout s, PANEL_CONSOLE);
+                f.focus(s.t.console_expr);
             } else if id == s.t.tab_sources.id() {
                 switch_panel(inout s, PANEL_SOURCES);
             } else if id == s.t.tab_network.id() {
@@ -1658,6 +1645,11 @@ pub fn dispatch_devtools(inout s: DevToolsState, f: Frame, e: Event) -> Result[(
                 str_set(inout s.console_filter, inp.value);
             } else if inp.id == s.t.console_expr.id() {
                 str_set(inout s.console_expr, inp.value);
+                s.dismiss_matches();
+                if !inp.value.is_empty() && inp.value.len() <= 4096usize {
+                    s.awaiting_matches = true;
+                    s.emit_kv("devtools.complete", "expression", inp.value);
+                }
             } else if inp.id == s.t.source_query.id() {
                 str_set(inout s.source_query, inp.value);
             } else if inp.id == s.t.net_filter.id() {
@@ -2050,7 +2042,10 @@ fn render_console_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
     try f.end(); // toolbar
     try draw_hline(f, p.line);
 
-    let con_h = if body_h > 74.0f32 { body_h - 74.0f32 } else { 1.0f32 };
+    let max_rows = if body_h > 260.0f32 { 6usize } else if body_h > 160.0f32 { 3usize } else { 1usize };
+    let rows = if s.proposals.len() < max_rows { s.proposals.len() } else { max_rows };
+    let used = 74.0f32 + (rows as f32) * 25.0f32;
+    let con_h = if body_h > used { body_h - used } else { 1.0f32 };
     let q = s.console_filter.as_slice();
     var vis_msgs = Vec::[usize].new();
     defer (move vis_msgs).dispose();
@@ -2101,6 +2096,17 @@ fn render_console_panel(s: DevToolsState, f: Frame, p: Palette) -> Result[(), Ui
         try f.scroll_end();
     }
 
+    let first = if s.choice >= rows { s.choice + 1usize - rows } else { 0usize };
+    for j in 0usize..rows {
+        let i = first + j;
+        try f.hover_button_begin(s.proposals.at[i].target, s.proposals.at[i].name.as_slice(), UiStyle {
+            dir: 1u8, height: 25.0f32, align: 1u8, pad_x: 14.0f32, gap: 8.0f32,
+            ..default
+        }, if i == s.choice { p.raised } else { p.panel }, p.hover);
+        try draw_mono(f, s.proposals.at[i].name.as_slice(), if i == s.choice { p.accent } else { p.text }, 12.0f32, 0.0f32, 1.0f32);
+        if i == s.choice { try f.label_styled("Tab", UiStyle { fg_rgba: p.muted, font_size: 11.0f32, ..default }); }
+        try f.end();
+    }
     try draw_hline(f, p.line);
     try f.begin_styled(UiStyle {
         dir: 1u8, height: 37.0f32, align: 1u8, gap: 12.0f32,

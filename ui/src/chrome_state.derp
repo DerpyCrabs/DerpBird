@@ -1,5 +1,9 @@
+import std.alloc.map.{StrMap};
+import proxy_dialog.{ProxyDialog};
+import site_settings.{SiteRow, load_site_rows};
 import std.alloc.str.{StrBuf};
 import std.alloc.vec.{Vec, LinearVec};
+import std.core.float.{is_finite};
 import std.core.storage.{Unstored, replace};
 import std.core.registration.{Target};
 import std.core.text.{slice_eq};
@@ -7,6 +11,10 @@ import std.codec.json_dom.{JsonDoc, JsonWriter, JSON_ARRAY, JSON_OBJECT, JSON_NU
 import rune.{UiError};
 import rune.scene.{Rect};
 import icons.{IconBank};
+import extensions.{ExtensionUI};
+import page_menus.{PageMenusState};
+import app_downloads.{DownloadToastRow, read_download_toasts};
+import page_capture.{PageCaptureState};
 import theme.{NAV_HEIGHT, CLASSIC_TAB_HEIGHT, COMPACT_NAV_HEIGHT, TAB_ROW_HEIGHT, PIN_ROW_HEIGHT, TAB_RAIL_INSET, parse_hex_color};
 
 // Chrome layout presets
@@ -44,6 +52,35 @@ pub const PUSH_CREDENTIALS_REVEAL: u32 = 8u32;
 pub const PUSH_SHOW_DOWNLOADS: u32 = 16u32;
 pub const PUSH_ERROR: u32 = 17u32;
 pub const PUSH_NEW_TAB: u32 = 18u32;
+pub const PUSH_AUTOMATION_ACTIVITY: u32 = 19u32;
+
+// Automation activity kinds
+pub const ACTIVITY_OTHER: u8 = 0u8;
+pub const ACTIVITY_CLICK: u8 = 1u8;
+pub const ACTIVITY_DRAG: u8 = 2u8;
+pub const ACTIVITY_SCROLL: u8 = 3u8;
+pub const ACTIVITY_TYPE: u8 = 4u8;
+pub const ACTIVITY_EVALUATE: u8 = 5u8;
+
+@derive(std.core.dispose.Dispose)
+pub linear struct ActivityOverlay {
+    pub tab_id: StrBuf,
+    pub active: bool,
+    pub visible: bool,
+    pub kind: u8,
+    pub started_ns: u64,
+    pub last_activity_ns: u64,
+    pub has_point: bool,
+    pub from_x: f32,
+    pub from_y: f32,
+    pub point_x: f32,
+    pub point_y: f32,
+    pub has_field: bool,
+    pub field: Rect,
+    pub has_viewport: bool,
+    pub viewport: Rect,
+    pub zoom: f32,
+}
 
 pub fn fnv1a_64(s: Slice[u8]) -> u64 {
     var h: u64 = 14695981039346656037u64;
@@ -101,15 +138,18 @@ pub fn extract_host(url: Slice[u8], inout out: StrBuf) can(Alloc) {
     }
     var end = start;
     while end < url.len() && url[end] != 47u8 && url[end] != 63u8 && url[end] != 35u8 {
+        if url[end] == 64u8 { start = end + 1usize; }
         end = end + 1usize;
     }
     let _ = out.push_slice(url[start..end]);
 }
 
+@derive(std.core.dispose.Dispose)
 pub linear struct TabItem {
     pub id: StrBuf,
     pub parent_id: StrBuf,
     pub url: StrBuf,
+    pub address_draft: StrBuf,
     pub title: StrBuf,
     pub favicon_key: u64,
     pub loading: bool,
@@ -117,8 +157,19 @@ pub linear struct TabItem {
     pub can_go_forward: bool,
     pub pinned: bool,
     pub audible: bool,
+    pub using_camera: bool,
+    pub using_mic: bool,
+    pub using_location: bool,
+    pub sharing: bool,
     pub muted: bool,
     pub private_tab: bool,
+    pub discarded: bool,
+    pub crashed: bool,
+    pub memory_limit: bool,
+    pub crash_rect: Rect,
+    pub retry_target: Target,
+    pub report_target: Target,
+    pub has_crash_report: bool,
     pub blank_new_tab: bool,
     pub zoom: f32,
     pub tab_target: Target,
@@ -136,20 +187,8 @@ pub linear struct TabItem {
     pub visual_w: f32,
     pub was_pinned: bool,
 }
-impl TabItem {
-    pub fn dispose(own self) can(Alloc) {
-        let TabItem { id, parent_id, url, title, favicon_key: _, loading: _, can_go_back: _, can_go_forward: _,
-            pinned: _, audible: _, muted: _, private_tab: _, blank_new_tab: _, zoom: _,
-            tab_target: _, close_target: _, rect: _, prev_rect: _, orig_rect: _,
-            anim_from_x: _, anim_from_y: _, anim_from_w: _, anim_start_ns: _,
-            visual_x: _, visual_y: _, visual_w: _, was_pinned: _ } = move self;
-        (move id).dispose();
-        (move parent_id).dispose();
-        (move url).dispose();
-        (move title).dispose();
-    }
-}
 
+@derive(std.core.dispose.Dispose)
 pub linear struct SplitItem {
     pub id: StrBuf,
     pub first_tab_id: StrBuf,
@@ -157,15 +196,8 @@ pub linear struct SplitItem {
     pub vertical: bool,
     pub ratio: f32,
 }
-impl SplitItem {
-    pub fn dispose(own self) can(Alloc) {
-        let SplitItem { id, first_tab_id, second_tab_id, vertical: _, ratio: _ } = move self;
-        (move id).dispose();
-        (move first_tab_id).dispose();
-        (move second_tab_id).dispose();
-    }
-}
 
+@derive(std.core.dispose.Dispose)
 pub linear struct WorkspaceItem {
     pub id: StrBuf,
     pub name: StrBuf,
@@ -173,16 +205,8 @@ pub linear struct WorkspaceItem {
     pub color: StrBuf,
     pub target: Target,
 }
-impl WorkspaceItem {
-    pub fn dispose(own self) can(Alloc) {
-        let WorkspaceItem { id, name, icon, color, target: _ } = move self;
-        (move id).dispose();
-        (move name).dispose();
-        (move icon).dispose();
-        (move color).dispose();
-    }
-}
 
+@derive(std.core.dispose.Dispose)
 pub linear struct DownloadItem {
     pub id: StrBuf,
     pub name: StrBuf,
@@ -191,20 +215,13 @@ pub linear struct DownloadItem {
     pub received: u64,
     pub total: Option[u64],
     pub resumable: bool,
+    pub retryable: bool,
     pub thumb_key: u64,
     pub row_target: Target,
     pub menu_target: Target,
 }
-impl DownloadItem {
-    pub fn dispose(own self) can(Alloc) {
-        let DownloadItem { id, name, path, status, received: _, total: _, resumable: _, thumb_key: _, row_target: _, menu_target: _ } = move self;
-        (move id).dispose();
-        (move name).dispose();
-        (move path).dispose();
-        (move status).dispose();
-    }
-}
 
+@derive(std.core.dispose.Dispose)
 pub linear struct SuggestionItem {
     pub text: StrBuf,
     pub title: StrBuf,
@@ -216,15 +233,8 @@ pub linear struct SuggestionItem {
     pub verbatim: bool,
     pub target: Target,
 }
-impl SuggestionItem {
-    pub fn dispose(own self) can(Alloc) {
-        let SuggestionItem { text, title, subtitle, source: _, favicon_key: _, auto_select: _, inline_complete: _, verbatim: _, target: _ } = move self;
-        (move text).dispose();
-        (move title).dispose();
-        (move subtitle).dispose();
-    }
-}
 
+@derive(std.core.dispose.Dispose)
 pub linear struct WindowEntry {
     pub id: StrBuf,
     pub name: StrBuf,
@@ -235,15 +245,8 @@ pub linear struct WindowEntry {
     pub target: Target,
     pub forget_target: Target,
 }
-impl WindowEntry {
-    pub fn dispose(own self) can(Alloc) {
-        let WindowEntry { id, name, title, tab_count: _, is_primary: _, current: _, target: _, forget_target: _ } = move self;
-        (move id).dispose();
-        (move name).dispose();
-        (move title).dispose();
-    }
-}
 
+@derive(std.core.dispose.Dispose)
 pub linear struct ScriptCmdItem {
     pub id: StrBuf,
     pub script: StrBuf,
@@ -253,31 +256,16 @@ pub linear struct ScriptCmdItem {
     pub auto_close: bool,
     pub target: Target,
 }
-impl ScriptCmdItem {
-    pub fn dispose(own self) can(Alloc) {
-        let ScriptCmdItem { id, script, label, title, access_key, auto_close: _, target: _ } = move self;
-        (move id).dispose();
-        (move script).dispose();
-        (move label).dispose();
-        (move title).dispose();
-        (move access_key).dispose();
-    }
-}
 
+@derive(std.core.dispose.Dispose)
 pub linear struct ProxyProfileItem {
     pub name: StrBuf,
     pub profile_type: StrBuf,
     pub color: u32,
     pub target: Target,
 }
-impl ProxyProfileItem {
-    pub fn dispose(own self) can(Alloc) {
-        let ProxyProfileItem { name, profile_type, color: _, target: _ } = move self;
-        (move name).dispose();
-        (move profile_type).dispose();
-    }
-}
 
+@derive(std.core.dispose.Dispose)
 pub linear struct ProxyFailureItem {
     pub host: StrBuf,
     pub error: StrBuf,
@@ -285,14 +273,8 @@ pub linear struct ProxyFailureItem {
     pub proxied: bool,
     pub target: Target,
 }
-impl ProxyFailureItem {
-    pub fn dispose(own self) can(Alloc) {
-        let ProxyFailureItem { host, error, count: _, proxied: _, target: _ } = move self;
-        (move host).dispose();
-        (move error).dispose();
-    }
-}
 
+@derive(std.core.dispose.Dispose)
 pub linear struct PageSourceItem {
     pub id: StrBuf,
     pub name: StrBuf,
@@ -300,41 +282,22 @@ pub linear struct PageSourceItem {
     pub manual: bool,
     pub target: Target,
 }
-impl PageSourceItem {
-    pub fn dispose(own self) can(Alloc) {
-        let PageSourceItem { id, name, enabled: _, manual: _, target: _ } = move self;
-        (move id).dispose();
-        (move name).dispose();
-    }
-}
 
+@derive(std.core.dispose.Dispose)
 pub linear struct CredentialItem {
     pub id: StrBuf,
     pub origin: StrBuf,
     pub username: StrBuf,
     pub target: Target,
 }
-impl CredentialItem {
-    pub fn dispose(own self) can(Alloc) {
-        let CredentialItem { id, origin, username, target: _ } = move self;
-        (move id).dispose();
-        (move origin).dispose();
-        (move username).dispose();
-    }
-}
 
+@derive(std.core.dispose.Dispose)
 pub linear struct BookmarkFolder {
     pub id: StrBuf,
     pub name: StrBuf,
 }
-impl BookmarkFolder {
-    pub fn dispose(own self) can(Alloc) {
-        let BookmarkFolder { id, name } = move self;
-        (move id).dispose();
-        (move name).dispose();
-    }
-}
 
+@derive(std.core.dispose.Dispose)
 pub linear struct ProcessEntry {
     pub id: i64,
     pub pid: i64,
@@ -345,13 +308,6 @@ pub linear struct ProcessEntry {
     pub selected: bool,
     pub pages: StrBuf,
     pub target: Target,
-}
-impl ProcessEntry {
-    pub fn dispose(own self) can(Alloc) {
-        let ProcessEntry { id: _, pid: _, name, cpu: _, bytes: _, can_end: _, selected: _, pages, target: _ } = move self;
-        (move name).dispose();
-        (move pages).dispose();
-    }
 }
 
 // Static control targets so Rune retains hover/focus/press/input state across frames.
@@ -364,6 +320,11 @@ pub struct ChromeTargets {
     pub compact_address: Target,
     pub palette_input: Target,
     pub palette_close: Target,
+    pub remote_help: Target,
+    pub remote_client: Target,
+    pub remote_disable: Target,
+    pub report_cpu: Target,
+    pub dismiss_cpu: Target,
     pub stop_sharing: Target,
     pub save_password: Target,
     pub downloads_btn: Target,
@@ -375,7 +336,6 @@ pub struct ChromeTargets {
     pub tab_list_scroll: Target,
     pub sidebar_resize: Target,
     pub split_divider: Target,
-    pub csd_grip: Target,
     pub csd_min: Target,
     pub csd_max: Target,
     pub csd_close: Target,
@@ -405,6 +365,7 @@ pub struct ChromeTargets {
     pub m_bookmarks: Target,
     pub m_passwords: Target,
     pub m_settings: Target,
+    pub m_extensions: Target,
     pub m_close_window: Target,
     pub m_quit: Target,
     // VSR slider
@@ -415,6 +376,7 @@ pub struct ChromeTargets {
     pub proxy_domain: Target,
     pub proxy_failures: Target,
     pub proxy_undo: Target,
+    pub proxy_manage: Target,
     // Downloads popup
     pub dl_clear: Target,
     pub dl_act_open: Target,
@@ -422,6 +384,9 @@ pub struct ChromeTargets {
     pub dl_act_pause: Target,
     pub dl_act_resume: Target,
     pub dl_act_cancel: Target,
+    pub dl_act_retry: Target,
+    pub dl_act_remove: Target,
+    pub dl_scroll: Target,
     // Workspace switcher & editor
     pub ws_new_btn: Target,
     pub ws_name_input: Target,
@@ -440,6 +405,7 @@ pub struct ChromeTargets {
     pub tm_split_switch: Target,
     pub tm_ungroup: Target,
     pub tm_duplicate: Target,
+    pub tm_unload: Target,
     pub tm_pin: Target,
     pub tm_mute: Target,
     pub tm_move_prev: Target,
@@ -472,7 +438,17 @@ pub struct ChromeTargets {
     pub win_set_primary: Target,
     // Shell dialogs
     pub dlg_input: Target,
-    pub dlg_block: Target,
+    pub dlg_pin: Target,
+    pub cred_scroll: Target,
+    pub dlg_scroll: Target,
+    pub dlg_checkbox: Target,
+    pub report_image: Target,
+    pub report_layout: Target,
+    pub report_graphics: Target,
+    pub report_previous: Target,
+    pub report_next: Target,
+    pub report_edit: Target,
+    pub dlg_decline: Target,
     pub dlg_remove: Target,
     pub dlg_cancel: Target,
     pub dlg_accept: Target,
@@ -480,7 +456,7 @@ pub struct ChromeTargets {
     pub dlg_perm_always: Target,
     pub dlg_perm_block: Target,
     pub dlg_bm_name: Target,
-    pub dlg_bm_url: Target,
+    pub dlg_url: Target,
     pub dlg_bm_folder: Target,
     pub dlg_proc_end: Target,
     pub dlg_auth_user: Target,
@@ -488,6 +464,7 @@ pub struct ChromeTargets {
     pub dlg_win_name: Target,
     pub dlg_win_remove: Target,
     // Credential manager (Passwords)
+    pub autofill_scroll: Target,
     pub cred_search: Target,
     pub cred_add: Target,
     pub cred_close: Target,
@@ -534,7 +511,7 @@ impl ChromeTargets {
             save_password: try fresh(10usize), downloads_btn: try fresh(11usize), proxy_btn: try fresh(12usize),
             vsr_btn: try fresh(13usize), menu_btn: try fresh(14usize), new_tab_btn: try fresh(15usize),
             workspace_btn: try fresh(16usize), tab_list_scroll: try fresh(17usize), sidebar_resize: try fresh(18usize),
-            split_divider: try fresh(19usize), csd_grip: try fresh(20usize), csd_min: try fresh(21usize),
+            split_divider: try fresh(19usize), csd_min: try fresh(21usize),
             csd_max: try fresh(22usize), csd_close: try fresh(23usize),
             find_input: try fresh(24usize), find_prev: try fresh(25usize), find_next: try fresh(26usize),
             find_case: try fresh(27usize), find_close: try fresh(28usize),
@@ -544,18 +521,20 @@ impl ChromeTargets {
             m_bookmark: try fresh(38usize), m_inspect: try fresh(39usize), m_page_styles: try fresh(40usize),
             m_page_scripts: try fresh(41usize), m_script_cmds: try fresh(42usize), m_history: try fresh(43usize),
             m_downloads: try fresh(44usize), m_bookmarks: try fresh(45usize), m_passwords: try fresh(46usize),
-            m_settings: try fresh(47usize), m_close_window: try fresh(48usize), m_quit: try fresh(49usize),
+            m_extensions: try fresh(151usize), m_settings: try fresh(47usize), m_close_window: try fresh(48usize), m_quit: try fresh(49usize),
             vsr_slider: try fresh(50usize),
             proxy_direct: try fresh(51usize), proxy_system: try fresh(52usize), proxy_domain: try fresh(53usize),
-            proxy_failures: try fresh(54usize), proxy_undo: try fresh(55usize),
+            proxy_failures: try fresh(54usize), proxy_undo: try fresh(55usize), proxy_manage: try fresh(69999usize),
             dl_clear: try fresh(56usize), dl_act_open: try fresh(57usize), dl_act_reveal: try fresh(58usize),
             dl_act_pause: try fresh(59usize), dl_act_resume: try fresh(60usize), dl_act_cancel: try fresh(61usize),
+            dl_act_retry: try fresh(152usize), dl_act_remove: try fresh(153usize), dl_scroll: try fresh(154usize),
             ws_new_btn: try fresh(62usize), ws_name_input: try fresh(63usize),
             ws_icon_0: try fresh(64usize), ws_icon_1: try fresh(65usize), ws_icon_2: try fresh(66usize), ws_icon_3: try fresh(67usize),
             ws_color_0: try fresh(68usize), ws_color_1: try fresh(69usize), ws_color_2: try fresh(70usize), ws_color_3: try fresh(71usize),
             ws_save_btn: try fresh(72usize),
             ps_reload_btn: try fresh(73usize),
             tm_split_switch: try fresh(74usize), tm_ungroup: try fresh(75usize), tm_duplicate: try fresh(76usize),
+            tm_unload: try fresh(155usize),
             tm_pin: try fresh(77usize), tm_mute: try fresh(78usize), tm_move_prev: try fresh(79usize),
             tm_move_next: try fresh(80usize), tm_move_window: try fresh(81usize), tm_move_new_win: try fresh(82usize),
             tm_close_others: try fresh(83usize), tm_close_right: try fresh(84usize), tm_close: try fresh(85usize),
@@ -567,12 +546,24 @@ impl ChromeTargets {
             lay_right: try fresh(98usize), lay_addr_top: try fresh(99usize), lay_addr_bottom: try fresh(100usize),
             lay_set_default: try fresh(101usize), lay_reset: try fresh(102usize),
             win_rename: try fresh(103usize), win_set_primary: try fresh(104usize),
-            dlg_input: try fresh(105usize), dlg_block: try fresh(106usize), dlg_remove: try fresh(107usize),
+            report_image: try fresh(163usize),
+            report_layout: try fresh(164usize),
+            report_graphics: try fresh(165usize),
+            report_previous: try fresh(166usize),
+            report_next: try fresh(167usize),
+            report_edit: try fresh(168usize),
+            cred_scroll: try fresh(149usize), dlg_scroll: try fresh(150usize), dlg_pin: try fresh(148usize), dlg_input: try fresh(105usize), dlg_checkbox: try fresh(106usize), dlg_decline: try fresh(162usize), dlg_remove: try fresh(107usize),
             dlg_cancel: try fresh(108usize), dlg_accept: try fresh(109usize),
             dlg_perm_once: try fresh(110usize), dlg_perm_always: try fresh(111usize), dlg_perm_block: try fresh(112usize),
-            dlg_bm_name: try fresh(113usize), dlg_bm_url: try fresh(114usize), dlg_bm_folder: try fresh(115usize),
+            dlg_bm_name: try fresh(113usize), dlg_url: try fresh(114usize), dlg_bm_folder: try fresh(115usize),
             dlg_proc_end: try fresh(116usize), dlg_auth_user: try fresh(117usize), dlg_auth_pass: try fresh(118usize),
             dlg_win_name: try fresh(119usize), dlg_win_remove: try fresh(120usize),
+            remote_help: try fresh(157usize),
+            remote_client: try fresh(158usize),
+            remote_disable: try fresh(159usize),
+            report_cpu: try fresh(160usize),
+            dismiss_cpu: try fresh(161usize),
+            autofill_scroll: try fresh(156usize),
             cred_search: try fresh(121usize), cred_add: try fresh(122usize), cred_close: try fresh(123usize),
             cred_back: try fresh(124usize), cred_origin: try fresh(125usize), cred_user: try fresh(126usize),
             cred_pass: try fresh(127usize), cred_reveal: try fresh(128usize), cred_copy: try fresh(129usize),
@@ -592,7 +583,20 @@ impl ChromeTargets {
     }
 }
 
+pub struct ReportOptions {
+    pub image: bool,
+    pub layout: bool,
+    pub graphics: bool,
+    pub can_layout: bool,
+    pub can_graphics: bool,
+    pub image_key: u64,
+    pub aspect: f32,
+    pub previous: bool,
+    pub next: bool,
+}
+
 pub linear struct ChromeState {
+    pub report: ReportOptions,
     pub width: f32,
     pub height: f32,
     pub icons: IconBank,
@@ -622,12 +626,29 @@ pub linear struct ChromeState {
     pub vsr_out_h: u32,
 
     // Window info
+    pub fullscreen: bool,
+    pub pointer_locked: bool,
+    pub hint_link: StrBuf,
+    pub hint_text: StrBuf,
+    pub hint_right: bool,
+    pub hint_page: Rect,
+    pub hint_x: f32,
+    pub hint_y: f32,
+    pub fullscreen_host: StrBuf,
+    pub fullscreen_toast_visible: bool,
+    pub fullscreen_toast_until_ns: u64,
     pub win_id: StrBuf,
     pub win_name: StrBuf,
     pub win_primary: bool,
     pub win_has_overrides: bool,
     pub win_client_frame: bool,
+    pub remote_port: Option[u32],
+    pub can_launch_client: bool,
+    pub cpu_notice: bool,
     pub win_sharing: bool,
+    pub win_camera: bool,
+    pub win_mic: bool,
+    pub win_location: bool,
     pub win_can_name: bool,
     pub open_windows: LinearVec[WindowEntry],
     pub closed_named_windows: LinearVec[WindowEntry],
@@ -686,6 +707,8 @@ pub linear struct ChromeState {
     pub chrome_menu_x: f32,
     pub chrome_menu_y: f32,
     pub dl_action_id: StrBuf,
+    pub dl_drag_row: u64,
+    pub dl_drag_sent: bool,
     pub dl_action_x: f32,
     pub dl_action_y: f32,
 
@@ -725,18 +748,27 @@ pub linear struct ChromeState {
     pub win_name_draft: StrBuf,
 
     // Shell dialog & HTTP auth state
+    pub proxy_dialog: ProxyDialog,
+    pub site_rows: LinearVec[SiteRow],
     pub dlg_id: StrBuf,
     pub dlg_kind: StrBuf,
+    pub focus_pin: bool,
+    pub passkey_index: usize,
+    pub passkey_min: usize,
+    pub passkey_image: u64,
+    pub passkey_size: f32,
     pub dlg_title: StrBuf,
     pub dlg_message: StrBuf,
     pub dlg_value: StrBuf,
     pub dlg_action: StrBuf,
+    pub dlg_warning: StrBuf,
+    pub dlg_has_website: bool,
     pub dlg_offer_block: bool,
-    pub dlg_block: bool,
+    pub dlg_checkbox: bool,
     pub dlg_removable: bool,
     pub dlg_once: bool,
     pub dlg_bm_name: StrBuf,
-    pub dlg_bm_url: StrBuf,
+    pub dlg_url: StrBuf,
     pub dlg_bm_folder_id: StrBuf,
     pub dlg_bm_folder_open: bool,
     pub dlg_bm_folders: LinearVec[BookmarkFolder],
@@ -755,6 +787,7 @@ pub linear struct ChromeState {
     pub autofill_origin: StrBuf,
     pub autofill_x: f32,
     pub autofill_y: f32,
+    pub autofill_top: Option[f32],
     pub autofill_items: LinearVec[CredentialItem],
     pub cred_open: bool,
     pub cred_screen: u8, // 0=library, 1=edit, 2=capture
@@ -774,6 +807,15 @@ pub linear struct ChromeState {
     // Error toast
     pub error_msg: StrBuf,
 
+    // Page context menu & select/datalist dropdown
+    pub extensions: ExtensionUI,
+    pub page_menus: PageMenusState,
+
+    // Interactive page screenshot capture overlay
+    pub app_window: bool,
+    pub app_downloads: LinearVec[DownloadToastRow],
+    pub page_capture: PageCaptureState,
+
     // Pointer & interaction & animation state
     pub pointer_x: f32,
     pub pointer_y: f32,
@@ -782,9 +824,11 @@ pub linear struct ChromeState {
     pub prewarm_tab_id: StrBuf,
     pub prewarm_at_ns: u64,
     pub resizing_sidebar: bool,
+    pub sidebar_hover_deadline_ns: u64,
     pub resizing_split: bool,
     pub vsr_dragging: bool,
     // Tab drag & live projection / FLIP / landing
+    pub window_drag_pending: bool,
     pub drag_candidate_id: StrBuf,
     pub drag_start_x: f32,
     pub drag_start_y: f32,
@@ -842,6 +886,10 @@ pub linear struct ChromeState {
     pub contour_animating: bool,
     pub last_active_tab_id: StrBuf,
 
+    // Automation activity overlays (per-tab, GPU-rendered, pointer-transparent)
+    pub activity_overlays: LinearVec[ActivityOverlay],
+    pub test_now_ns: u64,
+
     // Computed layout outputs for Qt host
     pub viewport: Rect,
     pub overlay_count: u32,
@@ -859,14 +907,25 @@ impl ChromeState {
         let icons = try IconBank.new();
         errdefer (move icons).dispose();
         let t = try ChromeTargets.new();
+        let extensions = try ExtensionUI.new();
+        errdefer (move extensions).dispose();
+        let page_menus = try PageMenusState.new();
+        errdefer (move page_menus).dispose();
+        let app_downloads = LinearVec::[DownloadToastRow].new();
+        errdefer (move app_downloads).dispose();
+        let page_capture = try PageCaptureState.new();
+        errdefer (move page_capture).dispose();
         return Ok(ChromeState {
             width: w, height: h, icons: move icons, t: t, commands: StrBuf.new(),
             connected: true, revision: 0u64,
             dark: true, always_close: true, wrap_tabs: false, preset: PRESET_SIDEBAR,
             side_right: false, address_bottom: false, auto_hide: false, sidebar_width: 196.0f32, vsr_mode: 1u8,
             vsr_available: false, vsr_active: false, vsr_quality: 0u32, vsr_in_w: 0u32, vsr_in_h: 0u32, vsr_out_w: 0u32, vsr_out_h: 0u32,
+            hint_link: StrBuf.new(), hint_text: StrBuf.new(), hint_right: false,
+            hint_page: Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 }, hint_x: 0.0f32, hint_y: 0.0f32,
+            fullscreen: false, pointer_locked: false, fullscreen_host: StrBuf.new(), fullscreen_toast_visible: false, fullscreen_toast_until_ns: 0u64,
             win_id: StrBuf.new(), win_name: StrBuf.new(), win_primary: false, win_has_overrides: false,
-            win_client_frame: false, win_sharing: false, win_can_name: true,
+            win_client_frame: false, remote_port: None, can_launch_client: false, cpu_notice: false, win_sharing: false, win_camera: false, win_mic: false, win_location: false, win_can_name: true,
             open_windows: LinearVec::[WindowEntry].new(), closed_named_windows: LinearVec::[WindowEntry].new(), recent_closed_windows: LinearVec::[WindowEntry].new(),
             tabs: LinearVec::[TabItem].new(), active_tab_id: StrBuf.new(),
             splits: LinearVec::[SplitItem].new(), workspaces: LinearVec::[WorkspaceItem].new(), active_workspace_id: StrBuf.new(),
@@ -880,7 +939,7 @@ impl ChromeState {
             hover_submenu_pending: SUBMENU_NONE, hover_submenu_start_ns: 0u64, hover_submenu_close_ns: 0u64, submenu_y: 0.0f32,
             tab_menu_open: false, tab_menu_tab_id: StrBuf.new(), tab_menu_x: 0.0f32, tab_menu_y: 0.0f32,
             chrome_menu_open: false, chrome_menu_x: 0.0f32, chrome_menu_y: 0.0f32,
-            dl_action_id: StrBuf.new(), dl_action_x: 0.0f32, dl_action_y: 0.0f32,
+            dl_action_id: StrBuf.new(), dl_drag_row: 0u64, dl_drag_sent: false, dl_action_x: 0.0f32, dl_action_y: 0.0f32,
             proxy_busy: false, proxy_active: StrBuf.new(), proxy_revision: 0u64,
             proxy_profiles: LinearVec::[ProxyProfileItem].new(),
             proxy_has_site: false, proxy_site_host: StrBuf.new(), proxy_site_profile: StrBuf.new(), proxy_site_proxied: false,
@@ -890,23 +949,28 @@ impl ChromeState {
             ps_items: LinearVec::[PageSourceItem].new(),
             ws_editor_open: false, ws_edit_id: StrBuf.new(), ws_edit_name: StrBuf.new(), ws_edit_icon: 0u8, ws_edit_color: 0u8,
             win_name_open: false, win_name_draft: StrBuf.new(),
-            dlg_id: StrBuf.new(), dlg_kind: StrBuf.new(), dlg_title: StrBuf.new(), dlg_message: StrBuf.new(),
-            dlg_value: StrBuf.new(), dlg_action: StrBuf.new(), dlg_offer_block: false, dlg_block: false, dlg_removable: false, dlg_once: false,
-            dlg_bm_name: StrBuf.new(), dlg_bm_url: StrBuf.new(), dlg_bm_folder_id: StrBuf.new(), dlg_bm_folder_open: false,
+            proxy_dialog: ProxyDialog.new(), site_rows: LinearVec::[SiteRow].new(), dlg_id: StrBuf.new(), dlg_kind: StrBuf.new(), dlg_title: StrBuf.new(), dlg_message: StrBuf.new(),
+            focus_pin: false, passkey_index: 0usize, passkey_min: 0usize, passkey_image: 0u64, passkey_size: 0.0f32,
+            dlg_value: StrBuf.new(), dlg_action: StrBuf.new(), dlg_warning: StrBuf.new(), report: ReportOptions { image: false, layout: false, graphics: false, can_layout: false, can_graphics: false, image_key: 0u64, aspect: 1.0f32, previous: false, next: false }, dlg_has_website: false, dlg_offer_block: false, dlg_checkbox: false, dlg_removable: false, dlg_once: false,
+            dlg_bm_name: StrBuf.new(), dlg_url: StrBuf.new(), dlg_bm_folder_id: StrBuf.new(), dlg_bm_folder_open: false,
             dlg_bm_folders: LinearVec::[BookmarkFolder].new(), dlg_processes: LinearVec::[ProcessEntry].new(),
             dlg_auth_accounts: LinearVec::[CredentialItem].new(), dlg_auth_user: StrBuf.new(), dlg_auth_pass: StrBuf.new(),
             has_cred_proposal: false, cred_proposal_token: StrBuf.new(), cred_proposal_origin: StrBuf.new(), cred_proposal_user: StrBuf.new(),
-            autofill_open: false, autofill_token: StrBuf.new(), autofill_origin: StrBuf.new(), autofill_x: 0.0f32, autofill_y: 0.0f32,
+            autofill_open: false, autofill_token: StrBuf.new(), autofill_origin: StrBuf.new(), autofill_x: 0.0f32, autofill_y: 0.0f32, autofill_top: None,
             autofill_items: LinearVec::[CredentialItem].new(),
             cred_open: false, cred_screen: 0u8, cred_busy: false, cred_search: StrBuf.new(),
             cred_items: LinearVec::[CredentialItem].new(),
             cred_draft_id: StrBuf.new(), cred_draft_origin: StrBuf.new(), cred_draft_user: StrBuf.new(), cred_draft_pass: StrBuf.new(),
             cred_revealed: false, cred_dirty: false, cred_confirm_del: false, cred_status: StrBuf.new(), cred_error: StrBuf.new(),
             error_msg: StrBuf.new(),
+            extensions: move extensions,
+            page_menus: move page_menus,
+            app_window: false, app_downloads: move app_downloads,
+            page_capture: move page_capture,
             pointer_x: -1.0f32, pointer_y: -1.0f32, pointer_inside: false,
             hovered_tab_id: StrBuf.new(), prewarm_tab_id: StrBuf.new(), prewarm_at_ns: 0u64,
-            resizing_sidebar: false, resizing_split: false, vsr_dragging: false,
-            drag_candidate_id: StrBuf.new(), drag_start_x: 0.0f32, drag_start_y: 0.0f32, drag_active: false,
+            resizing_sidebar: false, sidebar_hover_deadline_ns: 0u64, resizing_split: false, vsr_dragging: false,
+            window_drag_pending: false, drag_candidate_id: StrBuf.new(), drag_start_x: 0.0f32, drag_start_y: 0.0f32, drag_active: false,
             drag_origin_rect: Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 },
             drag_slot_rect: Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 },
             drag_drop_target_id: StrBuf.new(), drag_drop_mode: 0u8,
@@ -925,6 +989,8 @@ impl ChromeState {
             pin_anim_start_ns: 0u64, pin_anim_active: false,
             contour_x: 0.0f32, contour_w: 0.0f32, contour_from_x: 0.0f32, contour_from_w: 0.0f32, contour_start_ns: 0u64, contour_initialized: false, contour_animating: false,
             last_active_tab_id: StrBuf.new(),
+            activity_overlays: LinearVec::[ActivityOverlay].new(),
+            test_now_ns: 0u64,
             viewport: Rect { x: 196.0f32, y: 40.0f32, width: if w > 196.0f32 { w - 196.0f32 } else { 1.0f32 }, height: if h > 40.0f32 { h - 40.0f32 } else { 1.0f32 } },
             overlay_count: 0u32, overlays: [0.0f32; 32], popover_box_count: 0u32, popover_boxes: [0.0f32; 32],
             submenu_rect: Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 },
@@ -934,49 +1000,25 @@ impl ChromeState {
 
     pub fn dispose(own self) can(Alloc) {
         let ChromeState {
-            width: _, height: _, icons, t: _, commands, connected: _, revision: _,
-            dark: _, always_close: _, wrap_tabs: _, preset: _, side_right: _, address_bottom: _, auto_hide: _, sidebar_width: _, vsr_mode: _,
-            vsr_available: _, vsr_active: _, vsr_quality: _, vsr_in_w: _, vsr_in_h: _, vsr_out_w: _, vsr_out_h: _,
-            win_id, win_name, win_primary: _, win_has_overrides: _, win_client_frame: _, win_sharing: _, win_can_name: _,
-            open_windows, closed_named_windows, recent_closed_windows,
-            tabs, active_tab_id, splits, workspaces, active_workspace_id, downloads, script_commands, proxy_profile,
-            address_focused: _, address_dirty: _, address_text, address_palette_open: _, palette_new_tab: _, suggestion_query_id: _, suggestions, suggestion_sel: _,
-            want_focus_address: _, want_select_all_address: _, want_focus_find: _, want_select_all_find: _,
-            find_open: _, find_tab_id, find_query, find_case_sensitive: _, find_current_match: _, find_total_matches: _,
-            panel: _, panel_open_ns: _, exiting_panel: _, exiting_panel_start_ns: _,
-            submenu: _, submenu_open_ns: _, exiting_submenu: _, exiting_submenu_start_ns: _,
-            hover_submenu_pending: _, hover_submenu_start_ns: _, hover_submenu_close_ns: _, submenu_y: _, tab_menu_open: _, tab_menu_tab_id, tab_menu_x: _, tab_menu_y: _,
-            chrome_menu_open: _, chrome_menu_x: _, chrome_menu_y: _, dl_action_id, dl_action_x: _, dl_action_y: _,
-            proxy_busy: _, proxy_active, proxy_revision: _, proxy_profiles, proxy_has_site: _, proxy_site_host, proxy_site_profile, proxy_site_proxied: _,
-            proxy_failures_open: _, proxy_failures, proxy_undo_msg, proxy_has_undo: _, proxy_error,
-            ps_kind: _, ps_busy: _, ps_url, ps_host, ps_reload: _, ps_error, ps_items,
-            ws_editor_open: _, ws_edit_id, ws_edit_name, ws_edit_icon: _, ws_edit_color: _,
-            win_name_open: _, win_name_draft,
-            dlg_id, dlg_kind, dlg_title, dlg_message, dlg_value, dlg_action, dlg_offer_block: _, dlg_block: _, dlg_removable: _, dlg_once: _,
-            dlg_bm_name, dlg_bm_url, dlg_bm_folder_id, dlg_bm_folder_open: _, dlg_bm_folders, dlg_processes, dlg_auth_accounts, dlg_auth_user, dlg_auth_pass,
-            has_cred_proposal: _, cred_proposal_token, cred_proposal_origin, cred_proposal_user,
-            autofill_open: _, autofill_token, autofill_origin, autofill_x: _, autofill_y: _, autofill_items,
-            cred_open: _, cred_screen: _, cred_busy: _, cred_search, cred_items,
-            cred_draft_id, cred_draft_origin, cred_draft_user, cred_draft_pass, cred_revealed: _, cred_dirty: _, cred_confirm_del: _, cred_status, cred_error,
-            error_msg,
-            pointer_x: _, pointer_y: _, pointer_inside: _, hovered_tab_id, prewarm_tab_id, prewarm_at_ns: _,
-            resizing_sidebar: _, resizing_split: _, vsr_dragging: _,
-            drag_candidate_id, drag_start_x: _, drag_start_y: _, drag_active: _,
-            drag_origin_rect: _, drag_slot_rect: _, drag_drop_target_id, drag_drop_mode: _,
-            drag_prev_target_id, drag_prev_mode: _, drag_split_edge: _,
-            drag_landing: _, drag_landing_cancel: _, drag_landing_start_ns: _,
-            drag_land_from_x: _, drag_land_from_y: _, drag_land_from_w: _, drag_land_from_h: _,
-            drag_auto_scroll_speed: _,
-            tab_overscroll_hold: _, tab_overscroll_settle_from: _, tab_overscroll_settle_to: _,
-            tab_overscroll_settle_start_ns: _, tab_overscroll_settling: _,
-            tab_prev_content_h: _, tab_last_scroll_y: _, tab_locked_scroll_y: _, tab_close_guard_until_ns: _, tab_pointer_in_rail: _, tab_scroll_active_until_ns: _,
-            horiz_scroll_x: _, horiz_max_scroll_x: _, want_reveal_active_tab: _, prev_workspace_id,
-            chrome_revealed: _, reveal_progress: _, reveal_from: _, reveal_to: _, reveal_anim_start_ns: _, reveal_dwell_start_ns: _, hide_grace_start_ns: _,
-            pin_anim_start_ns: _, pin_anim_active: _,
-            contour_x: _, contour_w: _, contour_from_x: _, contour_from_w: _, contour_start_ns: _, contour_initialized: _, contour_animating: _, last_active_tab_id,
-            viewport: _, overlay_count: _, overlays: _, popover_box_count: _, popover_boxes: _, submenu_rect: _, capture_input: _, animating_custom: _, next_deadline_ms: _,
+            icons, commands, hint_link, hint_text, fullscreen_host, win_id, win_name, open_windows,
+            closed_named_windows, recent_closed_windows, tabs, active_tab_id, splits, workspaces,
+            active_workspace_id, downloads, script_commands, proxy_profile, address_text, suggestions,
+            find_tab_id, find_query, tab_menu_tab_id, dl_action_id, proxy_active, proxy_profiles,
+            proxy_site_host, proxy_site_profile, proxy_failures, proxy_undo_msg, proxy_error, ps_url, ps_host,
+            ps_error, ps_items, ws_edit_id, ws_edit_name, win_name_draft, proxy_dialog, site_rows, dlg_id,
+            dlg_kind, dlg_title, dlg_message, dlg_value, dlg_action, dlg_warning, dlg_bm_name, dlg_url,
+            dlg_bm_folder_id, dlg_bm_folders, dlg_processes, dlg_auth_accounts, dlg_auth_user, dlg_auth_pass,
+            cred_proposal_token, cred_proposal_origin, cred_proposal_user, autofill_token, autofill_origin,
+            autofill_items, cred_search, cred_items, cred_draft_id, cred_draft_origin, cred_draft_user,
+            cred_draft_pass, cred_status, cred_error, error_msg, extensions, page_menus, app_downloads,
+            page_capture, hovered_tab_id, prewarm_tab_id, drag_candidate_id, drag_drop_target_id,
+            drag_prev_target_id, prev_workspace_id, last_active_tab_id, activity_overlays, ..
         } = move self;
         (move icons).dispose(); (move commands).dispose();
+        (move activity_overlays).dispose();
+        (move hint_link).dispose();
+        (move hint_text).dispose();
+        (move fullscreen_host).dispose();
         (move win_id).dispose(); (move win_name).dispose();
         (move open_windows).dispose(); (move closed_named_windows).dispose(); (move recent_closed_windows).dispose();
         (move tabs).dispose(); (move active_tab_id).dispose();
@@ -989,9 +1031,10 @@ impl ChromeState {
         (move proxy_failures).dispose(); (move proxy_undo_msg).dispose(); (move proxy_error).dispose();
         (move ps_url).dispose(); (move ps_host).dispose(); (move ps_error).dispose(); (move ps_items).dispose();
         (move ws_edit_id).dispose(); (move ws_edit_name).dispose(); (move win_name_draft).dispose();
-        (move dlg_id).dispose(); (move dlg_kind).dispose(); (move dlg_title).dispose(); (move dlg_message).dispose();
-        (move dlg_value).dispose(); (move dlg_action).dispose();
-        (move dlg_bm_name).dispose(); (move dlg_bm_url).dispose(); (move dlg_bm_folder_id).dispose();
+        (move proxy_dialog).dispose();
+        (move site_rows).dispose(); (move dlg_id).dispose(); (move dlg_kind).dispose(); (move dlg_title).dispose(); (move dlg_message).dispose();
+        (move dlg_value).dispose(); (move dlg_action).dispose(); (move dlg_warning).dispose();
+        (move dlg_bm_name).dispose(); (move dlg_url).dispose(); (move dlg_bm_folder_id).dispose();
         (move dlg_bm_folders).dispose(); (move dlg_processes).dispose(); (move dlg_auth_accounts).dispose();
         (move dlg_auth_user).dispose(); (move dlg_auth_pass).dispose();
         (move cred_proposal_token).dispose(); (move cred_proposal_origin).dispose(); (move cred_proposal_user).dispose();
@@ -999,6 +1042,10 @@ impl ChromeState {
         (move cred_search).dispose(); (move cred_items).dispose();
         (move cred_draft_id).dispose(); (move cred_draft_origin).dispose(); (move cred_draft_user).dispose(); (move cred_draft_pass).dispose();
         (move cred_status).dispose(); (move cred_error).dispose(); (move error_msg).dispose();
+        (move extensions).dispose();
+        (move page_menus).dispose();
+        (move app_downloads).dispose();
+        (move page_capture).dispose();
         (move hovered_tab_id).dispose(); (move prewarm_tab_id).dispose();
         (move drag_candidate_id).dispose(); (move drag_drop_target_id).dispose(); (move drag_prev_target_id).dispose(); (move last_active_tab_id).dispose(); (move prev_workspace_id).dispose();
     }
@@ -1023,6 +1070,31 @@ impl ChromeState {
         if w > max_w { w = max_w; }
         if w > self.width { w = self.width; }
         return w;
+    }
+
+    pub fn invalidate_suggestions(inout self) can(Alloc) {
+        self.suggestion_query_id = self.suggestion_query_id + 1u64;
+        self.suggestions.clear();
+        self.suggestion_sel = -1i32;
+    }
+
+    pub fn sync_address(inout self) can(Alloc) {
+        if let Some(idx) = self.active_tab_index() {
+            let blank = self.tabs.at[idx].blank_new_tab || self.tabs.at[idx].url.is_empty() || str_eq(self.tabs.at[idx].url.as_slice(), "about:blank") || str_eq(self.tabs.at[idx].url.as_slice(), "about:newtab");
+            // A loaded page must show its real origin outside editing mode.
+            if (blank || self.address_focused) && !self.tabs.at[idx].address_draft.is_empty() {
+                str_set(inout self.address_text, self.tabs.at[idx].address_draft.as_slice());
+                self.address_dirty = !blank;
+                return;
+            } else if blank {
+                self.address_text.clear();
+            } else {
+                str_set(inout self.address_text, self.tabs.at[idx].url.as_slice());
+            }
+        } else {
+            self.address_text.clear();
+        }
+        self.address_dirty = false;
     }
 
     pub fn active_tab_index(self) -> Option[usize] {
@@ -1062,6 +1134,15 @@ impl ChromeState {
         return self.split_index_for(self.tabs.at[idx].id.as_slice());
     }
 
+    pub fn can_unload_tab(self, idx: usize) -> bool {
+        if idx >= self.tabs.len() { return false; }
+        if self.tabs.at[idx].using_camera || self.tabs.at[idx].using_mic || self.tabs.at[idx].sharing { return false; }
+        if self.tabs.at[idx].pinned || self.split_index_for_tab(idx) != None || self.tabs.at[idx].discarded {
+            return false;
+        }
+        return !self.is_tab_visible_for_activity(self.tabs.at[idx].id.as_slice());
+    }
+
     pub fn is_group_end(self, idx: usize) -> bool {
         if self.tabs.at[idx].parent_id.is_empty() { return false; }
         if idx + 1usize >= self.tabs.len() { return true; }
@@ -1075,7 +1156,7 @@ impl ChromeState {
     }
 
     pub fn has_modal_open(self) -> bool {
-        return !self.dlg_id.is_empty() || self.address_palette_open || self.cred_open || self.win_name_open;
+        return (!self.dlg_id.is_empty() && !str_eq(self.dlg_kind.as_slice(), "passkey-inline")) || self.address_palette_open || self.cred_open || self.win_name_open;
     }
 
     pub fn chrome_locked(self) -> bool {
@@ -1093,6 +1174,7 @@ impl ChromeState {
         self.tab_menu_open = false;
         self.chrome_menu_open = false;
         self.dl_action_id.clear();
+        self.dl_drag_row = 0u64;
         self.ws_editor_open = false;
         self.dlg_bm_folder_open = false;
     }
@@ -1107,6 +1189,23 @@ impl ChromeState {
             self.exiting_submenu_start_ns = now_ns;
         }
         self.close_popovers();
+    }
+
+    pub fn request_download_previews(inout self) can(Alloc) {
+        for i in 0usize..self.downloads.len() {
+            if i >= 32usize { break; }
+            if self.downloads.at[i].thumb_key != 0u64 || !str_eq(self.downloads.at[i].status.as_slice(), "Finished") { continue; }
+            var w = JsonWriter.new();
+            w.begin_object();
+            w.field_str("type", "download.action");
+            w.field_str("action", "thumbnail");
+            w.field_str("id", self.downloads.at[i].id.as_slice());
+            w.end_object();
+            if let Ok(line) = (move w).finish() {
+                defer (move line).dispose();
+                self.emit_raw(line.as_slice());
+            }
+        }
     }
 
     pub fn open_panel_animated(inout self, next_panel: u8, now_ns: u64) {
@@ -1317,12 +1416,25 @@ impl ChromeState {
         else { self.proxy_profile.clear(); }
 
         // Window info
+        self.win_camera = false;
+        self.win_mic = false;
+        self.win_location = false;
+        self.remote_port = None;
+        self.can_launch_client = false;
+        self.cpu_notice = false;
+        self.win_sharing = false;
         if let Some(wi) = doc.obj_get(root, "windowInfo") {
+            self.win_camera = doc.obj_get_bool(wi, "usingCamera") ?? false;
+            self.win_mic = doc.obj_get_bool(wi, "usingMicrophone") ?? false;
+            self.win_location = doc.obj_get_bool(wi, "usingLocation") ?? false;
             if let Some(s) = doc.obj_get_str(wi, "id") { str_set(inout self.win_id, s); }
             if let Some(s) = doc.obj_get_str(wi, "name") { str_set(inout self.win_name, s); } else { self.win_name.clear(); }
             self.win_primary = doc.obj_get_bool(wi, "isPrimary") ?? false;
             self.win_has_overrides = doc.obj_get_bool(wi, "hasLayoutOverrides") ?? false;
             self.win_client_frame = doc.obj_get_bool(wi, "clientFrame") ?? false;
+            self.remote_port = doc.obj_get_u32(wi, "remotePort");
+            self.can_launch_client = doc.obj_get_bool(wi, "canLaunchClient") ?? false;
+            self.cpu_notice = doc.obj_get_bool(wi, "cpuNotice") ?? false;
             self.win_sharing = doc.obj_get_bool(wi, "sharingDisplay") ?? false;
             self.win_can_name = doc.obj_get_bool(wi, "canName") ?? false;
             parse_window_list(doc, wi, "open", inout self.open_windows);
@@ -1333,13 +1445,37 @@ impl ChromeState {
         // Tabs — preserve Target & previous Rect per tab ID for smooth pin/hover transitions!
         if let Some(arr) = doc.obj_get(root, "tabs") {
             if doc.kind(arr) == JSON_ARRAY {
-                var next_tabs = LinearVec::[TabItem].new();
                 var pin_changed = false;
+                let patch = doc.obj_get_u64(root, "tabPatchIndex");
                 let n = doc.array_len(arr);
-                for i in 0usize..n {
-                    let it = doc.array_get(arr, i) ?? continue;
+                if patch != None && n != 1usize { return; }
+                var next_tabs = LinearVec::[TabItem].new();
+                var previous = StrMap::[usize].new();
+                defer (move previous).dispose();
+                var indexed = false;
+                var node = doc.array_first_child(arr);
+                for position in 0usize..n {
+                    let it = node ?? break;
+                    node = doc.node_next_sibling(it);
+                    let i = (patch ?? (position as u64)) as usize;
                     let id_s = doc.obj_get_str(it, "id") ?? continue;
+                    var old_index: Option[usize] = None;
+                    if i < self.tabs.len() && str_eq(self.tabs.at[i].id.as_slice(), id_s) {
+                        old_index = Some(i);
+                    } else {
+                        if patch != None { break; }
+                        // Reordering needs an index only on the first mismatch.
+                        if !indexed {
+                            for k in 0usize..self.tabs.len() {
+                                let _ = previous.insert(self.tabs.at[k].id.as_slice(), k);
+                            }
+                            indexed = true;
+                        }
+                        old_index = previous.get(id_s);
+                    }
                     var existing_tab_t: Option[Target] = None;
+                    var existing_report_t: Option[Target] = None;
+                    var existing_retry_t: Option[Target] = None;
                     var existing_close_t: Option[Target] = None;
                     var prev_rect = Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 };
                     var prev_orig_rect = Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 };
@@ -1352,25 +1488,26 @@ impl ChromeState {
                     var prev_vw = 0.0f32;
                     var prev_pinned = false;
                     var found_prev = false;
-                    for j in 0usize..self.tabs.len() {
-                        if str_eq(self.tabs.at[j].id.as_slice(), id_s) {
-                            existing_tab_t = Some(self.tabs.at[j].tab_target);
-                            existing_close_t = Some(self.tabs.at[j].close_target);
-                            prev_rect = self.tabs.at[j].rect;
-                            prev_orig_rect = self.tabs.at[j].orig_rect;
-                            prev_af_x = self.tabs.at[j].anim_from_x;
-                            prev_af_y = self.tabs.at[j].anim_from_y;
-                            prev_af_w = self.tabs.at[j].anim_from_w;
-                            prev_as_ns = self.tabs.at[j].anim_start_ns;
-                            prev_vx = self.tabs.at[j].visual_x;
-                            prev_vy = self.tabs.at[j].visual_y;
-                            prev_vw = self.tabs.at[j].visual_w;
-                            prev_pinned = self.tabs.at[j].pinned;
-                            found_prev = true;
-                            break;
-                        }
+                    if let Some(j) = old_index {
+                        existing_tab_t = Some(self.tabs.at[j].tab_target);
+                        existing_close_t = Some(self.tabs.at[j].close_target);
+                        existing_report_t = Some(self.tabs.at[j].report_target);
+                        existing_retry_t = Some(self.tabs.at[j].retry_target);
+                        prev_rect = self.tabs.at[j].rect;
+                        prev_orig_rect = self.tabs.at[j].orig_rect;
+                        prev_af_x = self.tabs.at[j].anim_from_x;
+                        prev_af_y = self.tabs.at[j].anim_from_y;
+                        prev_af_w = self.tabs.at[j].anim_from_w;
+                        prev_as_ns = self.tabs.at[j].anim_start_ns;
+                        prev_vx = self.tabs.at[j].visual_x;
+                        prev_vy = self.tabs.at[j].visual_y;
+                        prev_vw = self.tabs.at[j].visual_w;
+                        prev_pinned = self.tabs.at[j].pinned;
+                        found_prev = true;
                     }
                     let tab_t = existing_tab_t ?? (Target.fresh(1000usize + i * 2usize) ?? continue);
+                    let report_t = existing_report_t ?? (Target.fresh(80000usize + i) ?? continue);
+                    let retry_t = existing_retry_t ?? (Target.fresh(40000usize + i) ?? continue);
                     let close_t = existing_close_t ?? (Target.fresh(1001usize + i * 2usize) ?? continue);
                     let pinned = doc.obj_get_bool(it, "pinned") ?? false;
                     if found_prev && prev_pinned != pinned { pin_changed = true; }
@@ -1379,6 +1516,12 @@ impl ChromeState {
                     if let Some(ps) = doc.obj_get_str(it, "parentId") { let _ = parent_id.push_slice(ps); }
                     var url = StrBuf.new();
                     if let Some(us) = doc.obj_get_str(it, "url") { let _ = url.push_slice(us); }
+                    var draft = StrBuf.new();
+                    if let Some(j) = old_index {
+                        if !self.tabs.at[j].address_draft.is_empty() && str_eq(self.tabs.at[j].url.as_slice(), url.as_slice()) {
+                            let _ = draft.push_slice(self.tabs.at[j].address_draft.as_slice());
+                        }
+                    }
                     var title = StrBuf.new();
                     if let Some(ts) = doc.obj_get_str(it, "title") { let _ = title.push_slice(ts); }
                     let fkey = if let Some(fk) = doc.obj_get_str(it, "faviconKey") {
@@ -1386,14 +1529,25 @@ impl ChromeState {
                     } else { 0u64 };
                     let zoom = (doc.obj_get_f64(it, "zoom") ?? 1.0f64) as f32;
                     let item = TabItem {
-                        id: move id, parent_id: move parent_id, url: move url, title: move title, favicon_key: fkey,
+                        id: move id, parent_id: move parent_id, url: move url, address_draft: move draft, title: move title, favicon_key: fkey,
                         loading: doc.obj_get_bool(it, "loading") ?? false,
                         can_go_back: doc.obj_get_bool(it, "canGoBack") ?? false,
                         can_go_forward: doc.obj_get_bool(it, "canGoForward") ?? false,
                         pinned: pinned,
+                        using_camera: doc.obj_get_bool(it, "usingCamera") ?? false,
+                        using_mic: doc.obj_get_bool(it, "usingMicrophone") ?? false,
+                        using_location: doc.obj_get_bool(it, "usingLocation") ?? false,
+                        sharing: doc.obj_get_bool(it, "sharingDisplay") ?? false,
                         audible: doc.obj_get_bool(it, "audible") ?? false,
                         muted: doc.obj_get_bool(it, "muted") ?? false,
                         private_tab: doc.obj_get_bool(it, "private") ?? false,
+                        discarded: doc.obj_get_bool(it, "discarded") ?? false,
+                        crashed: doc.obj_get_bool(it, "crashed") ?? false,
+                        memory_limit: doc.obj_get_bool(it, "memoryLimit") ?? false,
+                        retry_target: retry_t, report_target: report_t,
+                        has_crash_report: doc.obj_get_bool(it, "hasCrashReport") ?? false,
+                        crash_rect: Rect { x: (doc.obj_get_f64(it, "crashX") ?? 0.0f64) as f32, y: (doc.obj_get_f64(it, "crashY") ?? 0.0f64) as f32,
+                            width: (doc.obj_get_f64(it, "crashW") ?? 0.0f64) as f32, height: (doc.obj_get_f64(it, "crashH") ?? 0.0f64) as f32 },
                         blank_new_tab: doc.obj_get_bool(it, "blankNewTab") ?? false,
                         zoom: zoom,
                         tab_target: tab_t, close_target: close_t,
@@ -1402,6 +1556,13 @@ impl ChromeState {
                         visual_x: prev_vx, visual_y: prev_vy, visual_w: prev_vw,
                         was_pinned: if found_prev { prev_pinned } else { pinned }
                     };
+                    if patch != None {
+                        match self.tabs.replace(i, move item) {
+                            Ok(old) => (move old).dispose(),
+                            Err(unused) => (move unused).dispose(),
+                        }
+                        break;
+                    }
                     match next_tabs.push(move item) {
                         Ok(_) => {},
                         Err(e) => { let Unstored { item: drop_it, reason: _ } = move e; (move drop_it).dispose(); },
@@ -1411,22 +1572,26 @@ impl ChromeState {
                     self.pin_anim_start_ns = now_ns;
                     self.pin_anim_active = true;
                 }
-                var order_changed = next_tabs.len() != self.tabs.len();
-                if !order_changed {
-                    for oi in 0usize..next_tabs.len() {
-                        if !str_eq(next_tabs.at[oi].id.as_slice(), self.tabs.at[oi].id.as_slice())
-                            || !str_eq(next_tabs.at[oi].parent_id.as_slice(), self.tabs.at[oi].parent_id.as_slice()) {
-                            order_changed = true;
-                            break;
+                if patch != None {
+                    (move next_tabs).dispose();
+                } else {
+                    var order_changed = next_tabs.len() != self.tabs.len();
+                    if !order_changed {
+                        for oi in 0usize..next_tabs.len() {
+                            if !str_eq(next_tabs.at[oi].id.as_slice(), self.tabs.at[oi].id.as_slice())
+                                || !str_eq(next_tabs.at[oi].parent_id.as_slice(), self.tabs.at[oi].parent_id.as_slice()) {
+                                order_changed = true;
+                                break;
+                            }
                         }
                     }
+                    if order_changed && self.drag_landing && !self.drag_landing_cancel {
+                        self.drag_drop_mode = 0u8;
+                        self.drag_drop_target_id.clear();
+                    }
+                    let old = replace::[LinearVec[TabItem]](inout self.tabs, move next_tabs);
+                    (move old).dispose();
                 }
-                if order_changed && self.drag_landing && !self.drag_landing_cancel {
-                    self.drag_drop_mode = 0u8;
-                    self.drag_drop_target_id.clear();
-                }
-                let old = replace::[LinearVec[TabItem]](inout self.tabs, move next_tabs);
-                (move old).dispose();
             }
         }
 
@@ -1440,23 +1605,12 @@ impl ChromeState {
         let active_changed = !str_eq(prev_active_id.as_slice(), self.active_tab_id.as_slice());
         if active_changed {
             self.want_reveal_active_tab = true;
+            self.invalidate_suggestions();
         }
 
         // Sync address bar text when switching tabs or when user is not actively typing
         if active_changed || (!self.address_focused && !self.address_palette_open) {
-            if let Some(idx) = self.active_tab_index() {
-                if self.tabs.at[idx].blank_new_tab || self.tabs.at[idx].url.is_empty() || str_eq(self.tabs.at[idx].url.as_slice(), "about:blank") || str_eq(self.tabs.at[idx].url.as_slice(), "about:newtab") {
-                    self.address_text.clear();
-                } else {
-                    var copy = StrBuf.new();
-                    defer (move copy).dispose();
-                    let _ = copy.push_slice(self.tabs.at[idx].url.as_slice());
-                    str_set(inout self.address_text, copy.as_slice());
-                }
-            } else {
-                self.address_text.clear();
-            }
-            self.address_dirty = false;
+            self.sync_address();
         }
 
         // Splits
@@ -1475,6 +1629,16 @@ impl ChromeState {
                         Ok(_) => {},
                         Err(e) => { let Unstored { item: d, reason: _ } = move e; (move d).dispose(); },
                     }
+                }
+            }
+        }
+
+        // Hide automation overlays for tabs that are no longer visible (matches Qt QEvent::Hide)
+        for i in 0usize..self.activity_overlays.len() {
+            if self.activity_overlays.at[i].active {
+                if !self.is_tab_visible_for_activity(self.activity_overlays.at[i].tab_id.as_slice()) {
+                    self.activity_overlays.at[i].visible = false;
+                    self.activity_overlays.at[i].active = false;
                 }
             }
         }
@@ -1517,14 +1681,19 @@ impl ChromeState {
         }
 
         // Downloads
-        self.downloads.clear();
+        let old_downloads = replace::[LinearVec[DownloadItem]](inout self.downloads, LinearVec::[DownloadItem].new());
+        defer (move old_downloads).dispose();
+        var menu_valid = false;
         if let Some(arr) = doc.obj_get(root, "downloads") {
             if doc.kind(arr) == JSON_ARRAY {
                 let n = doc.array_len(arr);
                 for i in 0usize..n {
                     let it = doc.array_get(arr, i) ?? continue;
-                    let rt = Target.fresh(3000usize + i * 2usize) ?? continue;
-                    let mt = Target.fresh(3001usize + i * 2usize) ?? continue;
+                    let file_id = doc.obj_get_str(it, "id") ?? continue;
+                    let retained = i < old_downloads.len() && str_eq(old_downloads.at[i].id.as_slice(), file_id);
+                    let rt = if retained { old_downloads.at[i].row_target } else { Target.fresh(3000usize + i * 2usize) ?? continue };
+                    let mt = if retained { old_downloads.at[i].menu_target } else { Target.fresh(3001usize + i * 2usize) ?? continue };
+                    if str_eq(self.dl_action_id.as_slice(), file_id) { menu_valid = true; }
                     var id = StrBuf.new(); if let Some(s) = doc.obj_get_str(it, "id") { let _ = id.push_slice(s); }
                     var name = StrBuf.new(); if let Some(s) = doc.obj_get_str(it, "name") { let _ = name.push_slice(s); }
                     var path = StrBuf.new(); if let Some(s) = doc.obj_get_str(it, "path") { let _ = path.push_slice(s); }
@@ -1537,6 +1706,7 @@ impl ChromeState {
                         received: doc.obj_get_u64(it, "received") ?? 0u64,
                         total: doc.obj_get_u64(it, "total"),
                         resumable: doc.obj_get_bool(it, "resumable") ?? false,
+                        retryable: doc.obj_get_bool(it, "retryable") ?? false,
                         thumb_key: tkey, row_target: rt, menu_target: mt,
                     }) {
                         Ok(_) => {},
@@ -1545,6 +1715,8 @@ impl ChromeState {
                 }
             }
         }
+
+        if !menu_valid { self.dl_action_id.clear(); }
 
         // Script commands
         self.script_commands.clear();
@@ -1574,7 +1746,7 @@ impl ChromeState {
         if let Some(asug) = doc.obj_get(root, "addressSuggestions") {
             if doc.kind(asug) == JSON_OBJECT {
                 let q = doc.obj_get_u64(asug, "query") ?? 0u64;
-                if q == self.suggestion_query_id || q == 0u64 {
+                if q == self.suggestion_query_id {
                     self.suggestions.clear();
                     if let Some(arr) = doc.obj_get(asug, "items") {
                         if doc.kind(arr) == JSON_ARRAY {
@@ -1621,14 +1793,16 @@ impl ChromeState {
                 let open = doc.obj_get_bool(fip, "open") ?? false;
                 let was_open = self.find_open;
                 self.find_open = open;
-                if let Some(tid) = doc.obj_get_str(fip, "tabId") { str_set(inout self.find_tab_id, tid); }
-                if let Some(q) = doc.obj_get_str(fip, "query") {
-                    if !was_open || self.find_query.is_empty() { str_set(inout self.find_query, q); }
+                let tid = doc.obj_get_str(fip, "tabId") ?? "";
+                let switched = !str_eq(self.find_tab_id.as_slice(), tid);
+                str_set(inout self.find_tab_id, tid);
+                if !was_open || switched || self.want_focus_find || self.find_query.is_empty() {
+                    str_set(inout self.find_query, doc.obj_get_str(fip, "query") ?? "");
                 }
                 self.find_case_sensitive = doc.obj_get_bool(fip, "caseSensitive") ?? false;
                 self.find_current_match = doc.obj_get_u32(fip, "currentMatchIndex") ?? 0u32;
                 self.find_total_matches = doc.obj_get_u32(fip, "totalMatchCount");
-                if open && !was_open { self.want_focus_find = true; }
+                if open && (!was_open || switched) { self.want_focus_find = true; }
             } else {
                 self.find_open = false;
             }
@@ -1646,22 +1820,66 @@ impl ChromeState {
             } else { self.has_cred_proposal = false; }
         } else { self.has_cred_proposal = false; }
 
+        if !self.has_cred_proposal {
+            self.cred_proposal_token.clear();
+            self.cred_proposal_origin.clear();
+            self.cred_proposal_user.clear();
+            if self.cred_open && self.cred_screen == 2u8 {
+                self.cred_open = false;
+                self.emit_simple("credentials.dismiss");
+            }
+        }
+
         // Credential autofill popup
+        let old_autofill = replace::[LinearVec[CredentialItem]](inout self.autofill_items, LinearVec::[CredentialItem].new());
+        defer (move old_autofill).dispose();
+        var prev_autofill_token = StrBuf.new();
+        defer (move prev_autofill_token).dispose();
+        let _ = prev_autofill_token.push_slice(self.autofill_token.as_slice());
+
+        self.autofill_open = false;
+        self.autofill_token.clear();
+        self.autofill_origin.clear();
+        self.autofill_x = 0.0f32;
+        self.autofill_y = 0.0f32;
+        self.autofill_top = None;
+
         if let Some(af) = doc.obj_get(root, "credentialAutofill") {
             if doc.kind(af) == JSON_OBJECT {
-                self.autofill_open = true;
-                if let Some(s) = doc.obj_get_str(af, "token") { str_set(inout self.autofill_token, s); }
+                let tok = doc.obj_get_str(af, "token") ?? "";
+                let same_token = old_autofill.len() > 0usize && str_eq(prev_autofill_token.as_slice(), tok);
+                str_set(inout self.autofill_token, tok);
                 if let Some(s) = doc.obj_get_str(af, "origin") { str_set(inout self.autofill_origin, s); }
-                self.autofill_x = (doc.obj_get_f64(af, "x") ?? 0.0f64) as f32;
-                self.autofill_y = (doc.obj_get_f64(af, "y") ?? 0.0f64) as f32;
-                self.autofill_items.clear();
+                if let Some(x) = doc.obj_get_f64(af, "x") {
+                    if is_finite(x) { self.autofill_x = x as f32; }
+                }
+                if let Some(y) = doc.obj_get_f64(af, "y") {
+                    if is_finite(y) { self.autofill_y = y as f32; }
+                }
+                if let Some(top) = doc.obj_get_f64(af, "top") {
+                    if is_finite(top) { self.autofill_top = Some(top as f32); }
+                }
                 if let Some(arr) = doc.obj_get(af, "items") {
                     if doc.kind(arr) == JSON_ARRAY {
                         let n = doc.array_len(arr);
                         for i in 0usize..n {
                             let it = doc.array_get(arr, i) ?? continue;
-                            let tgt = Target.fresh(6000usize + i) ?? continue;
-                            var id = StrBuf.new(); if let Some(s) = doc.obj_get_str(it, "id") { let _ = id.push_slice(s); }
+                            let id_s = doc.obj_get_str(it, "id") ?? "";
+                            var retained_tgt: Option[Target] = None;
+                            if same_token {
+                                if !id_s.is_empty() {
+                                    for j in 0usize..old_autofill.len() {
+                                        if str_eq(old_autofill.at[j].id.as_slice(), id_s) {
+                                            retained_tgt = Some(old_autofill.at[j].target);
+                                            break;
+                                        }
+                                    }
+                                } else if i < old_autofill.len() {
+                                    retained_tgt = Some(old_autofill.at[i].target);
+                                }
+                            }
+                            let tgt = retained_tgt ?? (Target.fresh(6000usize + i) ?? continue);
+                            var id = StrBuf.new(); let _ = id.push_slice(id_s);
                             var orig = StrBuf.new(); if let Some(s) = doc.obj_get_str(it, "origin") { let _ = orig.push_slice(s); }
                             var user = StrBuf.new(); if let Some(s) = doc.obj_get_str(it, "username") { let _ = user.push_slice(s); }
                             match self.autofill_items.push(CredentialItem { id: move id, origin: move orig, username: move user, target: tgt }) {
@@ -1671,29 +1889,66 @@ impl ChromeState {
                         }
                     }
                 }
-            } else { self.autofill_open = false; }
-        } else { self.autofill_open = false; }
+                if self.autofill_items.len() > 0usize {
+                    self.autofill_open = true;
+                } else {
+                    self.autofill_token.clear();
+                    self.autofill_origin.clear();
+                    self.autofill_top = None;
+                }
+            }
+        }
 
         // Dialog
+
         if let Some(dg) = doc.obj_get(root, "dialog") {
             if doc.kind(dg) == JSON_OBJECT {
                 let new_id = doc.obj_get_str(dg, "id") ?? "";
                 let is_new = !str_eq(self.dlg_id.as_slice(), new_id);
+                if is_new {
+                    self.dlg_title.clear(); self.dlg_message.clear(); self.dlg_action.clear(); self.dlg_warning.clear();
+                    self.dlg_value.clear(); self.dlg_bm_name.clear();
+                }
                 str_set(inout self.dlg_id, new_id);
                 if let Some(s) = doc.obj_get_str(dg, "kind") { str_set(inout self.dlg_kind, s); }
                 if let Some(s) = doc.obj_get_str(dg, "title") { str_set(inout self.dlg_title, s); }
                 if let Some(s) = doc.obj_get_str(dg, "message") { str_set(inout self.dlg_message, s); }
+                if let Some(s) = doc.obj_get_str(dg, "warning") { str_set(inout self.dlg_warning, s); }
                 if let Some(s) = doc.obj_get_str(dg, "action") { str_set(inout self.dlg_action, s); }
+                if is_new { self.site_rows.clear(); }
+                if str_eq(self.dlg_kind.as_slice(), "proxy-editor") { self.proxy_dialog.load(doc, dg, is_new); }
+                if is_new {
+                    self.passkey_index = 0usize;
+                    self.focus_pin = str_eq(self.dlg_kind.as_slice(), "passkey-pin") || str_eq(self.dlg_kind.as_slice(), "passkey-new-pin");
+                }
+                self.passkey_min = (doc.obj_get_u64(dg, "pinMinimum") ?? 0u64) as usize;
+                self.passkey_image = doc.obj_get_u64(dg, "qrImage") ?? 0u64;
+                self.passkey_size = (doc.obj_get_u64(dg, "qrSize") ?? 0u64) as f32;
+                if str_eq(self.dlg_kind.as_slice(), "site-settings") { load_site_rows(inout self.site_rows, doc, dg); }
+                if str_starts_with(self.dlg_kind.as_slice(), "website-report") {
+                    self.report.can_layout = doc.obj_get_bool(dg, "canIncludeLayout") ?? false;
+                    self.report.can_graphics = doc.obj_get_bool(dg, "canIncludeGraphics") ?? false;
+                    self.report.previous = doc.obj_get_bool(dg, "previous") ?? false;
+                    self.report.next = doc.obj_get_bool(dg, "next") ?? false;
+                    self.report.image_key = doc.obj_get_u64(dg, "reportImage") ?? 0u64;
+                    self.report.aspect = (doc.obj_get_f64(dg, "imageAspect") ?? 1.0f64) as f32;
+                    if is_new {
+                        self.report.image = doc.obj_get_bool(dg, "includeImage") ?? false;
+                        self.report.layout = doc.obj_get_bool(dg, "includeLayout") ?? false;
+                        self.report.graphics = doc.obj_get_bool(dg, "includeGraphics") ?? false;
+                    }
+                }
+                self.dlg_has_website = str_eq(self.dlg_kind.as_slice(), "crash-report-review") && (doc.obj_get_bool(dg, "hasWebsite") ?? false);
                 self.dlg_offer_block = doc.obj_get_bool(dg, "offerBlock") ?? false;
                 self.dlg_removable = doc.obj_get_bool(dg, "removable") ?? false;
                 self.dlg_once = doc.obj_get_bool(dg, "once") ?? false;
                 if is_new {
-                    self.dlg_block = false;
+                    self.dlg_checkbox = str_eq(self.dlg_kind.as_slice(), "crash-report-review") && (doc.obj_get_bool(dg, "includeWebsite") ?? false);
                     self.dlg_bm_folder_open = false;
                     self.dlg_auth_user.clear();
                     self.dlg_auth_pass.clear();
                     if let Some(s) = doc.obj_get_str(dg, "value") { str_set(inout self.dlg_value, s); str_set(inout self.dlg_bm_name, s); }
-                    if let Some(s) = doc.obj_get_str(dg, "url") { str_set(inout self.dlg_bm_url, s); } else { self.dlg_bm_url.clear(); }
+                    if let Some(s) = doc.obj_get_str(dg, "url") { str_set(inout self.dlg_url, s); } else { self.dlg_url.clear(); }
                     if let Some(s) = doc.obj_get_str(dg, "folder") { str_set(inout self.dlg_bm_folder_id, s); } else { self.dlg_bm_folder_id.clear(); }
                     self.dlg_bm_folders.clear();
                     var def_fname = StrBuf.new(); let _ = def_fname.push_slice("Bookmarks bar");
@@ -1715,6 +1970,10 @@ impl ChromeState {
                             }
                         }
                     }
+                }
+                // A saved-login lookup can finish after the first frame. Keep
+                // the current editor targets and any manually typed text.
+                if is_new || (str_eq(self.dlg_kind.as_slice(), "http-auth") && self.dlg_auth_accounts.len() == 0usize) {
                     self.dlg_auth_accounts.clear();
                     if let Some(aarr) = doc.obj_get(dg, "accounts") {
                         if doc.kind(aarr) == JSON_ARRAY {
@@ -1775,8 +2034,91 @@ impl ChromeState {
                         }
                     }
                 }
-            } else { self.dlg_id.clear(); }
-        } else { self.dlg_id.clear(); }
+            } else { self.dlg_id.clear(); self.dlg_value.clear(); self.dlg_auth_pass.clear(); }
+        } else { self.dlg_id.clear(); self.dlg_value.clear(); self.dlg_auth_pass.clear(); }
+
+        if self.dlg_id.is_empty() || !str_eq(self.dlg_kind.as_slice(), "proxy-editor") {
+            (move replace::[ProxyDialog](inout self.proxy_dialog, ProxyDialog.new())).dispose();
+        }
+
+        // Fullscreen mode & trusted notice toast
+        let prev_locked = self.pointer_locked;
+        self.pointer_locked = doc.obj_get_bool(root, "pointerLocked") ?? false;
+        let prev_fullscreen = self.fullscreen;
+        let next_fullscreen = doc.obj_get_bool(root, "fullscreen") ?? false;
+        self.hint_link.clear();
+        self.hint_text.clear();
+        if let Some(hint) = doc.obj_get(root, "pageHint") {
+            str_set(inout self.hint_link, doc.obj_get_str(hint, "link") ?? "");
+            str_set(inout self.hint_text, doc.obj_get_str(hint, "text") ?? "");
+            self.hint_right = doc.obj_get_bool(hint, "right") ?? false;
+            self.hint_page = Rect {
+                x: (doc.obj_get_f64(hint, "x") ?? 0.0f64) as f32, y: (doc.obj_get_f64(hint, "y") ?? 0.0f64) as f32,
+                width: (doc.obj_get_f64(hint, "width") ?? 0.0f64) as f32, height: (doc.obj_get_f64(hint, "height") ?? 0.0f64) as f32
+            };
+            self.hint_x = (doc.obj_get_f64(hint, "anchorX") ?? 0.0f64) as f32;
+            self.hint_y = (doc.obj_get_f64(hint, "anchorY") ?? 0.0f64) as f32;
+        }
+        let next_fullscreen_host = doc.obj_get_str(root, "fullscreenHost") ?? "";
+        if next_fullscreen {
+            let host_changed = !str_eq(self.fullscreen_host.as_slice(), next_fullscreen_host);
+            self.fullscreen = true;
+            str_set(inout self.fullscreen_host, next_fullscreen_host);
+            if !prev_fullscreen {
+                self.close_popovers();
+                self.exiting_panel = PANEL_NONE;
+                self.exiting_submenu = SUBMENU_NONE;
+                self.address_focused = false;
+                self.address_palette_open = false;
+                self.palette_new_tab = false;
+                self.suggestions.clear();
+                self.want_focus_address = false;
+                self.want_select_all_address = false;
+                self.want_focus_find = false;
+                self.want_select_all_find = false;
+                self.resizing_sidebar = false;
+                self.sidebar_hover_deadline_ns = 0u64;
+                self.resizing_split = false;
+                self.vsr_dragging = false;
+                self.drag_active = false;
+                self.drag_landing = false;
+                self.drag_candidate_id.clear();
+                self.pin_anim_active = false;
+                self.contour_animating = false;
+                self.tab_overscroll_settling = false;
+                self.tab_scroll_active_until_ns = 0u64;
+                self.prewarm_tab_id.clear();
+                self.prewarm_at_ns = 0u64;
+                self.chrome_revealed = false;
+                self.reveal_dwell_start_ns = 0u64;
+                self.hide_grace_start_ns = 0u64;
+                self.fullscreen_toast_visible = true;
+                self.fullscreen_toast_until_ns = now_ns + 3000000000u64;
+            } else if host_changed && !next_fullscreen_host.is_empty() {
+                self.fullscreen_toast_visible = true;
+                self.fullscreen_toast_until_ns = now_ns + 3000000000u64;
+            }
+        } else {
+            self.fullscreen = false;
+            self.fullscreen_host.clear();
+            if !self.pointer_locked {
+                self.fullscreen_toast_visible = false;
+                self.fullscreen_toast_until_ns = 0u64;
+            }
+        }
+        if self.pointer_locked && !prev_locked {
+            self.fullscreen_toast_visible = true;
+            self.fullscreen_toast_until_ns = now_ns + 3000000000u64;
+        }
+
+        // Page context menu & select/datalist dropdown
+        self.extensions.apply_snapshot(doc, root);
+        self.page_menus.apply_snapshot(doc, root);
+
+        // Interactive page screenshot capture overlay
+        self.app_window = doc.obj_get_bool(root, "appWindow") ?? false;
+        if self.app_window { read_download_toasts(inout self.app_downloads, doc, root); }
+        self.page_capture.apply_snapshot(doc, root);
     }
 
     pub fn apply_proxy_state(inout self, json: Slice[u8]) can(Alloc) {
@@ -1874,6 +2216,7 @@ impl ChromeState {
     }
 
     pub fn apply_credentials_list(inout self, json: Slice[u8]) can(Alloc) {
+        if !self.cred_open { return; }
         let doc = match JsonDoc.parse(json) { Ok(d) => move d, Err(_) => return };
         defer (move doc).dispose();
         let root = doc.root();
@@ -1882,6 +2225,11 @@ impl ChromeState {
         if let Some(st) = doc.obj_get_str(root, "status") { str_set(inout self.cred_status, st); }
         if let Some(arr) = doc.obj_get(root, "items") {
             if doc.kind(arr) == JSON_ARRAY {
+                if self.cred_screen == 1u8 {
+                    self.cred_dirty = false;
+                    self.cred_draft_pass.clear();
+                    self.cred_screen = 0u8;
+                }
                 self.cred_items.clear();
                 let n = doc.array_len(arr);
                 for i in 0usize..n {
@@ -1904,10 +2252,234 @@ impl ChromeState {
         defer (move doc).dispose();
         let root = doc.root();
         self.cred_busy = false;
+        if !self.cred_open || self.cred_screen != 1u8 || self.cred_dirty { return; }
+        let id = doc.obj_get_str(root, "id") ?? return;
+        if !str_eq(id, self.cred_draft_id.as_slice()) { return; }
         if let Some(pw) = doc.obj_get_str(root, "password") {
             str_set(inout self.cred_draft_pass, pw);
             self.cred_revealed = true;
         }
+    }
+    pub fn is_tab_visible_for_activity(self, tab_id: Slice[u8]) -> bool {
+        if tab_id.is_empty() || self.tabs.len() == 0usize || self.active_tab_id.is_empty() {
+            return true;
+        }
+        if str_eq(tab_id, self.active_tab_id.as_slice()) {
+            return true;
+        }
+        for i in 0usize..self.splits.len() {
+            if (str_eq(self.splits.at[i].first_tab_id.as_slice(), self.active_tab_id.as_slice())
+                    && str_eq(self.splits.at[i].second_tab_id.as_slice(), tab_id))
+                || (str_eq(self.splits.at[i].second_tab_id.as_slice(), self.active_tab_id.as_slice())
+                    && str_eq(self.splits.at[i].first_tab_id.as_slice(), tab_id)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    pub fn apply_automation_activity(inout self, json: Slice[u8], now_ns: u64) can(Alloc) {
+        let doc = match JsonDoc.parse(json) { Ok(d) => move d, Err(_) => return };
+        defer (move doc).dispose();
+        let root = doc.root();
+        if doc.kind(root) != JSON_OBJECT { return; }
+        let kind_s = doc.obj_get_str(root, "kind") ?? return;
+        if kind_s.is_empty() { return; }
+        let tab_id_s = doc.obj_get_str(root, "tabId") ?? "";
+
+        var has_vp = false;
+        var vp = Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 };
+        if let Some(vobj) = doc.obj_get(root, "viewport") {
+            if doc.kind(vobj) == JSON_OBJECT {
+                if let Some(vx) = doc.obj_get_f64(vobj, "x") {
+                    if let Some(vy) = doc.obj_get_f64(vobj, "y") {
+                        if let Some(vw) = doc.obj_get_f64(vobj, "width") {
+                            if let Some(vh) = doc.obj_get_f64(vobj, "height") {
+                                if is_finite(vx) && is_finite(vy) && is_finite(vw) && is_finite(vh) {
+                                    has_vp = true;
+                                    vp = Rect { x: vx as f32, y: vy as f32, width: vw as f32, height: vh as f32 };
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        var has_zoom = false;
+        var zoom_val: f32 = 1.0f32;
+        if let Some(z) = doc.obj_get_f64(root, "zoom") {
+            if is_finite(z) && z > 0.0f64 {
+                has_zoom = true;
+                zoom_val = z as f32;
+            }
+        }
+
+        var idx: Option[usize] = None;
+        for i in 0usize..self.activity_overlays.len() {
+            if str_eq(self.activity_overlays.at[i].tab_id.as_slice(), tab_id_s) {
+                idx = Some(i);
+                break;
+            }
+        }
+
+        if str_eq(kind_s, "keepalive") {
+            if let Some(i) = idx {
+                if has_vp { self.activity_overlays.at[i].has_viewport = true; self.activity_overlays.at[i].viewport = vp; }
+                if has_zoom { self.activity_overlays.at[i].zoom = zoom_val; }
+                if self.activity_overlays.at[i].active {
+                    self.activity_overlays.at[i].last_activity_ns = now_ns;
+                }
+            }
+            return;
+        }
+
+        if str_eq(kind_s, "end") {
+            if let Some(i) = idx {
+                if self.activity_overlays.at[i].active && self.activity_overlays.at[i].kind == ACTIVITY_EVALUATE {
+                    let elapsed = if now_ns > self.activity_overlays.at[i].started_ns {
+                        now_ns - self.activity_overlays.at[i].started_ns
+                    } else { 0u64 };
+                    if elapsed < 300000000u64 {
+                        self.activity_overlays.at[i].visible = false;
+                        self.activity_overlays.at[i].active = false;
+                        return;
+                    }
+                    self.activity_overlays.at[i].last_activity_ns = if now_ns >= 1050000000u64 {
+                        now_ns - 1050000000u64
+                    } else { 0u64 };
+                }
+            }
+            return;
+        }
+
+        let k = if str_eq(kind_s, "click") { ACTIVITY_CLICK }
+            else if str_eq(kind_s, "drag") { ACTIVITY_DRAG }
+            else if str_eq(kind_s, "scroll") { ACTIVITY_SCROLL }
+            else if str_eq(kind_s, "type") { ACTIVITY_TYPE }
+            else if str_eq(kind_s, "evaluate") { ACTIVITY_EVALUATE }
+            else { ACTIVITY_OTHER };
+
+        var has_point = false;
+        var px: f32 = 0.0f32;
+        var py: f32 = 0.0f32;
+        if let Some(pobj) = doc.obj_get(root, "point") {
+            if doc.kind(pobj) == JSON_OBJECT {
+                if let Some(x) = doc.obj_get_f64(pobj, "x") {
+                    if let Some(y) = doc.obj_get_f64(pobj, "y") {
+                        if is_finite(x) && is_finite(y) {
+                            has_point = true;
+                            px = x as f32;
+                            py = y as f32;
+                        }
+                    }
+                }
+            }
+        }
+
+        var has_from = false;
+        var fx: f32 = 0.0f32;
+        var fy: f32 = 0.0f32;
+        if let Some(fobj) = doc.obj_get(root, "from") {
+            if doc.kind(fobj) == JSON_OBJECT {
+                if let Some(x) = doc.obj_get_f64(fobj, "x") {
+                    if let Some(y) = doc.obj_get_f64(fobj, "y") {
+                        if is_finite(x) && is_finite(y) {
+                            has_from = true;
+                            fx = x as f32;
+                            fy = y as f32;
+                        }
+                    }
+                }
+            }
+        }
+
+        var has_field = false;
+        var field_rect = Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 };
+        if let Some(bobj) = doc.obj_get(root, "field") {
+            if doc.kind(bobj) == JSON_OBJECT {
+                if let Some(bx) = doc.obj_get_f64(bobj, "x") {
+                    if let Some(by) = doc.obj_get_f64(bobj, "y") {
+                        if let Some(bw) = doc.obj_get_f64(bobj, "width") {
+                            if let Some(bh) = doc.obj_get_f64(bobj, "height") {
+                                if is_finite(bx) && is_finite(by) && is_finite(bw) && is_finite(bh) {
+                                    has_field = true;
+                                    field_rect = Rect { x: bx as f32, y: by as f32, width: bw as f32, height: bh as f32 };
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let target_idx: usize = match idx {
+            Some(i) => i,
+            None => {
+                var tid = StrBuf.new();
+                let _ = tid.push_slice(tab_id_s);
+                let item = ActivityOverlay {
+                    tab_id: move tid,
+                    active: false,
+                    visible: false,
+                    kind: ACTIVITY_OTHER,
+                    started_ns: 0u64,
+                    last_activity_ns: 0u64,
+                    has_point: false,
+                    from_x: 0.0f32,
+                    from_y: 0.0f32,
+                    point_x: 0.0f32,
+                    point_y: 0.0f32,
+                    has_field: false,
+                    field: Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 },
+                    has_viewport: false,
+                    viewport: Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 },
+                    zoom: 1.0f32,
+                };
+                match self.activity_overlays.push(move item) {
+                    Ok(_) => self.activity_overlays.len() - 1usize,
+                    Err(e) => { let Unstored { item: d, reason: _ } = move e; (move d).dispose(); return; },
+                }
+            }
+        };
+
+        if has_vp {
+            self.activity_overlays.at[target_idx].has_viewport = true;
+            self.activity_overlays.at[target_idx].viewport = vp;
+        }
+        if has_zoom {
+            self.activity_overlays.at[target_idx].zoom = zoom_val;
+        }
+
+        let was_visible = self.activity_overlays.at[target_idx].visible;
+        let prev_x = self.activity_overlays.at[target_idx].point_x;
+        let prev_y = self.activity_overlays.at[target_idx].point_y;
+        self.activity_overlays.at[target_idx].last_activity_ns = now_ns;
+        self.activity_overlays.at[target_idx].started_ns = now_ns;
+        self.activity_overlays.at[target_idx].kind = k;
+        self.activity_overlays.at[target_idx].has_field = has_field;
+        self.activity_overlays.at[target_idx].field = field_rect;
+        self.activity_overlays.at[target_idx].has_point = has_point;
+        if has_point {
+            var next_fx = if has_from { fx } else { prev_x };
+            var next_fy = if has_from { fy } else { prev_y };
+            if !was_visible && k != ACTIVITY_DRAG {
+                next_fx = px;
+                next_fy = py;
+            }
+            self.activity_overlays.at[target_idx].from_x = next_fx;
+            self.activity_overlays.at[target_idx].from_y = next_fy;
+            self.activity_overlays.at[target_idx].point_x = px;
+            self.activity_overlays.at[target_idx].point_y = py;
+        }
+
+        if !self.is_tab_visible_for_activity(tab_id_s) {
+            self.activity_overlays.at[target_idx].visible = false;
+            self.activity_overlays.at[target_idx].active = false;
+            return;
+        }
+        self.activity_overlays.at[target_idx].active = true;
+        self.activity_overlays.at[target_idx].visible = k != ACTIVITY_EVALUATE;
     }
 }
 
@@ -1954,4 +2526,65 @@ pub fn ease_out_cubic(t: f32) -> f32 {
     let clamped = if t < 0.0f32 { 0.0f32 } else if t > 1.0f32 { 1.0f32 } else { t };
     let u = 1.0f32 - clamped;
     return 1.0f32 - u * u * u;
+}
+
+@test fn tab_unload_availability() can(Alloc, Panic) {
+    var st = match ChromeState.new(1000.0f32, 700.0f32) { Ok(v) => move v, Err(_) => { assert(false); return; } };
+    defer (move st).dispose();
+
+    let snap = "{\"version\":1,\"revision\":1,\"activeTabId\":\"active\",\"tabs\":[{\"id\":\"active\",\"url\":\"https://a.example\",\"title\":\"Active\",\"pinned\":false,\"private\":false,\"discarded\":false},{\"id\":\"split_partner\",\"url\":\"https://s.example\",\"title\":\"Split\",\"pinned\":false,\"private\":false,\"discarded\":false},{\"id\":\"inactive_normal\",\"url\":\"https://b.example\",\"title\":\"Normal\",\"pinned\":false,\"private\":false,\"discarded\":false},{\"id\":\"inactive_discarded\",\"url\":\"https://c.example\",\"title\":\"Discarded\",\"pinned\":false,\"private\":false,\"discarded\":true},{\"id\":\"inactive_pinned\",\"url\":\"https://d.example\",\"title\":\"Pinned\",\"pinned\":true,\"private\":false,\"discarded\":false},{\"id\":\"inactive_private\",\"url\":\"https://e.example\",\"title\":\"Private\",\"pinned\":false,\"private\":true,\"discarded\":false}],\"splits\":[{\"id\":\"sp1\",\"firstTabId\":\"active\",\"secondTabId\":\"split_partner\",\"axis\":\"horizontal\",\"ratio\":0.5}]}";
+    st.apply_snapshot(snap, 1000u64);
+
+    assert(st.tabs.len() == 6usize);
+    assert(!st.tabs.at[0].discarded);
+    assert(st.tabs.at[3].discarded);
+
+    assert(!st.can_unload_tab(0usize)); // active
+    assert(!st.can_unload_tab(1usize)); // visible in active split
+    assert(st.can_unload_tab(2usize));  // inactive unpinned normal
+    assert(!st.can_unload_tab(3usize)); // already discarded
+    assert(!st.can_unload_tab(4usize)); // pinned
+    assert(st.can_unload_tab(5usize)); // private
+    assert(!st.can_unload_tab(6usize)); // out of bounds
+
+    st.emit_tab_cmd("tab.unload", "inactive_normal");
+    assert(str_eq(st.commands.as_slice(), "{\"type\":\"tab.unload\",\"tabId\":\"inactive_normal\"}\n"));
+}
+
+@test fn address_drafts_follow_tab_identity() can(Alloc, Panic) {
+    var st = match ChromeState.new(1000.0f32, 700.0f32) { Ok(v) => move v, Err(_) => { assert(false); return; } };
+    defer (move st).dispose();
+    st.apply_snapshot("{\"activeTabId\":\"a\",\"tabs\":[{\"id\":\"a\"},{\"id\":\"b\"}]}", 1u64);
+    str_set(inout st.tabs.at[0].address_draft, "first");
+    st.apply_snapshot("{\"activeTabId\":\"b\",\"tabs\":[{\"id\":\"b\"},{\"id\":\"a\"}],\"addressSuggestions\":{\"query\":1,\"items\":[{\"text\":\"first\"}]}}", 2u64);
+    assert(st.address_text.is_empty() && st.suggestions.is_empty());
+    str_set(inout st.tabs.at[0].address_draft, "second");
+    st.apply_snapshot("{\"activeTabId\":\"a\",\"tabPatchIndex\":1,\"tabs\":[{\"id\":\"a\"}]}", 3u64);
+    assert(str_eq(st.address_text.as_slice(), "first"));
+    st.apply_snapshot("{\"activeTabId\":\"b\",\"tabs\":[{\"id\":\"b\"}]}", 4u64);
+    assert(str_eq(st.address_text.as_slice(), "second"));
+    st.apply_snapshot("{\"activeTabId\":\"b\",\"tabs\":[{\"id\":\"b\",\"url\":\"https://example.org/\"}]}", 5u64);
+    assert(st.tabs.at[0].address_draft.is_empty());
+    str_set(inout st.tabs.at[0].address_draft, "edit");
+    st.address_focused = true;
+    st.sync_address();
+    assert(str_eq(st.address_text.as_slice(), "edit") && st.address_dirty);
+    st.address_focused = false;
+    st.sync_address();
+    assert(str_eq(st.address_text.as_slice(), "https://example.org/"));
+}
+
+@test fn tab_patch_and_reorder_preserve_targets() can(Alloc, Panic) {
+    var st = match ChromeState.new(1000.0f32, 700.0f32) { Ok(v) => move v, Err(_) => { assert(false); return; } };
+    defer (move st).dispose();
+    st.apply_snapshot("{\"activeTabId\":\"b\",\"tabs\":[{\"id\":\"a\",\"title\":\"A\"},{\"id\":\"b\"}]}", 1u64);
+    let a = st.tabs.at[0].tab_target.id();
+    let b = st.tabs.at[1].tab_target.id();
+    st.apply_snapshot("{\"activeTabId\":\"b\",\"tabPatchIndex\":1,\"tabs\":[{\"id\":\"b\",\"title\":\"B\",\"audible\":true}]}", 2u64);
+    assert(st.tabs.len() == 2usize && st.tabs.at[1].audible && st.tabs.at[1].tab_target.id() == b);
+    assert(str_eq(st.tabs.at[0].title.as_slice(), "A") && str_eq(st.tabs.at[1].title.as_slice(), "B"));
+    st.apply_snapshot("{\"activeTabId\":\"b\",\"tabPatchIndex\":0,\"tabs\":[{\"id\":\"b\"}]}", 3u64);
+    assert(st.tabs.at[0].tab_target.id() == a && st.tabs.at[1].audible);
+    st.apply_snapshot("{\"activeTabId\":\"b\",\"tabs\":[{\"id\":\"b\"},{\"id\":\"c\"},{\"id\":\"a\"}]}", 4u64);
+    assert(st.tabs.len() == 3usize && st.tabs.at[0].tab_target.id() == b && st.tabs.at[2].tab_target.id() == a);
 }

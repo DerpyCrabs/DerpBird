@@ -32,10 +32,20 @@ def main():
     out.mkdir()
     binary = engine_build()/'bin/ladybird'
     group = 'derpbird_overlay_'+str(os.getpid())
+    # DerpL module numbers depend on the resolved dependency graph.
+    names = subprocess.check_output(['nm', '--defined-only', str(binary)], text=True)
+    (address,) = [int(line.split()[0], 16) for line in names.splitlines() if line.endswith('_Swapchain_present')]
+    # perf cannot resolve local DerpL symbols without DWARF. Uprobes take
+    # a file offset, which may differ from the address printed by nm.
+    sections = subprocess.check_output(['objdump', '-h', str(binary)], text=True)
+    (code,) = [row.split() for row in sections.splitlines() if row.split()[1:2] == ['.text']]
+    size, vma, _, offset = (int(field, 16) for field in code[2:6])
+    assert vma <= address < vma + size
+    rune_present = hex(address - vma + offset)
     symbols = {
+        'rune_present': (binary, rune_present),
         'readback': (engine_build()/'lib/liblagom-gfx.so', '_ZN3Gfx29read_linux_dmabuf_into_bitmapERKNS_13VulkanContextERKNS_17LinuxDmaBufHandleE'),
-        'present': (binary, '_ZN8Ladybird18WaylandPageSurface7presentER7QWindowRKNS0_5FrameE'),
-        'overlay': (binary, '_ZN8Ladybird18WaylandPageSurface12show_overlayER7QWindowRK6QImage6QPoint'),
+        'present': (binary, '_ZN8Ladybird18WaylandPageSurface7presentEP10wl_surfaceRKNS0_5FrameE'),
     }
     installed = []
     results = {}
@@ -88,7 +98,8 @@ def main():
                 print(case,counts,flush=True)
                 assert counts['present']>100, 'GPU page surface was not exercised'
                 assert counts['readback']==0, 'Floating UI forced page GPU readback'
-                if case!='baseline': assert counts['overlay']>0, 'Overlay was not composited above page'
+                if case == 'activity': assert counts['rune_present'] > results['baseline']['probes']['rune_present'] + 10, 'Activity overlay was not composited above page'
+                if case == 'find-bar': assert counts['rune_present'] > 0, 'Find bar did not reach the Rune swapchain'
                 bench.check_sample('video',metrics)
                 if case == 'activity': time.sleep(1.6)
                 if case == 'find-bar': desktop.keys('-k','Escape')

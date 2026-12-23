@@ -2,19 +2,17 @@
 #include <AK/JsonObject.h>
 #include <LibWebView/ViewImplementation.h>
 #include <LibWebView/WebDriverBiDi.h>
-#include <QObject>
-#include <QPointer>
-#include <QTimer>
+#include <LibCore/Timer.h>
 
 namespace Ladybird {
 
 // Lives alongside canonical traversables (in Hub in the Qt browser).
-class DerpBirdAutomationBackend final : public QObject {
+class DerpBirdAutomationBackend final {
+    AK_ALLOC_WITH_KMALLOC;
 public:
     using Reply = Function<void(JsonValue)>;
-    explicit DerpBirdAutomationBackend(QObject* parent, Function<void(JsonValue)> event)
-        : QObject(parent)
-        , m_bidi(WebView::WebDriverBiDi::Transport {
+    explicit DerpBirdAutomationBackend(Function<void(JsonValue)> event)
+        : m_bidi(WebView::WebDriverBiDi::Transport {
             .complete_command = [this](u64 id, Web::WebDriver::Response response) {
                 JsonObject packet;
                 if (response.is_error()) {
@@ -27,6 +25,7 @@ public:
                 JsonObject packet; packet.set("type"sv, "event"sv); packet.set("method"sv, AK::move(name)); packet.set("params"sv, AK::move(params));
                 event(AK::move(packet));
             },
+            .host_manages_tab_focus = true,
         })
     {
         Vector<String> events { "log.entryAdded"_string, "network.beforeRequestSent"_string,
@@ -41,18 +40,28 @@ public:
     void request(String method, JsonValue params, Reply reply)
     {
         auto id = ++m_next_id;
-        m_replies.set(id, AK::move(reply));
-        QTimer::singleShot(55000, this, [this, id] {
+        auto timer = Core::Timer::create_single_shot(AK::Duration::from_seconds(55), [this, id] {
             fail(id, "timeout"sv, "Automation command timed out"sv);
         });
+        timer->start();
+        m_replies.set(id, Pending { AK::move(reply), AK::move(timer) });
         m_bidi.run_command(id, method, AK::move(params));
     }
 private:
-    void complete(u64 id, JsonValue value) { if (auto callback = m_replies.take(id); callback.has_value()) (*callback)(AK::move(value)); }
+    struct Pending {
+        Reply reply;
+        NonnullRefPtr<Core::Timer> timer;
+    };
+
+    void complete(u64 id, JsonValue value)
+    {
+        if (auto pending = m_replies.take(id); pending.has_value())
+            pending->reply(AK::move(value));
+    }
     void fail(u64 id, StringView error, StringView message) {
         JsonObject packet; packet.set("type"sv, "error"sv); packet.set("error"sv, error); packet.set("message"sv, message); complete(id, AK::move(packet));
     }
-    HashMap<u64, Reply> m_replies;
+    HashMap<u64, Pending> m_replies;
     u64 m_next_id { 0 };
     WebView::WebDriverBiDi m_bidi;
 };

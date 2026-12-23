@@ -3,12 +3,12 @@
 BUILDDIR="$startdir/artifacts/arch"
 pkgname=derpbird
 pkgver=0.1.0
-pkgrel=129
+pkgrel=148
 pkgdesc='DerpBird with native MCP automation'
 arch=('x86_64')
 license=('OFL-1.1' 'MIT' 'BSD-2-Clause' 'MPL-2.0' 'GPL-3.0-or-later' 'Apache-2.0')
-depends=('libportal' 'gst-plugin-pipewire' 'gst-plugins-base-libs' 'ffmpeg' 'qt6-base' 'qt6-svg' 'qt6-wayland' 'glib2' 'gcc-libs' 'glibc' 'fontconfig' 'ca-certificates' 'libglvnd' 'qt6-positioning' 'libpulse' 'libsecret' 'duktape' 'libdrm' 'libxcb' 'libxkbcommon' 'ncurses' 'vulkan-icd-loader' 'wayland' 'xcb-util-wm' 'pixman' 'fribidi' 'libunibreak' 'libutf8proc')
-makedepends=('python' 'patchelf' 'cmake' 'ninja' 'git' 'curl' 'autoconf-archive' 'nasm' 'qt6-tools' 'unzip' 'zip')
+depends=('at-spi2-core' 'libportal' 'gst-plugin-pipewire' 'gst-plugins-base-libs' 'ffmpeg' 'glib2' 'gcc-libs' 'glibc' 'fontconfig' 'ca-certificates' 'libglvnd' 'libpulse' 'libsecret' 'duktape' 'libdrm' 'libxcb' 'libxkbcommon' 'ncurses' 'vulkan-icd-loader' 'wayland' 'xcb-util-wm' 'fribidi' 'harfbuzz' 'libpng' 'freetype2' 'libunibreak' 'libutf8proc')
+makedepends=('python' 'patchelf' 'cmake' 'ninja' 'git' 'curl' 'autoconf-archive' 'nasm' 'vulkan-headers' 'wayland-protocols' 'unzip' 'zip')
 options=('!strip' '!debug' '!lto')
 
 build() {

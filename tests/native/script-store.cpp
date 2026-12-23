@@ -1,13 +1,55 @@
-#include <DerpBirdScriptStore.h>
 #include <DerpBirdPageSources.h>
-#include <QTemporaryDir>
+#include <DerpBirdScriptStore.h>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <string>
+
+namespace {
+
+struct TemporaryDirectory {
+    std::string path;
+
+    TemporaryDirectory()
+    {
+        std::error_code ec;
+        auto base = std::filesystem::temp_directory_path(ec);
+        VERIFY(!ec);
+        auto tmpl = (base / "derpbird-script-store-XXXXXX").string();
+        auto* created = ::mkdtemp(tmpl.data());
+        VERIFY(created != nullptr);
+        path = created;
+    }
+
+    ~TemporaryDirectory()
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+
+    String root() const
+    {
+        return MUST(String::from_utf8(StringView { path.data(), path.size() }));
+    }
+
+    String child(StringView name) const
+    {
+        return MUST(String::formatted("{}/{}", StringView { path.data(), path.size() }, name));
+    }
+};
+
+ByteBuffer read_all(String const& file_path)
+{
+    auto file = MUST(Core::File::open(file_path.bytes_as_string_view(), Core::File::OpenMode::Read));
+    return MUST(file->read_until_eof());
+}
+
+}
 
 int main()
 {
-    QTemporaryDir directory;
-    VERIFY(directory.isValid());
-    auto path = directory.path() + "/profile/userscripts.json";
+    TemporaryDirectory directory;
+    auto path = directory.child("profile/userscripts.json"sv);
     Ladybird::DerpBirdScriptStore store(path);
     MUST(store.load());
     VERIFY(store.revision() == 0);
@@ -23,31 +65,28 @@ int main()
     Ladybird::DerpBirdScriptStore reopened(path);
     MUST(reopened.load());
     VERIFY(JsonValue(reopened.items()).serialized() == data.serialized());
-    QFile file(path);
-    VERIFY(file.open(QIODevice::ReadOnly));
-    auto original = file.readAll();
-    file.close();
-    VERIFY(!(file.permissions() & (QFileDevice::ReadGroup | QFileDevice::ReadOther | QFileDevice::WriteGroup | QFileDevice::WriteOther)));
+    auto original = read_all(path);
+    auto file_stat = MUST(Core::System::stat(path.bytes_as_string_view()));
+    VERIFY((file_stat.st_mode & (S_IRGRP | S_IROTH | S_IWGRP | S_IWOTH)) == 0);
     VERIFY(store.replace(JsonArray {}, 0).is_error());
     auto duplicates = data.as_array();
     duplicates.must_append(data.as_array().at(0));
     VERIFY(store.replace(move(duplicates), 1).is_error());
     VERIFY(store.revision() == 1 && store.items().size() == 1);
-    VERIFY(file.open(QIODevice::ReadOnly));
-    VERIFY(file.readAll() == original);
-    file.close();
-    VERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
-    VERIFY(file.write("{broken") == 7);
-    file.close();
+    VERIFY(read_all(path) == original);
+    {
+        auto file = MUST(Core::File::open(path.bytes_as_string_view(), Core::File::OpenMode::Write | Core::File::OpenMode::Truncate));
+        MUST(file->write_until_depleted("{broken"sv.bytes()));
+    }
     VERIFY(store.load().is_error());
     VERIFY(store.revision() == 1 && store.items().size() == 1);
-    Ladybird::DerpBirdScriptStore impossible(directory.path());
+    Ladybird::DerpBirdScriptStore impossible(directory.root());
     VERIFY(impossible.replace(data.as_array(), 0).is_error());
     VERIFY(impossible.items().is_empty() && impossible.revision() == 0);
     MUST(store.replace(JsonArray {}, 1));
     MUST(reopened.load());
     VERIFY(reopened.items().is_empty());
-    Ladybird::DerpBirdScriptStore permissions(directory.path() + "/permissions.json");
+    Ladybird::DerpBirdScriptStore permissions(directory.child("permissions.json"sv));
     auto requested = data.as_array();
     requested.values()[0].as_object().set("fileAccessGranted"sv, true);
     MUST(permissions.replace_from_editor(requested, 0));
@@ -80,11 +119,11 @@ int main()
     record.set("metadata"sv, move(meta));
     auto sources = MUST(JsonValue::from_string(R"JSON([{"url":"https://example.com/library.js","source":"var library = 42;"}])JSON"sv));
     record.set("requiredSources"sv, sources);
-    Ladybird::DerpBirdScriptStore dependencies(directory.path() + "/dependencies.json");
+    Ladybird::DerpBirdScriptStore dependencies(directory.child("dependencies.json"sv));
     auto forged = MUST(dependencies.prepare_from_editor(cached, 0));
     VERIFY(!forged.at(0).as_object().has("requiredSources"sv));
     MUST(dependencies.replace(cached, 0));
-    Ladybird::DerpBirdScriptStore restored(directory.path() + "/dependencies.json");
+    Ladybird::DerpBirdScriptStore restored(directory.child("dependencies.json"sv));
     MUST(restored.load());
     VERIFY(restored.items().at(0).as_object().get("requiredSources"sv)->serialized() == sources.serialized());
     record.set("requiredSources"sv, JsonArray {});
@@ -99,7 +138,7 @@ int main()
     auto revoked = MUST(dependencies.prepare_from_editor(cached, 1));
     VERIFY(!revoked.at(0).as_object().has("requiredSources"sv));
     VERIFY(dependencies.prepare_from_editor(cached, 0).is_error());
-    Ladybird::DerpBirdScriptStore page_scripts(directory.path() + "/page-scripts.json");
+    Ladybird::DerpBirdScriptStore page_scripts(directory.child("page-scripts.json"sv));
     auto matching = data.as_array();
     matching.values()[0].as_object().set("enabled"sv, false);
     auto page_metadata = *matching.at(0).as_object().get_object("metadata"sv);
@@ -107,7 +146,7 @@ int main()
     page_metadata.set("excludeMatches"sv, move(exclusions));
     matching.values()[0].as_object().set("metadata"sv, move(page_metadata));
     MUST(page_scripts.replace(matching, 0));
-    Ladybird::DerpBirdStyleStore page_styles(directory.path() + "/page-styles.json");
+    Ladybird::DerpBirdStyleStore page_styles(directory.child("page-styles.json"sv));
     auto style_items = MUST(JsonValue::from_string(R"([{"id":"style","name":"Site theme","enabled":true,"source":"body{}","sections":[{"css":"body{}","conditions":[{"type":"domain","value":"example.com"}]}]}])"sv));
     MUST(page_styles.replace(style_items.as_array()));
     auto status_for = [&](StringView address) { return MUST(Ladybird::derpbird_page_sources(URL::Parser::basic_parse(address).release_value(), "tab"_string, false, page_styles, page_scripts)); };

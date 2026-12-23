@@ -406,7 +406,7 @@ def main():
     report['compatibility'] = {'fixtureHash':hashlib.sha256(b''.join(p.read_bytes() for p in inputs)).hexdigest(),
         'machine':platform.machine(),'kernel':platform.release(), 'cpu':next((line for line in Path('/proc/cpuinfo').read_text().splitlines() if line.startswith('model name')), ''),
         'affinity':sorted(os.sched_getaffinity(0)), 'samples':args.samples,'warmups':args.warmups,'duration':args.duration,
-        'captureHz':20,'pointerHz':500,'renderer':'headless sway/pixman','scenarios':args.scenario or list(SCENARIOS)}
+        'captureHz':20,'pointerHz':500,'renderer':'headless sway/gles2','scenarios':args.scenario or list(SCENARIOS)}
     report['revisions'] = {name:subprocess.check_output(['git','-C',str(path),'rev-parse','HEAD'],text=True).strip() for name,path in [('browser',ROOT),('engine',ROOT/'vendor/ladybird')]}
     def save():
         (out/'report.json').write_text(json.dumps(report,indent=2)+'\n')

@@ -1,4 +1,4 @@
-#include <DerpBirdSourceFolders.h>
+#include "DerpBirdSourceFolders.h"
 #include <QTemporaryDir>
 #include <cstdio>
 

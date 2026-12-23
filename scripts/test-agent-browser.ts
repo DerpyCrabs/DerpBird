@@ -5,9 +5,15 @@ import { join } from 'node:path';
 import { symlink, unlink } from 'node:fs/promises';
 import { AgentSessions } from '../src/automation/sessions';
 import { manageSource } from '../src/automation/sources';
-import { NativeConnection } from '../src/automation/connection';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+
+function mcpTransport(socket: string) {
+  const launcher = process.env.AGENT_TEST_MCP;
+  const args = ['--socket', socket];
+  if (!launcher) args.unshift('src/automation/server.ts');
+  return new StdioClientTransport({ command: launcher || 'bun', args, cwd: process.cwd(), stderr: 'pipe' });
+}
 
 const sessions = new AgentSessions();
 const attached = new AgentSessions();
@@ -26,9 +32,7 @@ try {
   await symlink(first.socket, advertisedSocket);
   try { assert((await sessions.discover()).some(browser => browser.socket === advertisedSocket && browser.windows.length === 1)); }
   finally { await unlink(advertisedSocket); }
-  console.log('Launched agent window', first.id);
-  console.log('Windows', JSON.stringify(await sessions.browser.windows()));
-  console.log('Contexts', JSON.stringify(await sessions.browser.connection.request('browsingContext.getTree')));
+  console.log('Launched agent window');
   let snapshot = await sessions.browser.navigate(fixture);
   assert.match(snapshot, /Agent fixture/);
   await sessions.browser.navigate(new URL('/frame?name=Back', fixture).href);
@@ -122,7 +126,7 @@ try {
   console.log('Attached client disconnect preserved the browser');
 
   client = new Client({ name: 'derpbird-integration-test', version: '1.0.0' });
-  await client.connect(new StdioClientTransport({ command: 'bun', args: ['src/automation/server.ts', '--socket', first.socket], cwd: process.cwd(), stderr: 'pipe' }));
+  await client.connect(mcpTransport(first.socket));
   const tools = await client.listTools();
   assert(tools.tools.some(tool => tool.name === 'browser_snapshot'));
   const shell = await client.callTool({ name: 'derpbird_shell', arguments: {} });
@@ -161,6 +165,7 @@ try {
   assert(workspaceState.workspaces.items.some((item: any) => item.name === 'Agent test'));
   const restored = await client.callTool({ name: 'derpbird_shell', arguments: { command: { type: 'workspace.switch', id: workspacesBefore.active } } });
   assert.equal(restored.isError, undefined);
+  assert.equal(JSON.parse((restored.content as any)[0].text).workspaces.active, workspacesBefore.active);
   await client.close(); client = undefined;
   console.log('MCP SDK client handshake and tool call passed');
 
@@ -174,7 +179,7 @@ try {
   const menu = commandState.scriptCommands.find((command: any) => command.label === 'Agent menu');
   assert(menu, 'GM menu command must be exposed in shell state');
   client = new Client({ name: 'derpbird-menu-test', version: '1.0.0' });
-  await client.connect(new StdioClientTransport({ command: 'bun', args: ['src/automation/server.ts', '--socket', first.socket], cwd: process.cwd(), stderr: 'pipe' }));
+  await client.connect(mcpTransport(first.socket));
   const invoked = await client.callTool({ name: 'derpbird_shell', arguments: { command: { type: 'script.command', tabId: commandState.activeTabId, id: menu.id } } });
   assert.equal(invoked.isError, undefined, JSON.stringify(invoked));
   await client.close(); client = undefined;
@@ -236,6 +241,7 @@ try {
   const splitTabs = await sessions.browser.tabs();
   const firstSplitTab = splitTabs.find(tab => tab.context === originalContext)!;
   const secondSplitTab = splitTabs.find(tab => tab.context === sessions.browser.context)!;
+  assert.equal(firstSplitTab.workspace, secondSplitTab.workspace);
   await sessions.browser.currentShell({ type: 'command', command: { type: 'tab.split', tabId: secondSplitTab.id, targetId: firstSplitTab.id, edge: 'right' } });
   const splitState = await sessions.browser.currentShell({ type: 'snapshot' });
   assert(splitState.splits.some((split: any) => [split.firstTabId, split.secondTabId].includes(firstSplitTab.id) && [split.firstTabId, split.secondTabId].includes(secondSplitTab.id)));
@@ -272,9 +278,12 @@ try {
   assert.equal(state.automation.enabled, true);
   const contexts = await sessions.browser.connection.request('browsingContext.getTree');
   const chrome = contexts.contexts.find((item: any) => item.url.startsWith('about:derpbird'));
-  assert(chrome, 'Shell must be present for native UI verification');
-  const shellResult = await sessions.browser.connection.request('script.evaluate', { target: { context: chrome.context }, expression: `document.querySelector('[aria-label="Disable AI browser access"]') === null && document.querySelector('[aria-label="Enable AI browser access"]') === null`, awaitPromise: false });
-  assert.equal(shellResult.result.value, true, 'Local automation needs no opt-in controls');
+  assert(!chrome, 'Native Rune chrome must not expose a page browsing context');
+  const nativeChrome = await sessions.browser.currentShell({ type: 'automation.screenshot' });
+  const windowImage = Buffer.from(nativeChrome.data, 'base64');
+  const dimensions = await sessions.browser.evaluate('() => [outerWidth, outerHeight]');
+  assert.deepEqual([windowImage.readUInt32BE(16), windowImage.readUInt32BE(20)], dimensions);
+  await Bun.write(join(out, 'window.png'), windowImage);
   await attached.attach(first.socket);
   await attached.close();
   assert.equal((await sessions.browser.currentShell({ type: 'snapshot' })).automation.enabled, true);

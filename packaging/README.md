@@ -8,7 +8,7 @@ To package an already built and verified engine without rebuilding it:
 
 ```sh
 DERPBIRD_PACKAGE_REUSE_BUILD=1 makepkg -f
-sudo pacman -U ./derpbird-0.1.0-9-x86_64.pkg.tar.zst
+sudo pacman -U ./derpbird-0.1.0-140-x86_64.pkg.tar.zst
 ```
 
 The package contains the native browser, helpers, resources, private shared
@@ -26,7 +26,7 @@ For Codex, preserve the desktop environment forwarding:
 command = "/usr/bin/derpbird-mcp"
 startup_timeout_sec = 20
 tool_timeout_sec = 120
-env_vars = ["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "QT_QPA_PLATFORM"]
+env_vars = ["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"]
 ```
 
 New MCP sessions use the installed browser. Isolated agents keep disposable

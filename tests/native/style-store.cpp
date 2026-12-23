@@ -1,12 +1,54 @@
 #include <DerpBirdStyleStore.h>
-#include <QTemporaryDir>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <string>
+
+namespace {
+
+struct TemporaryDirectory {
+    std::string path;
+
+    TemporaryDirectory()
+    {
+        std::error_code ec;
+        auto base = std::filesystem::temp_directory_path(ec);
+        VERIFY(!ec);
+        auto tmpl = (base / "derpbird-style-store-XXXXXX").string();
+        auto* created = ::mkdtemp(tmpl.data());
+        VERIFY(created != nullptr);
+        path = created;
+    }
+
+    ~TemporaryDirectory()
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+
+    String root() const
+    {
+        return MUST(String::from_utf8(StringView { path.data(), path.size() }));
+    }
+
+    String child(StringView name) const
+    {
+        return MUST(String::formatted("{}/{}", StringView { path.data(), path.size() }, name));
+    }
+};
+
+ByteBuffer read_all(String const& file_path)
+{
+    auto file = MUST(Core::File::open(file_path.bytes_as_string_view(), Core::File::OpenMode::Read));
+    return MUST(file->read_until_eof());
+}
+
+}
 
 int main()
 {
-    QTemporaryDir temporary;
-    VERIFY(temporary.isValid());
-    auto path = temporary.path() + "/profile/styles.json";
+    TemporaryDirectory temporary;
+    auto path = temporary.child("profile/styles.json"sv);
     Ladybird::DerpBirdStyleStore store(path);
     MUST(store.load());
     VERIFY(store.items().is_empty());
@@ -24,17 +66,12 @@ int main()
     auto& reopened = *owned;
     MUST(reopened.load());
     VERIFY(JsonValue(reopened.items()).serialized() == data.serialized());
-    QFile file(path);
-    VERIFY(file.open(QIODevice::ReadOnly));
-    auto original = file.readAll();
-    file.close();
+    auto original = read_all(path);
     auto duplicate = data.as_array();
     duplicate.must_append(data.as_array().at(0));
     VERIFY(store.replace(move(duplicate)).is_error());
     VERIFY(store.revision() == 1);
-    VERIFY(file.open(QIODevice::ReadOnly));
-    VERIFY(file.readAll() == original);
-    file.close();
+    VERIFY(read_all(path) == original);
     VERIFY(store.items().size() == 1);
     auto invalid_config = data.as_array();
     invalid_config.values()[0].as_object().set("usercss"sv, MUST(JsonValue::from_string(R"({"values":{"accent":false}})"sv)));
@@ -54,14 +91,15 @@ int main()
     VERIFY(store.revision() == 2);
     VERIFY(store.enabled_sections().is_empty());
     // Failed loading leaves the last known good in-memory state intact.
-    VERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
-    VERIFY(file.write("{broken") == 7);
-    file.close();
+    {
+        auto file = MUST(Core::File::open(path.bytes_as_string_view(), Core::File::OpenMode::Write | Core::File::OpenMode::Truncate));
+        MUST(file->write_until_depleted("{broken"sv.bytes()));
+    }
     VERIFY(store.load().is_error());
     VERIFY(store.items().size() == 1);
     VERIFY(store.enabled_sections().is_empty());
     // An unwritable destination must not publish an in-memory update.
-    Ladybird::DerpBirdStyleStore impossible(temporary.path());
+    Ladybird::DerpBirdStyleStore impossible(temporary.root());
     VERIFY(impossible.replace(data.as_array()).is_error());
     VERIFY(impossible.items().is_empty());
     MUST(store.replace(JsonArray {}));

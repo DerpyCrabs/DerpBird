@@ -160,7 +160,7 @@ Install the Arch package first. For checkout development: bun src/automation/ser
 The server inherits your desktop display environment.
 For Codex, forward it explicitly in ~/.codex/config.toml:
 [mcp_servers.derpbird]
-env_vars = ["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "QT_QPA_PLATFORM"]
+env_vars = ["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"]
 
 Uses familiar Playwright MCP browser_* tools over native WebDriver BiDi.
 Supports target CSS selectors and snapshot refs (legacy ref also accepted).

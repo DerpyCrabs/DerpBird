@@ -1,4 +1,4 @@
-#include <DerpBirdSecretClipboard.h>
+#include "DerpBirdSecretClipboard.h"
 #include <QEventLoop>
 #include <QWidget>
 #include <QApplication>

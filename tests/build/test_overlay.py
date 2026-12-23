@@ -1,6 +1,7 @@
 """Verify synchronized working sources and idempotent preparation."""
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -8,6 +9,22 @@ ENGINE = ROOT / 'vendor/ladybird'
 
 
 class EngineSourceTest(unittest.TestCase):
+    def test_patch_series_from_pinned_sources(self):
+        # A reverse check alone can miss the same edit appearing in two patches.
+        pin = subprocess.check_output(['git', 'rev-parse', ':vendor/ladybird'], cwd=ROOT, text=True).strip()
+        patches = sorted((ROOT / 'native/patches').glob('*.patch'))
+        paths = {line.split()[1].split('/', 1)[1] for patch in patches for line in patch.read_text().splitlines()
+                 if line.startswith('--- ') and line[4:] != '/dev/null'}
+        with tempfile.TemporaryDirectory() as directory:
+            for path in paths:
+                target = Path(directory) / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(subprocess.check_output(['git', 'show', f'{pin}:{path}'], cwd=ENGINE))
+            for patch in patches:
+                subprocess.run(['git', 'apply', patch], cwd=directory, check=True)
+            for patch in patches:
+                subprocess.run(['git', 'apply', '--reverse', '--check', patch], cwd=directory, check=True)
+
     @unittest.skipUnless((ROOT / 'dist/assets/collections.js').is_file(), 'Build the UI before testing preparation')
     def test_preparation_is_idempotent(self):
         def status(path):
@@ -34,7 +51,7 @@ class EngineSourceTest(unittest.TestCase):
                        check=True, capture_output=True)
 
     def test_deployed_native_files_match_source(self):
-        for directory, destination in [('Fetch', 'Libraries/LibFetch/Loader'), ('HTTP', 'Libraries/LibHTTP'), ('WebUI', 'Libraries/LibWebView/WebUI'), ('Qt', 'UI/Qt'), ('Tests', 'Tests/LibWebView'), ('EngineTests', 'Tests/LibWeb'), ('WebContent', 'Libraries/LibWeb/Page')]:
+        for directory, destination in [('Fetch', 'Libraries/LibFetch/Loader'), ('HTTP', 'Libraries/LibHTTP'), ('WebUI', 'Libraries/LibWebView/WebUI'), ('Rune', 'UI/Rune'), ('Qt', 'UI/Qt'), ('Tests', 'Tests/LibWebView'), ('EngineTests', 'Tests/LibWeb'), ('WebContent', 'Libraries/LibWeb/Page')]:
             for source in (ROOT / 'native' / directory).glob('*'):
                 self.assertEqual(source.read_bytes(), (ENGINE / destination / source.name).read_bytes(), str(source))
 

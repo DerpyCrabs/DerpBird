@@ -1,10 +1,15 @@
+import extensions.{handle_click as handle_extension_click, render_buttons as render_extension_buttons, render_panels as render_extension_panels};
+import dialog_controls.{dialog_button, dialog_heading};
+import site_settings.{choose_site_option};
 import std.alloc.str.{StrBuf};
 import std.alloc.vec.{Vec};
 import std.core.registration.{Target};
+import std.core.time.{Instant};
 import std.linux.time.{monotonic};
 import std.codec.json_dom.{JsonWriter};
-import rune.{Frame, Event, UiStyle, UiError, ScrollFade};
-import rune.scene.{Point, Rect, FontWeight, CornerRadii, CursorShape, ColorRgba, GradientSpec};
+import rune.{Surface, Frame, Event, UiStyle, UiError, ScrollFade};
+import rune.scene.{Size, Point, Rect, PlatformEvent, FontWeight, CornerRadii, CursorShape, ColorRgba, GradientSpec};
+import rune.render_vulkan.{Offscreen};
 import theme.{
     Palette, palette, pad, radii_top, workspace_tone,
     NAV_HEIGHT, CLASSIC_TAB_HEIGHT, COMPACT_NAV_HEIGHT, TAB_ROW_HEIGHT, PIN_ROW_HEIGHT,
@@ -14,6 +19,7 @@ import chrome_state.{
     ChromeState, PRESET_SIDEBAR, PRESET_CLASSIC, PRESET_BOTTOM, PRESET_COMPACT,
     PANEL_NONE, PANEL_MENU, PANEL_VSR, PANEL_PROXY, PANEL_DOWNLOADS, PANEL_WORKSPACES, PANEL_PAGE_SOURCES,
     SUBMENU_NONE, SUBMENU_WINDOWS, SUBMENU_LAYOUT, SUBMENU_SCRIPTS,
+    ACTIVITY_OTHER, ACTIVITY_CLICK, ACTIVITY_DRAG, ACTIVITY_SCROLL, ACTIVITY_TYPE, ACTIVITY_EVALUATE,
     str_eq, str_set, str_starts_with, extract_host, ease_out_cubic
 };
 import chrome_motion.{
@@ -23,10 +29,20 @@ import chrome_motion.{
 };
 import chrome_popovers.{render_popovers, draw_kbd, begin_faded};
 import chrome_dialogs.{render_dialogs};
+import page_menus.{handle_click, handle_hover, handle_pointer_down, handle_key_down, render_page_menus};
+import app_downloads.{render_app_downloads_overlay, handle_app_downloads_click};
+import page_capture.{
+    handle_click as handle_capture_click,
+    handle_pointer_down as handle_capture_pointer_down,
+    handle_pointer_move as handle_capture_pointer_move,
+    handle_pointer_up as handle_capture_pointer_up,
+    handle_key_down as handle_capture_key_down,
+    render_page_capture,
+};
 import icon_data.{
     ICON_ARROW_LEFT, ICON_ARROW_RIGHT, ICON_ROTATE_CW, ICON_X, ICON_SLIDERS_HORIZONTAL,
     ICON_DOWNLOAD, ICON_GLOBE, ICON_SPARKLES, ICON_MENU, ICON_PLUS, ICON_LAYERS,
-    ICON_CHEVRON_DOWN, ICON_CHEVRON_UP, ICON_CHEVRON_LEFT, ICON_CHEVRON_RIGHT, ICON_VOLUME_2, ICON_VOLUME_X, ICON_FILE,
+    ICON_CHEVRON_DOWN, ICON_CHEVRON_UP, ICON_CHEVRON_LEFT, ICON_CHEVRON_RIGHT, ICON_VOLUME_2, ICON_VOLUME_X, ICON_FILE, ICON_CAMERA, ICON_MIC, ICON_MAP_PIN, ICON_MONITOR,
     ICON_SEARCH, ICON_MINUS, ICON_SQUARE
 };
 
@@ -85,9 +101,71 @@ struct ChromeGeom {
     pub slide_t: f32,
 }
 
+fn notice_height(s: ChromeState, width: f32) -> f32 {
+    var h = 0.0f32;
+    if let Some(_) = s.remote_port { h = h + (if width < 600.0f32 { 76.0f32 } else { 48.0f32 }); }
+    if s.cpu_notice { h = h + (if width < 600.0f32 { 76.0f32 } else { 48.0f32 }); }
+    return h;
+}
+
 fn compute_geom(s: ChromeState) -> ChromeGeom {
+    var g = base_geom(s);
+    let offset = notice_height(s, g.content.width);
+    g.content.y = g.content.y + offset;
+    g.content.height = if g.content.height > offset { g.content.height - offset } else { 0.0f32 };
+    return g;
+}
+
+fn draw_notices(s: ChromeState, f: Frame, p: Palette, area: Rect) -> Result[(), UiError] can(Alloc, Ffi) {
+    let h = notice_height(s, area.width);
+    if h == 0.0f32 { return Ok(()); }
+    let narrow = area.width < 600.0f32;
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: area.x, y: area.y - h }), width: area.width, height: h,
+        bg_rgba: p.panel, align: 3u8, clip: true, ..default
+    });
+    for i in 0usize..2usize {
+        let remote = i == 0usize;
+        var title = StrBuf.new(); defer (move title).dispose();
+        if remote {
+            let port = s.remote_port ?? continue;
+            let _ = title.push_slice("Remote debugging on port ");
+            let _ = title.push_u64(port as u64);
+        } else {
+            if !s.cpu_notice { continue; }
+            let _ = title.push_slice("Pages are using CPU rendering");
+        }
+        try f.begin_styled(UiStyle {
+            height: if narrow { 76.0f32 } else { 48.0f32 }, dir: if narrow { 0u8 } else { 1u8 },
+            pad_x: if narrow { 8.0f32 } else { 16.0f32 }, align: if narrow { 3u8 } else { 1u8 },
+            justify: 1u8, gap: 6.0f32, bg_rgba: p.warn_soft, ..default
+        });
+        try f.label_styled(title.as_slice(), UiStyle { fg_rgba: p.text, font_size: 13.0f32,
+            font_weight: Some(FontWeight.Medium), flex_grow: if narrow { 0.0f32 } else { 1.0f32 }, ellipsis: true, ..default });
+        try f.begin_styled(UiStyle { dir: 1u8, gap: 6.0f32, align: 1u8, ..default });
+        if remote {
+            try dialog_button(f, p, s.t.remote_help, "Learn more", 2u8, false);
+            if s.can_launch_client { try dialog_button(f, p, s.t.remote_client, "Open client", 0u8, false); }
+            try dialog_button(f, p, s.t.remote_disable, "Disable", 0u8, false);
+        } else {
+            try dialog_button(f, p, s.t.report_cpu, "Report a bug", 2u8, false);
+            try dialog_button(f, p, s.t.dismiss_cpu, "Dismiss", 0u8, false);
+        }
+        try f.end();
+        try f.end();
+    }
+    try f.end();
+    return Ok(());
+}
+
+fn base_geom(s: ChromeState) -> ChromeGeom {
     let w = s.width;
     let h = s.height;
+    if s.fullscreen || s.app_window {
+        let zero = Rect { x: 0.0f32, y: 0.0f32, width: 0.0f32, height: 0.0f32 };
+        let content = Rect { x: 0.0f32, y: 0.0f32, width: w, height: h };
+        return ChromeGeom { nav: zero, tabs: zero, content: content, sidebar_w: 0.0f32, chrome_shown: false, slide_t: 0.0f32 };
+    }
     let sw = s.effective_sidebar_width();
     let vert = s.is_vertical();
     let compact = s.is_compact();
@@ -158,6 +236,14 @@ fn rect_contains(r: Rect, x: f32, y: f32) -> bool {
     return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
 }
 
+fn inside_popover(s: ChromeState, f: Frame, x: f32, y: f32) -> bool {
+    // The damage estimate can extend to the bottom of the window. Only the
+    // committed panel and submenu actually intercept clicks on the page.
+    if let Some(b) = f.bounds(s.t.layer_panel) { if rect_contains(b, x, y) { return true; } }
+    if let Some(b) = f.bounds(s.t.layer_submenu) { if rect_contains(b, x, y) { return true; } }
+    return s.point_in_popover_box(x, y);
+}
+
 fn toolbar_trigger_at(s: ChromeState, f: Frame, px: f32, py: f32) -> u64 {
     if let Some(b) = f.bounds(s.t.menu_btn) { if rect_contains(b, px, py) { return s.t.menu_btn.id(); } }
     if let Some(b) = f.bounds(s.t.vsr_btn) { if rect_contains(b, px, py) { return s.t.vsr_btn.id(); } }
@@ -220,7 +306,7 @@ fn update_animations(inout s: ChromeState, now_ns: u64) can(Alloc) {
     s.next_deadline_ms = -1i32;
 
     // 1. Auto-hide reveal / hide animation + dwell / grace timers
-    if s.auto_hide {
+    if s.auto_hide && !s.fullscreen && !s.app_window {
         let want_shown = s.chrome_revealed || s.chrome_locked();
         let target = if want_shown { 1.0f32 } else { 0.0f32 };
         if target != s.reveal_to {
@@ -432,6 +518,72 @@ fn update_animations(inout s: ChromeState, now_ns: u64) can(Alloc) {
             }
         }
     }
+
+    // 9. Automation activity overlays (evaluate 300ms delay, 130/300/650ms motion, 1100..1400ms fade)
+    for i in 0usize..s.activity_overlays.len() {
+        if !s.activity_overlays.at[i].active { continue; }
+        if !s.is_tab_visible_for_activity(s.activity_overlays.at[i].tab_id.as_slice()) {
+            s.activity_overlays.at[i].visible = false;
+            s.activity_overlays.at[i].active = false;
+            continue;
+        }
+        let age_ns = if now_ns > s.activity_overlays.at[i].last_activity_ns {
+            now_ns - s.activity_overlays.at[i].last_activity_ns
+        } else { 0u64 };
+        if age_ns >= 1400000000u64 {
+            s.activity_overlays.at[i].visible = false;
+            s.activity_overlays.at[i].active = false;
+            continue;
+        }
+        let elapsed_ns = if now_ns > s.activity_overlays.at[i].started_ns {
+            now_ns - s.activity_overlays.at[i].started_ns
+        } else { 0u64 };
+        let kind = s.activity_overlays.at[i].kind;
+        if kind == ACTIVITY_EVALUATE && elapsed_ns < 300000000u64 {
+            s.activity_overlays.at[i].visible = false;
+            let rem = ((300000000u64 - elapsed_ns + 999999u64) / 1000000u64) as i32;
+            let clamped = if rem < 1i32 { 1i32 } else { rem };
+            if s.next_deadline_ms < 0i32 || clamped < s.next_deadline_ms {
+                s.next_deadline_ms = clamped;
+            }
+            continue;
+        }
+        s.activity_overlays.at[i].visible = true;
+        let has_pt = s.activity_overlays.at[i].has_point;
+        let anim_end_ns: u64 = if !has_pt {
+            0u64
+        } else if kind == ACTIVITY_CLICK {
+            650000000u64
+        } else if kind == ACTIVITY_DRAG {
+            300000000u64
+        } else {
+            130000000u64
+        };
+        if elapsed_ns < anim_end_ns || age_ns >= 1100000000u64 {
+            s.animating_custom = true;
+            s.next_deadline_ms = 0i32;
+        } else {
+            let rem = ((1100000000u64 - age_ns + 999999u64) / 1000000u64) as i32;
+            let clamped = if rem < 1i32 { 1i32 } else { rem };
+            if s.next_deadline_ms < 0i32 || clamped < s.next_deadline_ms {
+                s.next_deadline_ms = clamped;
+            }
+        }
+    }
+
+    // 10. Fullscreen trusted notice toast (~3s deadline, no idle redraws)
+    if s.fullscreen_toast_visible {
+        if s.fullscreen_toast_until_ns == 0u64 || now_ns >= s.fullscreen_toast_until_ns {
+            s.fullscreen_toast_visible = false;
+            s.fullscreen_toast_until_ns = 0u64;
+        } else {
+            let rem = ((s.fullscreen_toast_until_ns - now_ns + 999999u64) / 1000000u64) as i32;
+            let clamped = if rem < 1i32 { 1i32 } else { rem };
+            if s.next_deadline_ms < 0i32 || clamped < s.next_deadline_ms {
+                s.next_deadline_ms = clamped;
+            }
+        }
+    }
 }
 
 fn emit_tab_activate_keyboard(inout s: ChromeState, tab_id: Slice[u8]) can(Alloc) {
@@ -445,6 +597,7 @@ fn emit_tab_activate_keyboard(inout s: ChromeState, tab_id: Slice[u8]) can(Alloc
 }
 
 fn emit_navigate_input(inout s: ChromeState, text: Slice[u8], explicit: bool, force_new_tab: bool) can(Alloc) {
+    s.invalidate_suggestions();
     let idx = s.active_tab_index();
     let is_priv = if let Some(i) = idx { s.tabs.at[i].private_tab } else { false };
     var w = JsonWriter.new();
@@ -452,6 +605,7 @@ fn emit_navigate_input(inout s: ChromeState, text: Slice[u8], explicit: bool, fo
     if !force_new_tab {
         if let Some(i) = idx {
             w.field_str("type", "tab.navigate-input");
+            s.tabs.at[i].address_draft.clear();
             w.field_str("tabId", s.tabs.at[i].id.as_slice());
         } else {
             w.field_str("type", "tab.create-input");
@@ -469,7 +623,7 @@ fn emit_navigate_input(inout s: ChromeState, text: Slice[u8], explicit: bool, fo
 }
 
 fn emit_suggest(inout s: ChromeState, input: Slice[u8]) can(Alloc) {
-    s.suggestion_query_id = s.suggestion_query_id + 1u64;
+    s.invalidate_suggestions();
     var w = JsonWriter.new();
     w.begin_object();
     w.field_str("type", "browser.suggest");
@@ -487,7 +641,24 @@ fn emit_dialog_answer(inout s: ChromeState, accepted: bool, value: Slice[u8], bl
     w.field_str("id", s.dlg_id.as_slice());
     w.field_bool("accepted", accepted);
     w.field_str("value", value);
-    w.field_bool("block", block);
+    if accepted && str_eq(s.dlg_kind.as_slice(), "website-report") {
+        w.field_bool("includeImage", s.report.image);
+        w.field_bool("includeLayout", s.report.layout);
+        w.field_bool("includeGraphics", s.report.graphics);
+    }
+    if str_eq(s.dlg_kind.as_slice(), "crash-report-review") {
+        w.field_str("description", s.dlg_value.as_slice());
+        w.field_bool("includeWebsite", s.dlg_checkbox);
+        w.field_str("url", s.dlg_url.as_slice());
+    }
+    if accepted && str_eq(s.dlg_kind.as_slice(), "passkey-new-pin") {
+        w.field_str("confirm", s.dlg_auth_pass.as_slice());
+    }
+    if str_eq(s.dlg_kind.as_slice(), "extension-unsigned") {
+        w.field_bool("trusted", s.dlg_checkbox);
+    } else {
+        w.field_bool("block", block);
+    }
     w.end_object();
     if let Ok(line) = (move w).finish() { defer (move line).dispose(); s.emit_raw(line.as_slice()); }
 }
@@ -499,7 +670,7 @@ fn emit_bookmark_answer(inout s: ChromeState, accepted: bool, remove: bool) can(
         payload.field_bool("remove", true);
     } else {
         payload.field_str("name", s.dlg_bm_name.as_slice());
-        payload.field_str("url", s.dlg_bm_url.as_slice());
+        payload.field_str("url", s.dlg_url.as_slice());
         payload.field_str("folder", s.dlg_bm_folder_id.as_slice());
     }
     payload.end_object();
@@ -541,7 +712,30 @@ fn emit_vsr_mode(inout s: ChromeState, mode_idx: u8) can(Alloc) {
     if let Ok(line) = (move w).finish() { defer (move line).dispose(); s.emit_raw(line.as_slice()); }
 }
 
+fn download_command(inout commands: StrBuf, id: Slice[u8], action: Slice[u8]) can(Alloc) {
+    var w = JsonWriter.new();
+    w.begin_object();
+    w.field_str("type", "download.action");
+    w.field_str("action", action);
+    w.field_str("id", id);
+    w.end_object();
+    if let Ok(line) = (move w).finish() {
+        defer (move line).dispose();
+        let _ = commands.push_slice(line.as_slice());
+        let _ = commands.push_slice("\n");
+    }
+}
+
 fn handle_press(inout s: ChromeState, f: Frame, id: u64, now_ns: u64) can(Alloc, Ffi) {
+    for i in 0usize..s.tabs.len() {
+        let review = id == s.tabs.at[i].report_target.id() && s.tabs.at[i].has_crash_report;
+        if (review || id == s.tabs.at[i].retry_target.id()) && s.tabs.at[i].crashed {
+            var tid = StrBuf.new(); defer (move tid).dispose();
+            let _ = tid.push_slice(s.tabs.at[i].id.as_slice());
+            s.emit_tab_cmd(if review { "tab.review-crash" } else { "tab.reload" }, tid.as_slice());
+            return;
+        }
+    }
     // Nav controls
     if id == s.t.back.id() {
         if let Some(i) = s.active_tab_index() { var tid = StrBuf.new(); defer (move tid).dispose(); let _ = tid.push_slice(s.tabs.at[i].id.as_slice()); s.emit_tab_cmd("tab.back", tid.as_slice()); }
@@ -562,6 +756,11 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64, now_ns: u64) can(Alloc,
         if let Some(i) = s.active_tab_index() { var tid = StrBuf.new(); defer (move tid).dispose(); let _ = tid.push_slice(s.tabs.at[i].id.as_slice()); s.emit_tab_cmd("tab.site-settings", tid.as_slice()); }
         return;
     }
+    if id == s.t.remote_help.id() { s.emit_simple("notice.remote-help"); return; }
+    if id == s.t.remote_client.id() { s.emit_simple("notice.remote-client"); return; }
+    if id == s.t.remote_disable.id() { s.emit_simple("notice.remote-disable"); return; }
+    if id == s.t.report_cpu.id() { s.emit_simple("notice.report-cpu"); return; }
+    if id == s.t.dismiss_cpu.id() { s.emit_simple("notice.dismiss-cpu"); return; }
     if id == s.t.stop_sharing.id() { s.emit_simple("window.stop-sharing"); return; }
     if id == s.t.save_password.id() {
         s.close_popovers_animated(now_ns);
@@ -575,17 +774,7 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64, now_ns: u64) can(Alloc,
         s.address_palette_open = true;
         s.panel_open_ns = now_ns;
         s.address_focused = true;
-        if let Some(i) = s.active_tab_index() {
-            if s.tabs.at[i].blank_new_tab || s.tabs.at[i].url.is_empty() || str_eq(s.tabs.at[i].url.as_slice(), "about:blank") || str_eq(s.tabs.at[i].url.as_slice(), "about:newtab") {
-                s.address_text.clear();
-            } else {
-                var copy = StrBuf.new(); defer (move copy).dispose();
-                let _ = copy.push_slice(s.tabs.at[i].url.as_slice());
-                str_set(inout s.address_text, copy.as_slice());
-            }
-        } else {
-            s.address_text.clear();
-        }
+        s.sync_address();
         f.focus(s.t.palette_input);
         if f.select_all(s.t.palette_input) != Ok(()) { s.want_select_all_address = true; }
         return;
@@ -597,6 +786,7 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64, now_ns: u64) can(Alloc,
     }
     if id == s.t.downloads_btn.id() {
         s.open_panel_animated(PANEL_DOWNLOADS, now_ns);
+        if s.panel == PANEL_DOWNLOADS { s.request_download_previews(); }
         return;
     }
     if id == s.t.proxy_btn.id() {
@@ -687,10 +877,21 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64, now_ns: u64) can(Alloc,
         s.emit_simple("sources.page");
         return;
     }
-    if id == s.t.m_history.id() { s.close_popovers_animated(now_ns); var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "browser.open-page"); w.field_str("page", "history"); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
-    if id == s.t.m_downloads.id() { s.close_popovers_animated(now_ns); var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "browser.open-page"); w.field_str("page", "downloads"); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
-    if id == s.t.m_bookmarks.id() { s.close_popovers_animated(now_ns); var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "browser.open-page"); w.field_str("page", "bookmarks"); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
-    if id == s.t.m_settings.id() { s.close_popovers_animated(now_ns); var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "browser.open-page"); w.field_str("page", "settings"); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
+    let page = if id == s.t.m_history.id() { "history" }
+        else if id == s.t.m_downloads.id() { "downloads" }
+        else if id == s.t.m_bookmarks.id() { "bookmarks" }
+        else if id == s.t.m_extensions.id() { "extensions" }
+        else if id == s.t.m_settings.id() { "settings" } else { "" };
+    if !str_eq(page, "") {
+        s.close_popovers_animated(now_ns);
+        var w = JsonWriter.new();
+        w.begin_object();
+        w.field_str("type", "browser.open-page");
+        w.field_str("page", page);
+        w.end_object();
+        if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
+        return;
+    }
     if id == s.t.m_passwords.id() {
         s.close_popovers_animated(now_ns);
         s.cred_open = true; s.cred_screen = 0u8; s.cred_busy = true; s.cred_search.clear();
@@ -755,9 +956,27 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64, now_ns: u64) can(Alloc,
     }
 
     // Proxy switcher
-    if id == s.t.proxy_direct.id() { s.proxy_busy = true; var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "proxy.ui-choose"); w.field_str("profile", "direct"); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } s.close_popovers(); return; }
-    if id == s.t.proxy_system.id() { s.proxy_busy = true; var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "proxy.ui-choose"); w.field_str("profile", "system"); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } s.close_popovers(); return; }
-    if id == s.t.proxy_domain.id() { s.proxy_busy = true; var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "proxy.ui-toggle-domain"); w.field_str("host", s.proxy_site_host.as_slice()); w.field_bool("enable", !s.proxy_site_proxied); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
+    if id == s.t.proxy_manage.id() {
+        s.close_popovers();
+        s.emit_simple("proxy.manage");
+        return;
+    }
+    if id == s.t.proxy_direct.id() { s.proxy_busy = true; var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "proxy.ui-choose"); w.field_str("profile", "direct"); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
+    if id == s.t.proxy_system.id() { s.proxy_busy = true; var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "proxy.ui-choose"); w.field_str("profile", "system"); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
+    if id == s.t.proxy_domain.id() {
+        var w = JsonWriter.new();
+        w.begin_object();
+        w.field_str("type", "proxy.ui-toggle-domain");
+        w.field_str("host", s.proxy_site_host.as_slice());
+        w.field_bool("enable", !s.proxy_site_proxied);
+        w.end_object();
+        if let Ok(l) = (move w).finish() {
+            defer (move l).dispose();
+            s.proxy_busy = true;
+            s.emit_raw(l.as_slice());
+        }
+        return;
+    }
     if id == s.t.proxy_failures.id() { s.proxy_failures_open = !s.proxy_failures_open; return; }
     if id == s.t.proxy_undo.id() { s.proxy_busy = true; s.emit_simple("proxy.ui-undo"); return; }
 
@@ -769,13 +988,21 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64, now_ns: u64) can(Alloc,
     }
 
     // Downloads popover
-    if id == s.t.dl_clear.id() { var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "download.action"); w.field_str("action", "clear"); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
-    if id == s.t.dl_act_open.id() || id == s.t.dl_act_reveal.id() || id == s.t.dl_act_cancel.id() {
-        let act = if id == s.t.dl_act_open.id() { "open" } else if id == s.t.dl_act_reveal.id() { "reveal" } else { "cancel" };
-        var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "download.action"); w.field_str("action", act); w.field_str("id", s.dl_action_id.as_slice()); w.end_object();
-        if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
-        s.dl_action_id.clear();
-        return;
+    if s.panel == PANEL_DOWNLOADS {
+        let act = if id == s.t.dl_clear.id() { "clear" }
+            else if id == s.t.dl_act_open.id() { "open" }
+            else if id == s.t.dl_act_reveal.id() { "reveal" }
+            else if id == s.t.dl_act_pause.id() { "pause" }
+            else if id == s.t.dl_act_resume.id() { "resume" }
+            else if id == s.t.dl_act_retry.id() { "retry" }
+            else if id == s.t.dl_act_remove.id() { "remove" }
+            else if id == s.t.dl_act_cancel.id() { "cancel" }
+            else { "" };
+        if !act.is_empty() {
+            download_command(inout s.commands, s.dl_action_id.as_slice(), act);
+            s.dl_action_id.clear();
+            return;
+        }
     }
 
     // Workspace editor
@@ -812,6 +1039,7 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64, now_ns: u64) can(Alloc,
             if id == s.t.tm_split_switch.id() { s.close_popovers(); s.emit_tab_cmd("split.switch", tid.as_slice()); return; }
             if id == s.t.tm_ungroup.id() { s.close_popovers(); s.emit_tab_cmd("tab.ungroup", tid.as_slice()); return; }
             if id == s.t.tm_duplicate.id() { s.close_popovers(); s.emit_tab_cmd("tab.duplicate", tid.as_slice()); return; }
+            if id == s.t.tm_unload.id() && s.can_unload_tab(tidx) { s.close_popovers(); s.emit_tab_cmd("tab.unload", tid.as_slice()); return; }
             if id == s.t.tm_pin.id() { let next = !s.tabs.at[tidx].pinned; s.close_popovers(); s.emit_tab_bool("tab.pin", tid.as_slice(), next); return; }
             if id == s.t.tm_mute.id() { let next = !s.tabs.at[tidx].muted; s.close_popovers(); s.emit_tab_bool("tab.mute", tid.as_slice(), next); return; }
             if id == s.t.tm_move_prev.id() && tidx > 0usize { s.close_popovers(); var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "tab.move"); w.field_str("tabId", tid.as_slice()); w.field_usize("index", tidx - 1usize); w.end_object(); if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); } return; }
@@ -828,8 +1056,56 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64, now_ns: u64) can(Alloc,
     if !s.dlg_id.is_empty() {
         let is_bm = str_starts_with(s.dlg_kind.as_slice(), "bookmark");
         let is_auth = str_eq(s.dlg_kind.as_slice(), "http-auth");
-        if id == s.t.dlg_block.id() { s.dlg_block = !s.dlg_block; return; }
+        if str_eq(s.dlg_kind.as_slice(), "proxy-editor") {
+            let _ = s.proxy_dialog.click(id, s.dlg_id.as_slice(), inout s.commands);
+            return;
+        }
+        if str_eq(s.dlg_kind.as_slice(), "site-settings") && choose_site_option(s.site_rows, s.dlg_id.as_slice(), id, inout s.commands) { return; }
+        if str_starts_with(s.dlg_kind.as_slice(), "passkey-") {
+            for i in 0usize..s.dlg_auth_accounts.len() {
+                if id == s.dlg_auth_accounts.at[i].target.id() {
+                    var choice = StrBuf.new(); defer (move choice).dispose();
+                    let _ = choice.push_slice(s.dlg_auth_accounts.at[i].id.as_slice());
+                    emit_dialog_answer(inout s, true, choice.as_slice(), false);
+                    return;
+                }
+            }
+            if id == s.t.dlg_accept.id() {
+                if str_eq(s.dlg_kind.as_slice(), "passkey-message") {
+                    emit_dialog_answer(inout s, false, "", false);
+                    return;
+                }
+                if str_eq(s.dlg_kind.as_slice(), "passkey-touch") || str_eq(s.dlg_kind.as_slice(), "passkey-inline") { return; }
+                if str_eq(s.dlg_kind.as_slice(), "passkey-choice") {
+                    if s.passkey_index < s.dlg_auth_accounts.len() {
+                        var choice = StrBuf.new(); defer (move choice).dispose();
+                        let _ = choice.push_slice(s.dlg_auth_accounts.at[s.passkey_index].id.as_slice());
+                        emit_dialog_answer(inout s, true, choice.as_slice(), false);
+                    }
+                    return;
+                }
+            }
+        }
+        if str_eq(s.dlg_kind.as_slice(), "website-report") {
+            if id == s.t.report_image.id() { s.report.image = !s.report.image; return; }
+            if id == s.t.report_layout.id() && s.report.can_layout { s.report.layout = !s.report.layout; return; }
+            if id == s.t.report_graphics.id() && s.report.can_graphics { s.report.graphics = !s.report.graphics; return; }
+        }
+        if str_eq(s.dlg_kind.as_slice(), "website-report-review") {
+            if id == s.t.report_edit.id() { emit_dialog_answer(inout s, false, "edit", false); return; }
+            if id == s.t.report_previous.id() { emit_dialog_answer(inout s, false, "previous", false); return; }
+            if id == s.t.report_next.id() { emit_dialog_answer(inout s, false, "next", false); return; }
+        }
+        if id == s.t.dlg_checkbox.id() { s.dlg_checkbox = !s.dlg_checkbox; return; }
         if id == s.t.dlg_cancel.id() { emit_dialog_answer(inout s, false, "", false); return; }
+        if id == s.t.dlg_decline.id() && str_eq(s.dlg_kind.as_slice(), "crash-report-review") {
+            emit_dialog_answer(inout s, false, "decline", false);
+            return;
+        }
+        if id == s.t.dlg_remove.id() && str_eq(s.dlg_kind.as_slice(), "crash-report-review") {
+            emit_dialog_answer(inout s, false, "details", false);
+            return;
+        }
         if id == s.t.dlg_remove.id() { emit_bookmark_answer(inout s, true, true); return; }
         if id == s.t.dlg_perm_once.id() { emit_dialog_answer(inout s, true, "once", false); return; }
         if id == s.t.dlg_perm_always.id() { emit_dialog_answer(inout s, true, "always", false); return; }
@@ -847,6 +1123,7 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64, now_ns: u64) can(Alloc,
             return;
         }
         if id == s.t.dlg_accept.id() {
+            if str_eq(s.dlg_kind.as_slice(), "extension-unsigned") && !s.dlg_checkbox { return; }
             if is_bm { emit_bookmark_answer(inout s, true, false); }
             else if is_auth {
                 var val = StrBuf.new(); defer (move val).dispose();
@@ -857,7 +1134,7 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64, now_ns: u64) can(Alloc,
             } else {
                 var val = StrBuf.new(); defer (move val).dispose();
                 let _ = val.push_slice(s.dlg_value.as_slice());
-                emit_dialog_answer(inout s, true, val.as_slice(), s.dlg_block);
+                emit_dialog_answer(inout s, true, val.as_slice(), s.dlg_checkbox);
             }
             return;
         }
@@ -901,15 +1178,15 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64, now_ns: u64) can(Alloc,
 
     // Passwords modal buttons
     if s.cred_open {
-        if id == s.t.cred_close.id() { s.cred_open = false; s.cred_draft_pass.clear(); return; }
-        if id == s.t.cred_back.id() { s.cred_screen = 0u8; s.cred_revealed = false; s.cred_draft_pass.clear(); return; }
+        if id == s.t.cred_close.id() { s.cred_open = false; s.cred_draft_pass.clear(); s.emit_simple("credentials.dismiss"); return; }
+        if id == s.t.cred_back.id() { s.cred_screen = 0u8; s.cred_revealed = false; s.cred_draft_pass.clear(); s.emit_simple("credentials.list"); return; }
         if id == s.t.cred_add.id() {
             s.cred_screen = 1u8; s.cred_draft_id.clear(); s.cred_draft_origin.clear(); s.cred_draft_user.clear(); s.cred_draft_pass.clear();
-            s.cred_revealed = true; s.cred_dirty = false; s.cred_status.clear();
+            s.cred_revealed = false; s.cred_dirty = false; s.cred_status.clear();
             return;
         }
         if id == s.t.cred_reveal.id() {
-            if s.cred_revealed { s.cred_revealed = false; s.cred_draft_pass.clear(); }
+            if s.cred_revealed || !s.cred_draft_pass.is_empty() || s.cred_draft_id.is_empty() { s.cred_revealed = !s.cred_revealed; }
             else {
                 s.cred_busy = true;
                 var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "credentials.reveal"); w.field_str("id", s.cred_draft_id.as_slice()); w.end_object();
@@ -920,16 +1197,19 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64, now_ns: u64) can(Alloc,
         if id == s.t.cred_copy.id() {
             var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "credentials.copy"); w.field_str("id", s.cred_draft_id.as_slice()); w.end_object();
             if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
-            str_set(inout s.cred_status, "Password copied");
+            s.cred_busy = true;
             return;
         }
         if id == s.t.cred_fill.id() {
             var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "credentials.fill"); w.field_str("id", s.cred_draft_id.as_slice()); w.end_object();
             if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
-            str_set(inout s.cred_status, "Login filled");
+            s.cred_busy = true;
             return;
         }
         if id == s.t.cred_delete.id() {
+            if !s.cred_confirm_del { s.cred_confirm_del = true; return; }
+            s.cred_confirm_del = false;
+            s.cred_draft_pass.clear();
             s.cred_busy = true;
             var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "credentials.delete"); w.field_str("id", s.cred_draft_id.as_slice()); w.end_object();
             if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
@@ -937,6 +1217,7 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64, now_ns: u64) can(Alloc,
             return;
         }
         if id == s.t.cred_save.id() {
+            if s.cred_busy || s.cred_draft_pass.is_empty() || s.cred_draft_origin.is_empty() { return; }
             s.cred_busy = true;
             var w = JsonWriter.new(); w.begin_object();
             w.field_str("type", if s.cred_draft_id.is_empty() { "credentials.create" } else { "credentials.update" });
@@ -946,7 +1227,7 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64, now_ns: u64) can(Alloc,
             w.field_str("password", s.cred_draft_pass.as_slice());
             w.end_object();
             if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
-            s.cred_dirty = false; s.cred_screen = 0u8;
+            s.cred_status.clear();
             return;
         }
         if id == s.t.cred_cap_cancel.id() {
@@ -976,7 +1257,7 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64, now_ns: u64) can(Alloc,
                 str_set(inout s.cred_draft_origin, cor.as_slice());
                 str_set(inout s.cred_draft_user, cus.as_slice());
                 s.cred_draft_pass.clear(); s.cred_revealed = false; s.cred_dirty = false; s.cred_status.clear();
-                s.cred_screen = 1u8;
+                s.cred_confirm_del = false; s.cred_screen = 1u8;
                 return;
             }
         }
@@ -1027,7 +1308,6 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64, now_ns: u64) can(Alloc,
             s.proxy_busy = true;
             var w = JsonWriter.new(); w.begin_object(); w.field_str("type", "proxy.ui-choose"); w.field_str("profile", pname.as_slice()); w.end_object();
             if let Ok(l) = (move w).finish() { defer (move l).dispose(); s.emit_raw(l.as_slice()); }
-            s.close_popovers();
             return;
         }
     }
@@ -1064,7 +1344,14 @@ fn handle_press(inout s: ChromeState, f: Frame, id: u64, now_ns: u64) can(Alloc,
 
     // Downloads row action menus
     for i in 0usize..s.downloads.len() {
+        if s.downloads.at[i].row_target.id() == id {
+            if !s.dl_drag_sent && str_eq(s.downloads.at[i].status.as_slice(), "Finished") {
+                download_command(inout s.commands, s.downloads.at[i].id.as_slice(), "open");
+            }
+            return;
+        }
         if s.downloads.at[i].menu_target.id() == id {
+            s.dl_action_y = s.pointer_y;
             var did = StrBuf.new(); defer (move did).dispose();
             let _ = did.push_slice(s.downloads.at[i].id.as_slice());
             if str_eq(s.dl_action_id.as_slice(), did.as_slice()) { s.dl_action_id.clear(); }
@@ -1162,9 +1449,19 @@ fn handle_vsr_pointer(inout s: ChromeState, f: Frame, x: f32) can(Alloc) {
 }
 
 pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), UiError] can(Alloc, Ffi, Block) {
-    let now_ns = now_ns_u64();
+    let now_ns = if s.test_now_ns > 0u64 { s.test_now_ns } else { now_ns_u64() };
 
-    // Handle external focus requests pushed from Qt (e.g. Ctrl+L / Ctrl+F)
+    // Handle external focus requests pushed from the window (e.g. Ctrl+L / Ctrl+F)
+    if s.app_window {
+        s.want_select_all_address = false;
+        s.want_focus_address = false;
+    }
+    if s.fullscreen {
+        s.want_select_all_address = false;
+        s.want_select_all_find = false;
+        s.want_focus_address = false;
+        s.want_focus_find = false;
+    }
     if s.want_select_all_address {
         s.want_select_all_address = false;
         let tgt = if s.is_compact() { s.t.palette_input } else { s.t.address_input };
@@ -1179,16 +1476,16 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
     if s.want_focus_address {
         s.want_focus_address = false;
         s.close_popovers();
+        s.address_focused = true;
+        s.sync_address();
         if s.is_compact() {
             s.palette_new_tab = false;
             s.address_palette_open = true;
-            s.address_focused = true;
             f.focus(s.t.palette_input);
             if f.select_all(s.t.palette_input) != Ok(()) {
                 s.want_select_all_address = true;
             }
         } else {
-            s.address_focused = true;
             f.focus(s.t.address_input);
             if f.select_all(s.t.address_input) != Ok(()) {
                 s.want_select_all_address = true;
@@ -1214,8 +1511,17 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
             s.height = h as f32;
         },
         Input(inp) => {
+            if !s.dlg_id.is_empty() && str_eq(s.dlg_kind.as_slice(), "proxy-editor") {
+                let _ = s.proxy_dialog.edit(inp.id, inp.value);
+                return Ok(());
+            }
             if inp.id == s.t.address_input.id() || inp.id == s.t.palette_input.id() {
                 str_set(inout s.address_text, inp.value);
+                if !s.palette_new_tab {
+                    if let Some(i) = s.active_tab_index() {
+                        str_set(inout s.tabs.at[i].address_draft, inp.value);
+                    }
+                }
                 s.address_dirty = true;
                 s.address_focused = true;
                 emit_suggest(inout s, inp.value);
@@ -1224,12 +1530,12 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
                 emit_find_query(inout s);
             } else if inp.id == s.t.ws_name_input.id() {
                 str_set(inout s.ws_edit_name, inp.value);
-            } else if inp.id == s.t.dlg_input.id() {
+            } else if inp.id == s.t.dlg_input.id() || inp.id == s.t.dlg_pin.id() {
                 str_set(inout s.dlg_value, inp.value);
             } else if inp.id == s.t.dlg_bm_name.id() {
                 str_set(inout s.dlg_bm_name, inp.value);
-            } else if inp.id == s.t.dlg_bm_url.id() {
-                str_set(inout s.dlg_bm_url, inp.value);
+            } else if inp.id == s.t.dlg_url.id() {
+                str_set(inout s.dlg_url, inp.value);
             } else if inp.id == s.t.dlg_auth_user.id() {
                 str_set(inout s.dlg_auth_user, inp.value);
             } else if inp.id == s.t.dlg_auth_pass.id() {
@@ -1247,6 +1553,10 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
             }
         },
         Submit(id) => {
+            if !s.dlg_id.is_empty() && str_eq(s.dlg_kind.as_slice(), "proxy-editor") {
+                s.proxy_dialog.enter(s.dlg_id.as_slice(), inout s.commands);
+                return Ok(());
+            }
             if id == s.t.address_input.id() || id == s.t.palette_input.id() {
                 var target_txt = StrBuf.new();
                 defer (move target_txt).dispose();
@@ -1269,13 +1579,25 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
                 }
             } else if id == s.t.ws_name_input.id() {
                 handle_press(inout s, f, s.t.ws_save_btn.id(), now_ns);
-            } else if id == s.t.dlg_input.id() || id == s.t.dlg_bm_name.id() || id == s.t.dlg_bm_url.id() || id == s.t.dlg_auth_user.id() || id == s.t.dlg_auth_pass.id() || id == s.t.dlg_win_name.id() {
+            } else if (id == s.t.dlg_input.id() || id == s.t.dlg_url.id()) && (str_eq(s.dlg_kind.as_slice(), "website-report") || str_eq(s.dlg_kind.as_slice(), "crash-report-review")) {
+                return Ok(());
+            } else if id == s.t.dlg_pin.id() && str_eq(s.dlg_kind.as_slice(), "passkey-new-pin") {
+                f.focus(s.t.dlg_auth_pass);
+            } else if id == s.t.dlg_pin.id() || id == s.t.dlg_input.id() || id == s.t.dlg_bm_name.id() || id == s.t.dlg_url.id() || id == s.t.dlg_auth_user.id() || id == s.t.dlg_auth_pass.id() || id == s.t.dlg_win_name.id() {
                 handle_press(inout s, f, s.t.dlg_accept.id(), now_ns);
             }
         },
         Press(id) => {
-            if id == s.t.popover_backdrop.id() {
-                if !s.point_in_popover_box(s.pointer_x, s.pointer_y) && toolbar_trigger_at(s, f, s.pointer_x, s.pointer_y) == 0u64 {
+            if s.page_capture.is_open() && handle_capture_click(inout s.page_capture, inout s.commands, id) {
+                // Handled by page screenshot capture overlay
+            } else if s.app_window && handle_app_downloads_click(s.app_downloads, id, inout s.commands) {
+                // Dismiss a toast without removing the download.
+            } else if s.extensions.loaded && handle_extension_click(s.extensions, inout s.commands, id) {
+                s.panel = PANEL_NONE;
+            } else if s.page_menus.is_open() && handle_click(inout s.page_menus, inout s.commands, id) {
+                // Handled by page context menu / select dropdown
+            } else if id == s.t.popover_backdrop.id() {
+                if !inside_popover(s, f, s.pointer_x, s.pointer_y) && toolbar_trigger_at(s, f, s.pointer_x, s.pointer_y) == 0u64 {
                     s.close_popovers_animated(now_ns);
                     s.address_palette_open = false;
                     s.palette_new_tab = false;
@@ -1289,6 +1611,42 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
         },
         Hover(hit_id, hx, hy) => {
             s.pointer_x = hx; s.pointer_y = hy; s.pointer_inside = true;
+            if s.window_drag_pending {
+                let dx = hx - s.drag_start_x;
+                let dy = hy - s.drag_start_y;
+                if dx * dx + dy * dy >= 16.0f32 {
+                    s.window_drag_pending = false;
+                    s.emit_simple("window.move");
+                }
+            }
+            if hit_id == s.t.sidebar_resize.id() || s.resizing_sidebar {
+                try f.cursor(CursorShape.ResizeEW);
+                if s.sidebar_hover_deadline_ns == 0u64 {
+                    s.sidebar_hover_deadline_ns = now_ns + 300000000u64;
+                }
+            } else {
+                s.sidebar_hover_deadline_ns = 0u64;
+            }
+            if s.dl_drag_row != 0u64 && s.panel == PANEL_DOWNLOADS {
+                let dx = hx - s.dl_action_x;
+                let dy = hy - s.dl_action_y;
+                if dx * dx + dy * dy >= 64.0f32 {
+                    for i in 0usize..s.downloads.len() {
+                        if s.downloads.at[i].row_target.id() == s.dl_drag_row {
+                            download_command(inout s.commands, s.downloads.at[i].id.as_slice(), "drag");
+                            s.dl_drag_sent = true;
+                            break;
+                        }
+                    }
+                    s.dl_drag_row = 0u64;
+                }
+            }
+            if s.page_capture.is_open() {
+                let _ = handle_capture_pointer_move(inout s.page_capture, hx, hy, g_before.content);
+            }
+            if s.page_menus.ctx_open {
+                let _ = handle_hover(inout s.page_menus, hit_id, hy);
+            }
 
             // Vertical tab rail pointer tracking for adaptive overscroll release on leave
             let was_in_rail = s.tab_pointer_in_rail;
@@ -1328,7 +1686,7 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
                     if s.submenu != SUBMENU_NONE && s.hover_submenu_close_ns == 0u64 {
                         s.hover_submenu_close_ns = now_ns + 150000000u64;
                     }
-                } else if !s.point_in_popover_box(hx, hy) {
+                } else if !inside_popover(s, f, hx, hy) {
                     s.hover_submenu_pending = SUBMENU_NONE;
                     s.hover_submenu_start_ns = 0u64;
                     if s.submenu != SUBMENU_NONE && s.hover_submenu_close_ns == 0u64 {
@@ -1361,14 +1719,14 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
                     || hit_id == s.t.m_find.id() || hit_id == s.t.m_bookmark.id() || hit_id == s.t.m_inspect.id()
                     || hit_id == s.t.m_page_styles.id() || hit_id == s.t.m_page_scripts.id()
                     || hit_id == s.t.m_history.id() || hit_id == s.t.m_downloads.id() || hit_id == s.t.m_bookmarks.id()
-                    || hit_id == s.t.m_passwords.id() || hit_id == s.t.m_settings.id()
+                    || hit_id == s.t.m_passwords.id() || hit_id == s.t.m_settings.id() || hit_id == s.t.m_extensions.id()
                     || hit_id == s.t.m_close_window.id() || hit_id == s.t.m_quit.id() {
                     s.hover_submenu_pending = SUBMENU_NONE;
                     s.hover_submenu_start_ns = 0u64;
                     if s.submenu != SUBMENU_NONE && s.hover_submenu_close_ns == 0u64 {
                         s.hover_submenu_close_ns = now_ns + 150000000u64;
                     }
-                } else if !s.point_in_popover_box(hx, hy) {
+                } else if !inside_popover(s, f, hx, hy) {
                     s.hover_submenu_pending = SUBMENU_NONE;
                     s.hover_submenu_start_ns = 0u64;
                     if s.submenu != SUBMENU_NONE && s.hover_submenu_close_ns == 0u64 {
@@ -1527,8 +1885,12 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
                     } else {
                         s.drag_auto_scroll_speed = 0.0f32;
                     }
-                    // Check content edges for split-view drop
-                    if s.drag_drop_mode == 0u8 && rect_contains(g_before.content, hx, hy) {
+                    // Wayland keeps the pointer grab until release, even outside the window.
+                    if hx < 0.0f32 || hy < 0.0f32 || hx >= s.width || hy >= s.height {
+                        s.drag_drop_target_id.clear();
+                        s.drag_drop_mode = 0u8;
+                        if s.tabs.len() > 1usize { s.drag_split_edge = 5u8; }
+                    } else if s.drag_drop_mode == 0u8 && rect_contains(g_before.content, hx, hy) {
                         let c = g_before.content;
                         let rx = (hx - c.x) / c.width;
                         let ry = (hy - c.y) / c.height;
@@ -1536,13 +1898,13 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
                         else if rx > 0.78f32 { s.drag_split_edge = 2u8; }
                         else if ry < 0.22f32 { s.drag_split_edge = 3u8; }
                         else if ry > 0.78f32 { s.drag_split_edge = 4u8; }
-                        else { s.drag_split_edge = 5u8; } // detach
+                        else if s.tabs.len() > 1usize { s.drag_split_edge = 5u8; }
                     }
                 }
             }
 
             // Auto-hide edge trigger & hide grace
-            if s.auto_hide {
+            if !s.fullscreen && !s.app_window && s.auto_hide {
                 let on_edge = if s.is_vertical() {
                     if s.side_right { hx >= s.width - 4.0f32 } else { hx <= 4.0f32 }
                 } else {
@@ -1563,6 +1925,9 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
             }
         },
         Event.PointerLeave => {
+            s.window_drag_pending = false;
+            s.sidebar_hover_deadline_ns = 0u64;
+            s.dl_drag_row = 0u64;
             s.pointer_inside = false;
             if s.tab_pointer_in_rail {
                 s.tab_pointer_in_rail = false;
@@ -1572,7 +1937,7 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
                 let list_h = if g_before.tabs.height > ws_h { g_before.tabs.height - ws_h } else { 0.0f32 };
                 start_overscroll_settle(inout s, list_h, now_ns);
             }
-            if s.auto_hide && s.chrome_revealed && !s.chrome_locked() && s.hide_grace_start_ns == 0u64 {
+            if !s.fullscreen && !s.app_window && s.auto_hide && s.chrome_revealed && !s.chrome_locked() && s.hide_grace_start_ns == 0u64 {
                 s.hide_grace_start_ns = now_ns;
             }
         },
@@ -1592,7 +1957,24 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
         },
         PointerDown(hit_id, btn, px, py) => {
             s.pointer_x = px; s.pointer_y = py;
-            if btn == 0u32 {
+            s.dl_drag_row = 0u64;
+            s.dl_drag_sent = false;
+            if s.panel == PANEL_DOWNLOADS && btn == 0u32 {
+                for i in 0usize..s.downloads.len() {
+                    if hit_id == s.downloads.at[i].row_target.id() && str_eq(s.downloads.at[i].status.as_slice(), "Finished") {
+                        s.dl_drag_row = hit_id;
+                        s.dl_action_x = px;
+                        s.dl_action_y = py;
+                        s.dl_action_id.clear();
+                        break;
+                    }
+                }
+            }
+            if s.page_capture.is_open() {
+                let _ = handle_capture_pointer_down(inout s.page_capture, hit_id, btn, px, py, g_before.content);
+            } else if s.page_menus.is_open() {
+                let _ = handle_pointer_down(inout s.page_menus, inout s.commands, hit_id);
+            } else if btn == 0u32 {
                 // VSR slider click/drag
                 if hit_id == s.t.vsr_slider.id() {
                     s.vsr_dragging = true;
@@ -1606,13 +1988,19 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
                 else if hit_id == s.t.split_divider.id() {
                     s.resizing_split = true;
                 }
-                // CSD drag grip
-                else if hit_id == s.t.csd_grip.id() {
-                    s.emit_simple("window.move");
+                // The uncovered tab strip is the title bar. Defer the move
+                // so a click on a maximized window won't restore it.
+                else if !s.capture_input && !s.fullscreen && !s.app_window
+                    && (hit_id == 0u64 || hit_id == s.t.tab_list_scroll.id())
+                    && (rect_contains(g_before.tabs, px, py) || (s.is_vertical() && rect_contains(g_before.nav, px, py))) {
+                    s.window_drag_pending = true;
+                    s.drag_start_x = px; s.drag_start_y = py;
                 }
                 // Address focus tracking
                 else if hit_id == s.t.address_input.id() || hit_id == s.t.palette_input.id() {
+                    let was_focused = s.address_focused;
                     s.address_focused = true;
+                    if !was_focused && !s.palette_new_tab { s.sync_address(); }
                 }
                 else {
                     if hit_id != s.t.address_input.id() && hit_id != s.t.palette_input.id() {
@@ -1621,7 +2009,7 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
                     // Check if clicking outside active popover/menu/palette -> 1-click toolbar switch OR animated dismiss!
                     if (s.panel != PANEL_NONE || s.tab_menu_open || s.chrome_menu_open || s.ws_editor_open || s.address_palette_open)
                         && (hit_id == 0u64 || hit_id == s.t.popover_backdrop.id())
-                        && !s.point_in_popover_box(px, py) {
+                        && !inside_popover(s, f, px, py) {
                         let trig_id = toolbar_trigger_at(s, f, px, py);
                         s.address_palette_open = false;
                         s.palette_new_tab = false;
@@ -1655,7 +2043,7 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
                         }
                     }
                 }
-            } else if btn == 2u32 {
+            } else if !s.fullscreen && !s.app_window && btn == 2u32 {
                 // Middle-click tab -> close tab (Rune MouseButton.Middle == 2) + arm 450ms overscroll guard
                 for i in 0usize..s.tabs.len() {
                     if s.tabs.at[i].tab_target.id() == hit_id || rect_contains(s.tabs.at[i].rect, px, py) {
@@ -1668,7 +2056,7 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
                         break;
                     }
                 }
-            } else if btn == 1u32 {
+            } else if !s.fullscreen && !s.app_window && btn == 1u32 {
                 // Right-click -> tab context menu or chrome context menu (Rune MouseButton.Right == 1)
                 var opened_tab = false;
                 for i in 0usize..s.tabs.len() {
@@ -1692,11 +2080,16 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
                 }
             }
         },
-        PointerUp(_, btn, _, _) => {
-            if btn == 0u32 {
+        PointerUp(_, btn, px, py) => {
+            if btn == 0u32 { s.window_drag_pending = false; }
+            s.dl_drag_row = 0u64;
+            if s.page_capture.is_open() {
+                let _ = handle_capture_pointer_up(inout s.page_capture, inout s.commands, btn, px, py, g_before.content);
+            } else if btn == 0u32 {
                 if s.vsr_dragging { s.vsr_dragging = false; }
                 if s.resizing_sidebar {
                     s.resizing_sidebar = false;
+                    s.sidebar_hover_deadline_ns = 0u64;
                     var w = JsonWriter.new(); w.begin_object();
                     w.field_str("type", "shell.set-sidebar-width");
                     w.field_i64("width", (s.sidebar_width + 0.5f32) as i64);
@@ -1779,6 +2172,20 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
             }
         },
         KeyDown(sym, mods) => {
+            if !s.dlg_id.is_empty() && str_eq(s.dlg_kind.as_slice(), "passkey-choice") && (sym == 65362u32 || sym == 65364u32) {
+                let n = s.dlg_auth_accounts.len();
+                if n != 0usize {
+                    let delta = if sym == 65362u32 { n - 1usize } else { 1usize };
+                    s.passkey_index = (s.passkey_index + delta) % n;
+                }
+                f.consume_key();
+                return Ok(());
+            }
+            if s.page_capture.is_open() && handle_capture_key_down(inout s.page_capture, inout s.commands, sym) {
+                f.consume_key();
+            } else if s.page_menus.is_open() && handle_key_down(inout s.page_menus, inout s.commands, sym) {
+                f.consume_key();
+            } else {
             let ctrl = (mods & 2u32) != 0u32;
             let shift = (mods & 1u32) != 0u32;
             if sym == 65307u32 { // Escape
@@ -1805,18 +2212,31 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
                 } else if s.win_name_open {
                     s.win_name_open = false; f.consume_key();
                 } else if s.cred_open {
-                    if s.cred_screen == 1u8 { s.cred_screen = 0u8; } else { s.cred_open = false; }
+                    s.cred_draft_pass.clear(); s.cred_revealed = false; s.cred_error.clear();
+                    if s.cred_screen == 1u8 { s.cred_screen = 0u8; s.emit_simple("credentials.list"); }
+                    else { s.cred_open = false; s.emit_simple("credentials.dismiss"); }
                     f.consume_key();
                 } else if s.panel != PANEL_NONE || s.tab_menu_open || s.chrome_menu_open || s.ws_editor_open {
                     s.close_popovers_animated(now_ns); f.consume_key();
                 } else if s.address_palette_open || s.address_focused {
+                    if !s.palette_new_tab {
+                        if let Some(i) = s.active_tab_index() { s.tabs.at[i].address_draft.clear(); }
+                    }
+                    s.invalidate_suggestions();
                     s.address_palette_open = false; s.palette_new_tab = false; s.address_focused = false; s.suggestions.clear(); f.blur(); f.consume_key();
+                    s.sync_address();
                 } else if s.find_open {
                     handle_press(inout s, f, s.t.find_close.id(), now_ns); f.consume_key();
                 }
+            } else if (sym == 65293u32 || sym == 65421u32) && !s.dlg_id.is_empty() && (str_starts_with(s.dlg_kind.as_slice(), "website-report") || str_eq(s.dlg_kind.as_slice(), "crash-report-review") || str_eq(s.dlg_kind.as_slice(), "proxy-editor")) {
+                if str_eq(s.dlg_kind.as_slice(), "website-report-review") { f.consume_key(); }
+            } else if (sym == 65293u32 || sym == 65421u32) && !s.dlg_id.is_empty() && (str_starts_with(s.dlg_kind.as_slice(), "extension-") || str_starts_with(s.dlg_kind.as_slice(), "crash-report")) {
+                // Return must not check the trust box. Space activates the focused control.
+                f.consume_key();
             } else if (sym == 65293u32 || sym == 65421u32) && !s.dlg_id.is_empty() && !str_eq(s.dlg_kind.as_slice(), "permission") {
                 handle_press(inout s, f, s.t.dlg_accept.id(), now_ns); f.consume_key();
-            } else if (sym == 65364u32 || sym == 65362u32) && (s.address_focused || s.address_palette_open) && s.suggestions.len() > 0usize {
+            } else if !s.fullscreen {
+            if (sym == 65364u32 || sym == 65362u32) && (s.address_focused || s.address_palette_open) && s.suggestions.len() > 0usize {
                 let n = s.suggestions.len() as i32;
                 let step = if sym == 65364u32 { 1i32 } else { -1i32 };
                 s.suggestion_sel = (s.suggestion_sel + step + n) % n;
@@ -1886,6 +2306,8 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
                     }
                 }
             }
+            }
+            }
         },
         _ => {},
     }
@@ -1899,7 +2321,7 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
     s.reset_overlays();
 
     // Auto-hide overlays: either revealed sidebar/tabs over content, or 2px edge trigger strip
-    if s.auto_hide {
+    if !s.fullscreen && !s.app_window && s.auto_hide {
         if g.slide_t > 0.01f32 {
             if s.is_compact() {
                 s.add_overlay(g.nav.x, 0.0f32, g.sidebar_w, s.height);
@@ -1929,6 +2351,8 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
         ..default
     });
 
+    try draw_notices(s, f, p, g.content);
+
     // If active tab is new tab page, paint background behind it
     if show_new_tab_bg {
         try f.begin_styled(UiStyle {
@@ -1941,223 +2365,596 @@ pub fn dispatch_chrome(inout s: ChromeState, f: Frame, e: Event) -> Result[(), U
         try f.end();
     }
 
-    // 1px border between sidebar and content
-    if s.is_vertical() && !s.auto_hide {
-        let bx = if s.side_right { g.content.x + g.content.width - 1.0f32 } else { g.content.x };
+    // A renderer failure belongs to its pane. Keep the rest of the window usable.
+    for i in 0usize..s.tabs.len() {
+        if !s.tabs.at[i].crashed || !s.is_tab_visible_for_activity(s.tabs.at[i].id.as_slice()) { continue; }
+        let r = s.tabs.at[i].crash_rect;
+        if r.width < 1.0f32 || r.height < 1.0f32 { continue; }
+        s.add_overlay(r.x, r.y, r.width, r.height);
         try f.begin_styled(UiStyle {
-            absolute: Some(Point { x: bx, y: g.content.y }),
-            width: 1.0f32, height: g.content.height, bg_rgba: p.line, ..default
+            absolute: Some(Point { x: r.x, y: r.y }), width: r.width, height: r.height,
+            bg_rgba: p.bg, align: 1u8, justify: 1u8, clip: true, ..default
         });
+        let oom = s.tabs.at[i].memory_limit;
+        try f.begin_styled(UiStyle { width: if r.width > 488.0f32 { 440.0f32 } else { r.width - 32.0f32 }, gap: 16.0f32, ..default });
+        if r.height >= 110.0f32 {
+            try dialog_heading(f, p, if oom { "This tab ran out of memory" } else { "This tab stopped working" });
+        }
+        if r.height >= 180.0f32 {
+            try f.label_styled(s.tabs.at[i].url.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 14.0f32, ellipsis: true, ..default });
+        }
+        try f.begin_styled(UiStyle { dir: 1u8, gap: 8.0f32, align: 1u8, ..default });
+        try dialog_button(f, p, s.tabs.at[i].retry_target, "Reload", 1u8, false);
+        if s.tabs.at[i].has_crash_report {
+            try dialog_button(f, p, s.tabs.at[i].report_target, "Review crash report", 0u8, false);
+        }
+        try f.end();
+        try f.end();
         try f.end();
     }
 
-    // Render Navigation Bar (unless auto-hidden compact)
-    if !s.is_compact() || g.slide_t > 0.01f32 {
-        try render_nav_bar(inout s, f, p, g);
-    }
-
-    // Render Tab Strip (vertical sidebar or horizontal classic/bottom)
-    if !s.auto_hide || g.slide_t > 0.01f32 {
-        if s.is_vertical() {
-            try render_vertical_tabs(inout s, f, p, g, now_ns);
-        } else {
-            try render_horizontal_tabs(inout s, f, p, g, now_ns);
-        }
-    }
-
-    // Sidebar resize handle
-    if s.is_vertical() && (!s.auto_hide || g.slide_t > 0.5f32) {
-        let rx = if s.side_right { g.tabs.x } else { g.tabs.x + g.tabs.width - 5.0f32 };
-        let ry = if s.is_compact() { 0.0f32 } else { g.tabs.y };
-        let rh = if s.is_compact() { s.height } else { g.tabs.height };
-        try f.hover_button_begin(s.t.sidebar_resize, "Resize sidebar", UiStyle {
-            absolute: Some(Point { x: rx, y: ry }),
-            width: 5.0f32, height: rh,
-            bg_rgba: if s.resizing_sidebar { p.focus_ring } else { 0u32 },
-            ..default
-        }, p.focus_ring, p.focus_ring);
-        try f.end();
-    }
-
-    // Split divider inside content area
-    if let Some(ai) = s.active_tab_index() {
-        let split_opt = s.split_index_for_tab(ai);
-        if let Some(si) = split_opt {
-            let ratio = s.splits.at[si].ratio;
-            let vert_split = s.splits.at[si].vertical;
-            if vert_split {
-                let dy = g.content.y + (g.content.height - 6.0f32) * ratio;
-                s.add_overlay(g.content.x, dy, g.content.width, 6.0f32);
-                try f.hover_button_begin(s.t.split_divider, "Resize split", UiStyle {
-                    absolute: Some(Point { x: g.content.x, y: dy }),
-                    width: g.content.width, height: 6.0f32, bg_rgba: p.bg, ..default
-                }, p.accent, p.accent);
-                try f.end();
-            } else {
-                let dx = g.content.x + (g.content.width - 6.0f32) * ratio;
-                s.add_overlay(dx, g.content.y, 6.0f32, g.content.height);
-                try f.hover_button_begin(s.t.split_divider, "Resize split", UiStyle {
-                    absolute: Some(Point { x: dx, y: g.content.y }),
-                    width: 6.0f32, height: g.content.height, bg_rgba: p.bg, ..default
-                }, p.accent, p.accent);
-                try f.end();
-            }
-        }
-    }
-
-    // Tab drag visual preview (split edge highlight + lifted card + 145ms ease-out landing)
-    if s.drag_active || s.drag_landing {
-        if s.drag_active && s.drag_split_edge >= 1u8 && s.drag_split_edge <= 4u8 {
-            let c = g.content;
-            let rx = if s.drag_split_edge == 2u8 { c.x + c.width * 0.5f32 } else { c.x };
-            let ry = if s.drag_split_edge == 4u8 { c.y + c.height * 0.5f32 } else { c.y };
-            let rw = if s.drag_split_edge == 1u8 || s.drag_split_edge == 2u8 { c.width * 0.5f32 } else { c.width };
-            let rh = if s.drag_split_edge == 3u8 || s.drag_split_edge == 4u8 { c.height * 0.5f32 } else { c.height };
-            s.add_overlay(rx, ry, rw, rh);
+    if !s.fullscreen && !s.app_window {
+        // 1px border between sidebar and content
+        if s.is_vertical() && !s.auto_hide {
+            let bx = if s.side_right { g.content.x + g.content.width - 1.0f32 } else { g.content.x };
             try f.begin_styled(UiStyle {
-                absolute: Some(Point { x: rx, y: ry }), width: rw, height: rh,
-                bg_rgba: p.accent_soft, border_rgba: p.accent, border_width: 1.0f32, ..default
+                absolute: Some(Point { x: bx, y: g.content.y }),
+                width: 1.0f32, height: g.content.height, bg_rgba: p.line, ..default
             });
             try f.end();
         }
-        if let Some(di) = s.find_tab_index(s.drag_candidate_id.as_slice()) {
-            var gx: f32 = 0.0f32;
-            var gy: f32 = 0.0f32;
-            var gw: f32 = if s.drag_origin_rect.width > 1.0f32 { s.drag_origin_rect.width } else { 180.0f32 };
-            var gh: f32 = if s.drag_origin_rect.height > 1.0f32 { s.drag_origin_rect.height } else { TAB_ROW_HEIGHT };
-            var card_op: f32 = 0.94f32;
-            if s.drag_active {
-                gx = s.drag_origin_rect.x + (s.pointer_x - s.drag_start_x);
-                gy = s.drag_origin_rect.y + (s.pointer_y - s.drag_start_y);
+
+        // Render Navigation Bar (unless auto-hidden compact)
+        if !s.is_compact() || g.slide_t > 0.01f32 {
+            try render_nav_bar(inout s, f, p, g);
+        }
+
+        // Render Tab Strip (vertical sidebar or horizontal classic/bottom)
+        if !s.auto_hide || g.slide_t > 0.01f32 {
+            if s.is_vertical() {
+                try render_vertical_tabs(inout s, f, p, g, now_ns);
             } else {
-                let elapsed = if now_ns > s.drag_landing_start_ns { now_ns - s.drag_landing_start_ns } else { 0u64 };
-                let e = ease_out_cubic((elapsed as f32) / 145000000.0f32);
-                let tgt = if s.drag_landing_cancel || s.drag_slot_rect.width <= 1.0f32 { s.drag_origin_rect } else { s.drag_slot_rect };
-                gx = s.drag_land_from_x + (tgt.x - s.drag_land_from_x) * e;
-                gy = s.drag_land_from_y + (tgt.y - s.drag_land_from_y) * e;
-                gw = s.drag_land_from_w + (tgt.width - s.drag_land_from_w) * e;
-                gh = s.drag_land_from_h + (tgt.height - s.drag_land_from_h) * e;
-                card_op = 0.94f32 + 0.06f32 * e;
+                try render_horizontal_tabs(inout s, f, p, g, now_ns);
             }
-            s.add_overlay(gx - 6.0f32, gy - 6.0f32, gw + 12.0f32, gh + 16.0f32);
-            let is_pin = s.tabs.at[di].pinned;
-            try begin_faded(f, s.t.layer_drag, UiStyle {
-                absolute: Some(Point { x: gx, y: gy }),
-                width: gw, height: gh, dir: 1u8, align: 1u8,
-                justify: if is_pin { 1u8 } else { 0u8 },
-                gap: 8.0f32, pad_x: if is_pin { 0.0f32 } else { 8.0f32 },
-                bg_rgba: p.raised, border_rgba: p.line_strong, border_width: 1.0f32, radius: RADIUS_ITEM,
-                shadow: Some(p.shadow_popover), clip: true, ..default
-            }, card_op, true);
-            let drawn = try s.icons.draw_dynamic(f, s.tabs.at[di].favicon_key, 16.0f32, 2.0f32);
-            if !drawn { try s.icons.draw(f, ICON_FILE, 16.0f32, p.muted); }
-            if !is_pin {
-                if s.tabs.at[di].title.is_empty() {
-                    try f.label_styled("New tab", UiStyle { fg_rgba: p.text, font_size: 13.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
+        }
+
+        // Sidebar resize handle
+        if s.is_vertical() && (!s.auto_hide || g.slide_t > 0.5f32) {
+            let rx = if s.side_right { g.tabs.x } else { g.tabs.x + g.tabs.width - 5.0f32 };
+            let ry = if s.is_compact() { 0.0f32 } else { g.tabs.y };
+            let rh = if s.is_compact() { s.height } else { g.tabs.height };
+            // Crossing the grip on the way to a tab should not flash a full-height line.
+            let deadline = s.sidebar_hover_deadline_ns;
+            if deadline > now_ns && !s.resizing_sidebar {
+                let ms = ((deadline - now_ns + 999999u64) / 1000000u64) as i32;
+                if s.next_deadline_ms < 0i32 || ms < s.next_deadline_ms { s.next_deadline_ms = ms; }
+            }
+            let highlight = s.resizing_sidebar || (deadline != 0u64 && now_ns >= deadline);
+            try f.button_begin(s.t.sidebar_resize, "Resize sidebar", UiStyle {
+                absolute: Some(Point { x: rx, y: ry }),
+                width: 5.0f32, height: rh,
+                bg_rgba: if highlight { p.focus_ring } else { 0u32 },
+                ..default
+            });
+            try f.end();
+        } else {
+            s.sidebar_hover_deadline_ns = 0u64;
+        }
+
+        // Split divider inside content area
+        if let Some(ai) = s.active_tab_index() {
+            let split_opt = s.split_index_for_tab(ai);
+            if let Some(si) = split_opt {
+                let ratio = s.splits.at[si].ratio;
+                let vert_split = s.splits.at[si].vertical;
+                if vert_split {
+                    let dy = g.content.y + (g.content.height - 6.0f32) * ratio;
+                    s.add_overlay(g.content.x, dy, g.content.width, 6.0f32);
+                    try f.hover_button_begin(s.t.split_divider, "Resize split", UiStyle {
+                        absolute: Some(Point { x: g.content.x, y: dy }),
+                        width: g.content.width, height: 6.0f32, bg_rgba: p.bg, ..default
+                    }, p.accent, p.accent);
+                    try f.end();
                 } else {
-                    try f.label_styled(s.tabs.at[di].title.as_slice(), UiStyle { fg_rgba: p.text, font_size: 13.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
+                    let dx = g.content.x + (g.content.width - 6.0f32) * ratio;
+                    s.add_overlay(dx, g.content.y, 6.0f32, g.content.height);
+                    try f.hover_button_begin(s.t.split_divider, "Resize split", UiStyle {
+                        absolute: Some(Point { x: dx, y: g.content.y }),
+                        width: 6.0f32, height: g.content.height, bg_rgba: p.bg, ..default
+                    }, p.accent, p.accent);
+                    try f.end();
                 }
             }
-            try f.end();
         }
-    }
 
-    // Pin / Unpin 280ms ease-out cubic FLIP morph card overlay
-    if s.pin_anim_active {
-        let elapsed = if now_ns > s.pin_anim_start_ns { now_ns - s.pin_anim_start_ns } else { 0u64 };
-        let t = ease_out_cubic((elapsed as f32) / 280000000.0f32);
-        for i in 0usize..s.tabs.len() {
-            if s.tabs.at[i].was_pinned != s.tabs.at[i].pinned && s.tabs.at[i].prev_rect.width > 1.0f32 && s.tabs.at[i].rect.width > 1.0f32 {
-                let fr = s.tabs.at[i].prev_rect;
-                let tr = s.tabs.at[i].rect;
-                let mx = fr.x + (tr.x - fr.x) * t;
-                let my = fr.y + (tr.y - fr.y) * t;
-                let mw = fr.width + (tr.width - fr.width) * t;
-                let mh = fr.height + (tr.height - fr.height) * t;
-                let active = str_eq(s.tabs.at[i].id.as_slice(), s.active_tab_id.as_slice());
-                let lbl_op = if s.tabs.at[i].pinned { clamp01(1.0f32 - t * 2.0f32) } else { clamp01((t - 0.35f32) / 0.65f32) };
+        // Tab drag visual preview (split edge highlight + lifted card + 145ms ease-out landing)
+        if s.drag_active || s.drag_landing {
+            if s.drag_active && s.drag_split_edge >= 1u8 && s.drag_split_edge <= 4u8 {
+                let c = g.content;
+                let rx = if s.drag_split_edge == 2u8 { c.x + c.width * 0.5f32 } else { c.x };
+                let ry = if s.drag_split_edge == 4u8 { c.y + c.height * 0.5f32 } else { c.y };
+                let rw = if s.drag_split_edge == 1u8 || s.drag_split_edge == 2u8 { c.width * 0.5f32 } else { c.width };
+                let rh = if s.drag_split_edge == 3u8 || s.drag_split_edge == 4u8 { c.height * 0.5f32 } else { c.height };
+                s.add_overlay(rx, ry, rw, rh);
                 try f.begin_styled(UiStyle {
-                    absolute: Some(Point { x: mx, y: my }),
-                    width: mw, height: mh, dir: 1u8, align: 1u8, gap: 8.0f32,
-                    pad_x: if mw < 56.0f32 { 0.0f32 } else { 8.0f32 },
-                    justify: if mw < 56.0f32 { 1u8 } else { 0u8 },
-                    bg_rgba: if active { p.raised } else { p.panel },
-                    border_rgba: p.line, border_width: 1.0f32, radius: RADIUS_ITEM,
-                    clip: true, ..default
+                    absolute: Some(Point { x: rx, y: ry }), width: rw, height: rh,
+                    bg_rgba: p.accent_soft, border_rgba: p.accent, border_width: 1.0f32, ..default
                 });
-                let drawn = try s.icons.draw_dynamic(f, s.tabs.at[i].favicon_key, 16.0f32, 2.0f32);
-                if !drawn { try s.icons.draw(f, ICON_FILE, 16.0f32, p.muted); }
-                if lbl_op > 0.02f32 && mw >= 56.0f32 {
-                    let base_fg = if active { p.text } else { p.muted };
-                    let a_byte = ((lbl_op * 255.0f32) + 0.5f32) as u32;
-                    let fade_fg = (base_fg & 0xffffff00u32) | (if a_byte > 255u32 { 255u32 } else { a_byte });
-                    if s.tabs.at[i].title.is_empty() {
-                        try f.label_styled("New tab", UiStyle { fg_rgba: fade_fg, font_size: 13.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
+                try f.end();
+            }
+            if let Some(di) = s.find_tab_index(s.drag_candidate_id.as_slice()) {
+                var gx: f32 = 0.0f32;
+                var gy: f32 = 0.0f32;
+                var gw: f32 = if s.drag_origin_rect.width > 1.0f32 { s.drag_origin_rect.width } else { 180.0f32 };
+                var gh: f32 = if s.drag_origin_rect.height > 1.0f32 { s.drag_origin_rect.height } else { TAB_ROW_HEIGHT };
+                var card_op: f32 = 0.94f32;
+                if s.drag_active {
+                    gx = s.drag_origin_rect.x + (s.pointer_x - s.drag_start_x);
+                    gy = s.drag_origin_rect.y + (s.pointer_y - s.drag_start_y);
+                    if s.drag_split_edge == 5u8 {
+                        if gw < 188.0f32 { gw = 188.0f32; }
+                        if gx + gw + 8.0f32 > s.width { gx = s.width - gw - 8.0f32; }
+                        if gy + gh + 8.0f32 > s.height { gy = s.height - gh - 8.0f32; }
+                        if gx < 8.0f32 { gx = 8.0f32; }
+                        if gy < 8.0f32 { gy = 8.0f32; }
+                    }
+                } else {
+                    let elapsed = if now_ns > s.drag_landing_start_ns { now_ns - s.drag_landing_start_ns } else { 0u64 };
+                    let e = ease_out_cubic((elapsed as f32) / 145000000.0f32);
+                    let tgt = if s.drag_landing_cancel || s.drag_slot_rect.width <= 1.0f32 { s.drag_origin_rect } else { s.drag_slot_rect };
+                    gx = s.drag_land_from_x + (tgt.x - s.drag_land_from_x) * e;
+                    gy = s.drag_land_from_y + (tgt.y - s.drag_land_from_y) * e;
+                    gw = s.drag_land_from_w + (tgt.width - s.drag_land_from_w) * e;
+                    gh = s.drag_land_from_h + (tgt.height - s.drag_land_from_h) * e;
+                    card_op = 0.94f32 + 0.06f32 * e;
+                }
+                s.add_overlay(gx - 6.0f32, gy - 6.0f32, gw + 12.0f32, gh + 16.0f32);
+                let is_pin = s.tabs.at[di].pinned;
+                try begin_faded(f, s.t.layer_drag, UiStyle {
+                    absolute: Some(Point { x: gx, y: gy }),
+                    width: gw, height: gh, dir: 1u8, align: 1u8,
+                    justify: if is_pin { 1u8 } else { 0u8 },
+                    gap: 8.0f32, pad_x: if is_pin { 0.0f32 } else { 8.0f32 },
+                    bg_rgba: p.raised, border_rgba: p.line_strong, border_width: 1.0f32, radius: RADIUS_ITEM,
+                    shadow: Some(p.shadow_popover), clip: true, ..default
+                }, card_op, true);
+                try draw_tab_icon(s, f, p, di);
+                if s.drag_active && s.drag_split_edge == 5u8 {
+                    try f.label_styled("Move to new window", UiStyle { fg_rgba: p.text, font_size: 13.0f32, ellipsis: true, ..default });
+                } else if !is_pin {
+                    if s.tabs.at[di].title.is_empty() {
+                        try f.label_styled("New tab", UiStyle { fg_rgba: p.text, font_size: 13.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
                     } else {
-                        try f.label_styled(s.tabs.at[i].title.as_slice(), UiStyle { fg_rgba: fade_fg, font_size: 13.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
+                        try f.label_styled(s.tabs.at[di].title.as_slice(), UiStyle { fg_rgba: p.text, font_size: 13.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
                     }
                 }
                 try f.end();
             }
         }
+
+        // Pin / Unpin 280ms ease-out cubic FLIP morph card overlay
+        if s.pin_anim_active {
+            let elapsed = if now_ns > s.pin_anim_start_ns { now_ns - s.pin_anim_start_ns } else { 0u64 };
+            let t = ease_out_cubic((elapsed as f32) / 280000000.0f32);
+            for i in 0usize..s.tabs.len() {
+                if s.tabs.at[i].was_pinned != s.tabs.at[i].pinned && s.tabs.at[i].prev_rect.width > 1.0f32 && s.tabs.at[i].rect.width > 1.0f32 {
+                    let fr = s.tabs.at[i].prev_rect;
+                    let tr = s.tabs.at[i].rect;
+                    let mx = fr.x + (tr.x - fr.x) * t;
+                    let my = fr.y + (tr.y - fr.y) * t;
+                    let mw = fr.width + (tr.width - fr.width) * t;
+                    let mh = fr.height + (tr.height - fr.height) * t;
+                    let active = str_eq(s.tabs.at[i].id.as_slice(), s.active_tab_id.as_slice());
+                    let lbl_op = if s.tabs.at[i].pinned { clamp01(1.0f32 - t * 2.0f32) } else { clamp01((t - 0.35f32) / 0.65f32) };
+                    try f.begin_styled(UiStyle {
+                        absolute: Some(Point { x: mx, y: my }),
+                        width: mw, height: mh, dir: 1u8, align: 1u8, gap: 8.0f32,
+                        pad_x: if mw < 56.0f32 { 0.0f32 } else { 8.0f32 },
+                        justify: if mw < 56.0f32 { 1u8 } else { 0u8 },
+                        bg_rgba: if active { p.raised } else { p.panel },
+                        border_rgba: p.line, border_width: 1.0f32, radius: RADIUS_ITEM,
+                        clip: true, ..default
+                    });
+                    try draw_tab_icon(s, f, p, i);
+                    if lbl_op > 0.02f32 && mw >= 56.0f32 {
+                        let base_fg = if active { p.text } else if s.tabs.at[i].discarded { p.subtle } else { p.muted };
+                        let a_byte = ((lbl_op * 255.0f32) + 0.5f32) as u32;
+                        let fade_fg = (base_fg & 0xffffff00u32) | (if a_byte > 255u32 { 255u32 } else { a_byte });
+                        if s.tabs.at[i].title.is_empty() {
+                            try f.label_styled("New tab", UiStyle { fg_rgba: fade_fg, font_size: 13.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
+                        } else {
+                            try f.label_styled(s.tabs.at[i].title.as_slice(), UiStyle { fg_rgba: fade_fg, font_size: 13.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
+                        }
+                    }
+                    try f.end();
+                }
+            }
+        }
     }
 
-    // Find in page floating bar
-    if s.find_open {
-        try render_find_bar(inout s, f, p, g.content);
+    if s.app_window && !s.fullscreen {
+        if let Some(box) = try render_app_downloads_overlay(s.icons, s.app_downloads, f, p, s.width, s.height) {
+            s.add_overlay(box.x, box.y, box.width, box.height);
+        }
     }
+    // Keep active devices visible when there is no permanent address bar.
+    if (s.fullscreen || s.app_window || s.auto_hide || s.is_compact()) &&
+       (s.win_camera || s.win_mic || s.win_location || s.win_sharing) {
+        let x = g.content.x + 12.0f32;
+        let y = g.content.y + 12.0f32;
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: x, y: y }), dir: 1u8, height: 36.0f32, pad_x: 4.0f32, gap: 4.0f32,
+            radius: 18.0f32, bg_rgba: p.panel, shadow: Some(p.shadow_popover), align: 1u8, ..default
+        });
+        try draw_capture_status(s, f, p);
+        try f.end();
+        if s.win_sharing {
+            s.add_overlay(x + 4.0f32, y + 4.0f32, 120.0f32, 28.0f32);
+        }
+    }
+    try render_page_hints(s, f, p);
 
-    // Popovers, menus, address suggestions, compact palette, autofill (with 160ms/120ms enter/exit motion)
-    try render_popovers(inout s, f, p, g.nav.y, g.nav.height, now_ns);
+    // Automation activity overlays (GPU-rendered, pointer-transparent, clipped to tab viewport)
+    try render_activity_overlays(s, f, p, g.content, now_ns);
+
+    if !s.fullscreen {
+        // Find in page floating bar
+        if s.find_open {
+            try render_find_bar(inout s, f, p, g.content);
+        }
+
+        // Popovers, menus, address suggestions, compact palette, autofill (with 160ms/120ms enter/exit motion)
+        if s.extensions.is_open() {
+            try render_extension_panels(s.extensions, s.icons, f, p);
+            if s.extensions.sidebar_open {
+                let box = s.extensions.sidebar_rect;
+                s.add_overlay(box.x, box.y, box.width, box.height);
+            }
+        }
+        try render_popovers(inout s, f, p, g.nav.y, g.nav.height, now_ns);
+    }
+    if s.fullscreen_toast_visible {
+        // Trusted fullscreen notice toast (pointer-transparent, auto-hides after ~3s)
+        try render_fullscreen_toast(s, f, p);
+    }
 
     // Modals: ShellDialog, HTTP Auth, WindowName, Passwords, Error toast
     try render_dialogs(inout s, f, p);
+
+    // Interactive page screenshot capture overlay
+    if s.page_capture.is_open() {
+        s.capture_input = true;
+        let vp = s.page_capture.effective_viewport(g.content);
+        s.add_overlay(vp.x, vp.y, vp.width, vp.height);
+        try render_page_capture(inout s.page_capture, s.icons, g.content, f, p);
+    }
+
+    // Page context menu & select/datalist dropdown (topmost overlay)
+    if s.page_menus.is_open() {
+        s.capture_input = true;
+        s.add_overlay(0.0f32, 0.0f32, s.width, s.height);
+        let boxes = try render_page_menus(s.page_menus, s.icons, s.width, s.height, f, p);
+        if boxes.has_main { s.add_popover_box(boxes.main.x, boxes.main.y, boxes.main.width, boxes.main.height); }
+        if boxes.has_sub { s.add_popover_box(boxes.sub.x, boxes.sub.y, boxes.sub.width, boxes.sub.height); }
+    }
 
     try f.end(); // root
     return Ok(());
 }
 
-fn render_sidebar_inset_shadow(f: Frame, p: Palette, sw: f32, sh: f32, side_right: bool) -> Result[(), UiError] can(Alloc, Ffi) {
+// Keep hints in the page pane. Neither surface registers a hit target.
+fn render_page_hints(s: ChromeState, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    let vp = s.hint_page;
+    if vp.width < 80.0f32 || vp.height < 52.0f32 { return Ok(()); }
+    if !s.hint_link.is_empty() {
+        let w = vp.width * 0.5f32;
+        let x = if s.hint_right { vp.x + w } else { vp.x };
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: x, y: vp.y + vp.height - 24.0f32 }),
+            dir: 1u8, width: w, height: 24.0f32, justify: if s.hint_right { 2u8 } else { 0u8 }, ..default
+        });
+        try f.begin_styled(UiStyle {
+            dir: 1u8, align: 1u8, max_width: Some(w), height: 24.0f32, pad_x: 8.0f32,
+            bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32, radius: 5.0f32, clip: true, ..default
+        });
+        try f.label_styled(s.hint_link.as_slice(), UiStyle {
+            font_size: 12.0f32, fg_rgba: p.text, max_width: Some(w - 16.0f32), ellipsis: true, ..default
+        });
+        try f.end();
+        try f.end();
+    }
+    if !s.hint_text.is_empty() {
+        let w = if vp.width > 376.0f32 { 360.0f32 } else { vp.width - 16.0f32 };
+        let right = s.hint_x + w > vp.x + vp.width - 8.0f32;
+        let x = if right { vp.x + vp.width - 8.0f32 - w } else if s.hint_x < vp.x + 8.0f32 { vp.x + 8.0f32 } else { s.hint_x };
+        let bottom = vp.y + vp.height - (if s.hint_link.is_empty() { 0.0f32 } else { 28.0f32 });
+        let anchor = if s.hint_y > vp.y + vp.height { vp.y + vp.height } else if s.hint_y < vp.y { vp.y } else { s.hint_y };
+        let y = if anchor + 52.0f32 <= bottom { anchor + 18.0f32 }
+            else if anchor > vp.y + 44.0f32 { anchor - 42.0f32 } else { vp.y + 2.0f32 };
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: x, y: y }), dir: 1u8, width: w,
+            justify: if right { 2u8 } else { 0u8 }, ..default
+        });
+        try f.begin_styled(UiStyle {
+            dir: 1u8, align: 1u8, height: 30.0f32, pad_x: 10.0f32, max_width: Some(w),
+            bg_rgba: p.panel, border_rgba: p.line_strong, border_width: 1.0f32,
+            radius: 7.0f32, shadow: Some(p.shadow_popover), clip: true, ..default
+        });
+        try f.label_styled(s.hint_text.as_slice(), UiStyle {
+            font_size: 13.0f32, fg_rgba: p.text, max_width: Some(w - 20.0f32), ellipsis: true, ..default
+        });
+        try f.end();
+        try f.end();
+    }
+    return Ok(());
+}
+
+fn render_fullscreen_toast(s: ChromeState, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    if s.width <= 32.0f32 || s.height <= 48.0f32 { return Ok(()); }
+    let max_w = s.width - 32.0f32;
+    let has_host = !s.fullscreen_host.is_empty();
+    let max_host_w = if max_w > 260.0f32 { max_w - 220.0f32 } else if max_w > 80.0f32 { max_w * 0.45f32 } else { 40.0f32 };
+
+    // Full-width transparent centering wrapper at y = 28px (matches Qt FULLSCREEN_TOAST_TOP = 28)
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: 0.0f32, y: 28.0f32 }),
+        width: s.width,
+        height: 38.0f32,
+        dir: 1u8,
+        align: 1u8,
+        justify: 1u8,
+        bg_rgba: 0u32,
+        ..default
+    });
+
+    // Trusted dark pill (matches Qt ExclusiveAccessToast: 38px height, 18px pad_x, 19px radius, #1c1c1e bg, rgba(255,255,255,26) border)
+    try f.begin_styled(UiStyle {
+        height: 38.0f32,
+        max_width: Some(max_w),
+        dir: 1u8,
+        align: 1u8,
+        pad_x: 18.0f32,
+        radius: 19.0f32,
+        bg_rgba: 0x1c1c1effu32,
+        border_rgba: 0xffffff1au32,
+        border_width: 1.0f32,
+        shadow: Some(p.shadow_dialog),
+        clip: true,
+        ..default
+    });
+
+    if has_host {
+        try f.label_styled(s.fullscreen_host.as_slice(), UiStyle {
+            max_width: Some(max_host_w),
+            fg_rgba: 0xffffffffu32,
+            font_size: 13.0f32,
+            font_weight: Some(FontWeight.SemiBold),
+            ellipsis: true,
+            ..default
+        });
+        try f.label_styled(if s.pointer_locked { " controls your pointer" } else { " is now full screen" }, UiStyle {
+            fg_rgba: 0xffffffffu32,
+            font_size: 13.0f32,
+            ..default
+        });
+    } else {
+        try f.label_styled(if s.pointer_locked { "Pointer locked" } else { "Full screen" }, UiStyle {
+            fg_rgba: 0xffffffffu32,
+            font_size: 13.0f32,
+            ..default
+        });
+    }
+
+    // 10px gap, 1x14 vertical divider (rgba(255,255,255,64)), 10px gap (matches Qt FULLSCREEN_TOAST_GAP = 10)
+    try f.begin_styled(UiStyle { width: 10.0f32, height: 1.0f32, ..default });
+    try f.end();
+    try f.begin_styled(UiStyle { width: 1.0f32, height: 14.0f32, bg_rgba: 0xffffff40u32, ..default });
+    try f.end();
+    try f.begin_styled(UiStyle { width: 10.0f32, height: 1.0f32, ..default });
+    try f.end();
+
+    try f.label_styled("Press Esc to exit", UiStyle {
+        fg_rgba: 0xd0d0d6ffu32,
+        font_size: 13.0f32,
+        ..default
+    });
+
+    try f.end(); // pill
+    try f.end(); // centering wrapper
+    return Ok(());
+}
+
+fn activity_scale_alpha(rgba: u32, factor: f32) -> u32 {
+    let f = clamp01(factor);
+    let a = ((rgba & 0xffu32) as f32) * f + 0.5f32;
+    let na: u32 = if a <= 0.0f32 { 0u32 } else if a >= 255.0f32 { 255u32 } else { a as u32 };
+    return (rgba & 0xffffff00u32) | na;
+}
+
+fn activity_label(kind: u8) -> Slice[u8] {
+    if kind == ACTIVITY_TYPE { return "AI · Input"; }
+    if kind == ACTIVITY_DRAG { return "AI · Dragging"; }
+    if kind == ACTIVITY_SCROLL { return "AI · Scrolling"; }
+    if kind == ACTIVITY_EVALUATE { return "AI · Evaluating"; }
+    if kind == ACTIVITY_CLICK { return "AI · Click"; }
+    return "AI";
+}
+
+fn activity_label_width(kind: u8) -> f32 {
+    if kind == ACTIVITY_TYPE { return 50.0f32; }
+    if kind == ACTIVITY_DRAG { return 70.0f32; }
+    if kind == ACTIVITY_SCROLL { return 68.0f32; }
+    if kind == ACTIVITY_EVALUATE { return 78.0f32; }
+    if kind == ACTIVITY_CLICK { return 48.0f32; }
+    return 12.0f32;
+}
+
+fn render_activity_overlays(s: ChromeState, f: Frame, p: Palette, content_vp: Rect, now_ns: u64) -> Result[(), UiError] can(Alloc, Ffi) {
+    for i in 0usize..s.activity_overlays.len() {
+        if !s.activity_overlays.at[i].active || !s.activity_overlays.at[i].visible { continue; }
+        let vp = if s.activity_overlays.at[i].has_viewport { s.activity_overlays.at[i].viewport } else { content_vp };
+        if vp.width <= 0.0f32 || vp.height <= 0.0f32 { continue; }
+        let age_ns = if now_ns > s.activity_overlays.at[i].last_activity_ns {
+            now_ns - s.activity_overlays.at[i].last_activity_ns
+        } else { 0u64 };
+        let elapsed_ns = if now_ns > s.activity_overlays.at[i].started_ns {
+            now_ns - s.activity_overlays.at[i].started_ns
+        } else { 0u64 };
+        let kind = s.activity_overlays.at[i].kind;
+        let elapsed_ms = (elapsed_ns as f32) / 1000000.0f32;
+        if kind == ACTIVITY_EVALUATE && elapsed_ms < 300.0f32 { continue; }
+        let age_ms = (age_ns as f32) / 1000000.0f32;
+        let fade = clamp01((1400.0f32 - age_ms) / 300.0f32);
+        if fade <= 0.001f32 { continue; }
+        let zoom = if s.activity_overlays.at[i].zoom > 0.0f32 { s.activity_overlays.at[i].zoom } else { 1.0f32 };
+
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: vp.x, y: vp.y }),
+            width: vp.width,
+            height: vp.height,
+            bg_rgba: 0u32,
+            clip: true,
+            ..default
+        });
+
+        // Field focus ring for "type" activity
+        if s.activity_overlays.at[i].has_field && kind == ACTIVITY_TYPE {
+            let fr = s.activity_overlays.at[i].field;
+            let rx = fr.x * zoom - 2.0f32;
+            let ry = fr.y * zoom - 2.0f32;
+            let rw = fr.width * zoom + 4.0f32;
+            let rh = fr.height * zoom + 4.0f32;
+            if rw > 0.0f32 && rh > 0.0f32 {
+                try f.begin_styled(UiStyle {
+                    absolute: Some(Point { x: rx, y: ry }),
+                    width: rw,
+                    height: rh,
+                    bg_rgba: 0u32,
+                    border_rgba: activity_scale_alpha(p.focus_ring, fade),
+                    border_width: 1.5f32,
+                    radius: 4.0f32,
+                    ..default
+                });
+                try f.end();
+            }
+        }
+
+        let label = activity_label(kind);
+        let text_w = activity_label_width(kind);
+        var lx = vp.width - text_w - 30.0f32;
+        var ly = 14.0f32;
+
+        if s.activity_overlays.at[i].has_point {
+            let duration = if kind == ACTIVITY_DRAG { 300.0f32 } else { 130.0f32 };
+            var prog = clamp01(elapsed_ms / duration);
+            prog = prog * prog * (3.0f32 - 2.0f32 * prog);
+            let from_x = s.activity_overlays.at[i].from_x;
+            let from_y = s.activity_overlays.at[i].from_y;
+            let pt_x = s.activity_overlays.at[i].point_x;
+            let pt_y = s.activity_overlays.at[i].point_y;
+            let pos_x = (from_x + (pt_x - from_x) * prog) * zoom;
+            let pos_y = (from_y + (pt_y - from_y) * prog) * zoom;
+
+            if kind == ACTIVITY_CLICK && elapsed_ms < 650.0f32 {
+                let ripple_op = fade * clamp01(1.0f32 - elapsed_ms / 650.0f32);
+                if ripple_op > 0.004f32 {
+                    let radius = 7.0f32 + elapsed_ms / 35.0f32;
+                    let cx = pt_x * zoom;
+                    let cy = pt_y * zoom;
+                    try f.begin_styled(UiStyle {
+                        absolute: Some(Point { x: cx - radius, y: cy - radius }),
+                        width: radius * 2.0f32,
+                        height: radius * 2.0f32,
+                        bg_rgba: 0u32,
+                        border_rgba: activity_scale_alpha(p.accent, ripple_op),
+                        border_width: 2.0f32,
+                        radius: radius,
+                        ..default
+                    });
+                    try f.end();
+                }
+            }
+
+            try s.icons.draw_activity_arrow(f, pos_x, pos_y, p.accent, fade);
+            lx = pos_x + 26.0f32;
+            ly = pos_y + 33.0f32;
+        }
+
+        let max_x = if vp.width - text_w - 20.0f32 > 4.0f32 { vp.width - text_w - 20.0f32 } else { 4.0f32 };
+        let max_y = if vp.height - 28.0f32 > 4.0f32 { vp.height - 28.0f32 } else { 4.0f32 };
+        if lx < 4.0f32 { lx = 4.0f32; } else if lx > max_x { lx = max_x; }
+        if ly < 4.0f32 { ly = 4.0f32; } else if ly > max_y { ly = max_y; }
+
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: lx, y: ly }),
+            height: 24.0f32,
+            pad_x: 8.0f32,
+            dir: 1u8,
+            align: 1u8,
+            justify: 1u8,
+            bg_rgba: activity_scale_alpha(p.panel, fade),
+            border_rgba: activity_scale_alpha(p.line_strong, fade),
+            border_width: 1.0f32,
+            radius: 4.0f32,
+            ..default
+        });
+        try f.label_styled(label, UiStyle {
+            fg_rgba: activity_scale_alpha(p.text, fade),
+            font_size: 11.0f32,
+            center_text: true,
+            ..default
+        });
+        try f.end();
+
+        try f.end();
+    }
+    return Ok(());
+}
+
+fn render_sidebar_border(f: Frame, p: Palette, sw: f32, sh: f32, side_right: bool) -> Result[(), UiError] can(Alloc, Ffi) {
     if sw <= 12.0f32 || sh <= 0.0f32 { return Ok(()); }
     let edge_col = if p.dark { 0xffffff12u32 } else { 0x00000014u32 };
-    let depth_w = if p.dark { 10.0f32 } else { 8.0f32 };
-    let depth_col = ColorRgba.from_srgb(if p.dark { 0x00000073u32 } else { 0x00000029u32 });
-    let clear = ColorRgba.from_srgb(0u32);
-    if side_right {
-        try f.begin_styled(UiStyle {
-            absolute: Some(Point { x: 0.0f32, y: 0.0f32 }),
-            width: depth_w, height: sh,
-            gradient: Some(GradientSpec {
-                start: Point { x: 0.0f32, y: 0.0f32 },
-                end: Point { x: depth_w, y: 0.0f32 },
-                start_color: depth_col,
-                end_color: clear,
-            }),
-            ..default
-        });
+    let x = if side_right { 0.0f32 } else { sw - 1.0f32 };
+    try f.begin_styled(UiStyle {
+        absolute: Some(Point { x: x, y: 0.0f32 }),
+        width: 1.0f32, height: sh, bg_rgba: edge_col, ..default
+    });
+    try f.end();
+    return Ok(());
+}
+
+fn draw_tab_icon(s: ChromeState, f: Frame, p: Palette, i: usize) -> Result[(), UiError] can(Alloc, Ffi) {
+    // The favicon slot stays visible even on narrow or pinned tabs.
+    if s.tabs.at[i].using_camera { try s.icons.draw(f, ICON_CAMERA, 16.0f32, p.error); }
+    else if s.tabs.at[i].using_mic { try s.icons.draw(f, ICON_MIC, 16.0f32, p.error); }
+    else if s.tabs.at[i].sharing { try s.icons.draw(f, ICON_MONITOR, 16.0f32, p.error); }
+    else if s.tabs.at[i].using_location { try s.icons.draw(f, ICON_MAP_PIN, 16.0f32, p.accent); }
+    else if s.tabs.at[i].pinned && s.tabs.at[i].muted { try s.icons.draw(f, ICON_VOLUME_X, 16.0f32, p.muted); }
+    else if s.tabs.at[i].pinned && s.tabs.at[i].audible { try s.icons.draw(f, ICON_VOLUME_2, 16.0f32, p.muted); }
+    else {
+        let drawn = try s.icons.draw_dynamic(f, s.tabs.at[i].favicon_key, 16.0f32, 2.0f32);
+        if !drawn { try s.icons.draw(f, ICON_FILE, 16.0f32, p.muted); }
+    }
+    return Ok(());
+}
+
+fn draw_capture_status(s: ChromeState, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    if s.win_sharing {
+        try f.hover_button_begin(s.t.stop_sharing, "Stop sharing", UiStyle {
+            dir: 1u8, width: 120.0f32, justify: 1u8, height: 28.0f32, pad_x: 10.0f32, gap: 6.0f32, radius: 14.0f32, bg_rgba: 0xad354affu32, align: 1u8, ..default
+        }, 0xc33c52ffu32, 0x992e40ffu32);
+        try s.icons.draw(f, ICON_SQUARE, 10.0f32, 0xffffffffu32);
+        try f.label_styled("Stop sharing", UiStyle { fg_rgba: 0xffffffffu32, font_size: 12.0f32, font_weight: Some(FontWeight.SemiBold), ..default });
         try f.end();
+    }
+    if s.win_camera || s.win_mic || s.win_location {
         try f.begin_styled(UiStyle {
-            absolute: Some(Point { x: 0.0f32, y: 0.0f32 }),
-            width: 1.0f32, height: sh, bg_rgba: edge_col, ..default
+            dir: 1u8, height: 28.0f32, pad_x: 8.0f32, gap: 6.0f32, radius: 14.0f32,
+            bg_rgba: if s.win_camera || s.win_mic { p.error_soft } else { p.accent_soft }, align: 1u8, ..default
         });
-        try f.end();
-    } else {
-        try f.begin_styled(UiStyle {
-            absolute: Some(Point { x: sw - depth_w, y: 0.0f32 }),
-            width: depth_w, height: sh,
-            gradient: Some(GradientSpec {
-                start: Point { x: 0.0f32, y: 0.0f32 },
-                end: Point { x: depth_w, y: 0.0f32 },
-                start_color: clear,
-                end_color: depth_col,
-            }),
-            ..default
-        });
-        try f.end();
-        try f.begin_styled(UiStyle {
-            absolute: Some(Point { x: sw - 1.0f32, y: 0.0f32 }),
-            width: 1.0f32, height: sh, bg_rgba: edge_col, ..default
-        });
+        if s.win_camera { try s.icons.draw(f, ICON_CAMERA, 16.0f32, p.error); }
+        if s.win_mic { try s.icons.draw(f, ICON_MIC, 16.0f32, p.error); }
+        if s.win_location { try s.icons.draw(f, ICON_MAP_PIN, 16.0f32, p.accent); }
         try f.end();
     }
     return Ok(());
@@ -2206,6 +3003,7 @@ fn render_nav_bar(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeom) -> 
         if s.downloads.len() > 0usize {
             try draw_nav_icon_btn_sized(f, s, p, s.t.downloads_btn, "Downloads", ICON_DOWNLOAD, false, s.panel == PANEL_DOWNLOADS, false, btn_sz, ic_sz);
         }
+        try render_extension_buttons(s.extensions, s.icons, f, p, btn_sz, 0usize);
         let custom_proxy = !s.proxy_profile.is_empty() && !str_eq(s.proxy_profile.as_slice(), "direct") && !str_eq(s.proxy_profile.as_slice(), "system");
         try draw_nav_icon_btn_sized(f, s, p, s.t.proxy_btn, "Proxy switcher", ICON_GLOBE, is_priv, s.panel == PANEL_PROXY, custom_proxy, btn_sz, ic_sz);
         try draw_nav_icon_btn_sized(f, s, p, s.t.vsr_btn, "Video Super Resolution", ICON_SPARKLES, false, s.panel == PANEL_VSR, s.vsr_active && s.vsr_mode != 0u8, btn_sz, ic_sz);
@@ -2233,7 +3031,7 @@ fn render_nav_bar(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeom) -> 
         try f.end();
         try f.end(); // compact nav inner padded container
         if !s.auto_hide {
-            try render_sidebar_inset_shadow(f, p, g.nav.width, g.nav.height, s.side_right);
+            try render_sidebar_border(f, p, g.nav.width, g.nav.height, s.side_right);
         }
         try f.end();
         return Ok(());
@@ -2252,10 +3050,36 @@ fn render_nav_bar(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeom) -> 
     try draw_nav_icon_btn(f, s, p, s.t.forward, "Forward", ICON_ARROW_RIGHT, !can_fwd, false, false);
     try draw_nav_icon_btn(f, s, p, s.t.reload, if is_loading { "Stop" } else { "Reload" }, if is_loading { ICON_X } else { ICON_ROTATE_CW }, active_opt == None, false, false);
 
+    // Reserve equal margins on wide toolbars. On narrow windows let the
+    // field shrink between navigation and the currently visible actions.
+    var extra = if s.downloads.len() > 0usize { 32.0f32 } else { 0.0f32 };
+    if s.extensions.loaded {
+        extra += 32.0f32;
+        var pinned = 0usize;
+        for i in 0usize..s.extensions.actions.len() {
+            if g.nav.width <= 840.0f32 || pinned >= 4usize { break; }
+            if s.extensions.actions.at[i].pinned { extra += 32.0f32; pinned += 1usize; }
+        }
+    }
+    if s.has_cred_proposal { extra += 128.0f32; }
+    if !s.auto_hide {
+        if s.win_sharing { extra += 124.0f32; }
+        if s.win_camera || s.win_mic || s.win_location { extra += 14.0f32; }
+        if s.win_camera { extra += 22.0f32; }
+        if s.win_mic { extra += 22.0f32; }
+        if s.win_location { extra += 22.0f32; }
+    }
+    let space = g.nav.width - 208.0f32 - extra;
+    let aw = if space > 640.0f32 { 640.0f32 } else if space > 1.0f32 { space } else { 1.0f32 };
+    let margin = (g.nav.width - aw) * 0.5f32 - 104.0f32;
+    let offset = if space - aw < margin { space - aw } else { margin };
+    if offset > 4.0f32 { try f.begin_styled(UiStyle { width: offset - 4.0f32, ..default }); try f.end(); }
+    if !s.address_focused && s.address_dirty { s.sync_address(); }
+    let show_host = is_http && !s.address_focused && !s.address_text.is_empty();
     // Address capsule
     let addr_bg = if classic_fused { p.bg } else { p.panel };
     try f.begin_styled(UiStyle {
-        flex_grow: 1.0f32, height: 30.0f32, dir: 1u8, align: 1u8, gap: 2.0f32,
+        width: aw, height: 30.0f32, dir: 1u8, align: 1u8, gap: 2.0f32,
         padding: Some(pad(0.0f32, 6.0f32, 0.0f32, 3.0f32)),
         bg_rgba: addr_bg,
         border_rgba: if s.address_focused { p.accent } else { p.line_strong },
@@ -2278,20 +3102,24 @@ fn render_nav_bar(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeom) -> 
         try f.end();
     }
     try f.named_input(s.t.address_input, "Address or search", s.address_text.as_slice(), "Search or enter address", None, UiStyle {
-        select_all_on_double_click: true,
+        select_all_on_click: !s.address_focused, select_all_on_double_click: true,
         flex_grow: 1.0f32, height: 28.0f32, padding: Some(pad(6.0f32, 4.0f32, 0.0f32, 4.0f32)),
-        fg_rgba: p.text, placeholder_rgba: Some(p.subtle), font_size: 13.0f32, focus_width: 0.0f32, ..default
+        fg_rgba: if show_host { 0u32 } else { p.text }, placeholder_rgba: Some(p.subtle), font_size: 13.0f32, focus_width: 0.0f32, ..default
     });
-    try f.end(); // address capsule
-
-    if s.win_sharing {
-        try f.hover_button_begin(s.t.stop_sharing, "Stop sharing", UiStyle {
-            dir: 1u8, height: 28.0f32, pad_x: 10.0f32, gap: 6.0f32, radius: 14.0f32, bg_rgba: 0xad354affu32, align: 1u8, ..default
-        }, 0xc33c52ffu32, 0x992e40ffu32);
-        try s.icons.draw(f, ICON_SQUARE, 10.0f32, 0xffffffffu32);
-        try f.label_styled("Stop sharing", UiStyle { fg_rgba: 0xffffffffu32, font_size: 12.0f32, font_weight: Some(FontWeight.SemiBold), ..default });
+    if show_host && aw > 64.0f32 {
+        var host = StrBuf.new(); defer (move host).dispose();
+        extract_host(s.address_text.as_slice(), inout host);
+        try f.begin_styled(UiStyle {
+            absolute: Some(Point { x: 32.0f32, y: 0.0f32 }), width: aw - 64.0f32,
+            height: 28.0f32, align: 1u8, justify: 1u8, clip: true, ..default
+        });
+        try f.label_styled(host.as_slice(), UiStyle { fg_rgba: p.text, font_size: 13.0f32, ellipsis: true, ..default });
         try f.end();
     }
+    try f.end(); // address capsule
+    if space - aw - offset > 4.0f32 { try f.begin_styled(UiStyle { flex_grow: 1.0f32, ..default }); try f.end(); }
+
+    if !s.auto_hide { try draw_capture_status(s, f, p); }
 
     if s.has_cred_proposal {
         try f.hover_button_begin(s.t.save_password, "Save password?", UiStyle {
@@ -2309,6 +3137,7 @@ fn render_nav_bar(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeom) -> 
         try draw_nav_icon_btn(f, s, p, s.t.downloads_btn, "Downloads", ICON_DOWNLOAD, false, s.panel == PANEL_DOWNLOADS, dl_active);
     }
 
+    try render_extension_buttons(s.extensions, s.icons, f, p, 28.0f32, if g.nav.width > 840.0f32 { 4usize } else { 0usize });
     let custom_proxy = !s.proxy_profile.is_empty() && !str_eq(s.proxy_profile.as_slice(), "direct") && !str_eq(s.proxy_profile.as_slice(), "system");
     try draw_nav_icon_btn(f, s, p, s.t.proxy_btn, "Proxy switcher", ICON_GLOBE, is_priv, s.panel == PANEL_PROXY, custom_proxy);
     try draw_nav_icon_btn(f, s, p, s.t.vsr_btn, "Video Super Resolution", ICON_SPARKLES, false, s.panel == PANEL_VSR, s.vsr_active && s.vsr_mode != 0u8);
@@ -2409,13 +3238,14 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
     // Scrollable tab list region with 18px top/bottom fade shadow (tabs.css:686-694)
     let ws_h = if s.workspaces.len() > 0usize { 45.0f32 } else { 0.0f32 };
     let list_h = if th > ws_h + (list_top - ty) { th - ws_h - (list_top - ty) } else { 0.0f32 };
+    let list_gap = 2.0f32;
     let cur_scroll_y = match f.scroll_position(s.t.tab_list_scroll) { Some(sp) => sp.offset, None => 0.0f32 };
     try f.scroll_begin(s.t.tab_list_scroll, UiStyle {
         flex_grow: 1.0f32,
         height: list_h,
         align: 3u8,
-        padding: Some(pad(2.0f32, 0.0f32, 4.0f32, 0.0f32)),
-        gap: 2.0f32,
+        padding: Some(pad(list_gap, 0.0f32, 4.0f32, 0.0f32)),
+        gap: list_gap,
         overlay_scrollbar: true,
         scrollbar_rgba: None,
         scroll_fade: Some(ScrollFade {
@@ -2435,7 +3265,7 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
         let _ = f.scroll_to(s.t.tab_list_scroll, if next_sc < 0.0f32 { 0.0f32 } else { next_sc });
     }
     var tab_scroll_y = match f.scroll_position(s.t.tab_list_scroll) { Some(sp) => sp.offset, None => 0.0f32 };
-    var cur_y = list_top + 2.0f32 - tab_scroll_y;
+    var cur_y = list_top + list_gap - tab_scroll_y;
     let slot_bg = if p.dark { 0xffffff14u32 } else { 0x0000000du32 };
     if pin_count == 0usize {
         // tabs.css:259 .tab-list > .tab-unit:first-child { margin-top: 4px; }
@@ -2446,8 +3276,11 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
 
     // Pinned tabs balanced grid
     if pin_count > 0usize {
+        // The scroll list contributes one gap at each edge of the grid and divider.
+        let pin_gap = 6.0f32;
+        let inset = pin_gap - list_gap;
         let inner_w = if sw > 12.0f32 { sw - 12.0f32 } else { 32.0f32 };
-        let cap_f = (inner_w + 6.0f32) / 34.0f32;
+        let cap_f = (inner_w + pin_gap) / 34.0f32;
         var cap = cap_f as usize;
         if cap < 1usize { cap = 1usize; }
         if cap > 6usize { cap = 6usize; }
@@ -2455,14 +3288,14 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
 
         try f.begin_styled(UiStyle {
             align: 3u8,
-            padding: Some(pad(4.0f32, TAB_RAIL_INSET, 8.0f32, TAB_RAIL_INSET)),
-            gap: 6.0f32,
+            padding: Some(pad(inset, TAB_RAIL_INSET, inset, TAB_RAIL_INSET)),
+            gap: pin_gap,
             ..default
         });
-        cur_y = cur_y + 4.0f32;
+        cur_y = cur_y + inset;
         for row in 0usize..rows {
             let row_cnt = (pin_count / rows) + (if row < (pin_count % rows) { 1usize } else { 0usize });
-            try f.begin_styled(UiStyle { dir: 1u8, gap: 6.0f32, height: PIN_ROW_HEIGHT, ..default });
+            try f.begin_styled(UiStyle { dir: 1u8, gap: pin_gap, height: PIN_ROW_HEIGHT, ..default });
             var seen = 0usize;
             var row_start = 0usize;
             for r0 in 0usize..row { row_start = row_start + (pin_count / rows) + (if r0 < (pin_count % rows) { 1usize } else { 0usize }); }
@@ -2472,9 +3305,9 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
                 if seen >= row_start && seen < row_start + row_cnt {
                     let c_idx = seen - row_start;
                     let active = str_eq(s.tabs.at[i].id.as_slice(), s.active_tab_id.as_slice());
-                    let r_w = (inner_w - ((row_cnt - 1usize) as f32) * 6.0f32) / (row_cnt as f32);
+                    let r_w = (inner_w - ((row_cnt - 1usize) as f32) * pin_gap) / (row_cnt as f32);
                     let r_rect = Rect {
-                        x: tx + TAB_RAIL_INSET + (c_idx as f32) * (r_w + 6.0f32),
+                        x: tx + TAB_RAIL_INSET + (c_idx as f32) * (r_w + pin_gap),
                         y: cur_y,
                         width: r_w,
                         height: PIN_ROW_HEIGHT
@@ -2509,8 +3342,7 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
                                 });
                                 try f.end();
                             }
-                            let drawn = try s.icons.draw_dynamic(f, s.tabs.at[i].favicon_key, 16.0f32, 2.0f32);
-                            if !drawn { try s.icons.draw(f, ICON_FILE, 16.0f32, p.muted); }
+                            try draw_tab_icon(s, f, p, i);
                             try f.end();
                         }
                     }
@@ -2518,18 +3350,18 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
                 seen = seen + 1usize;
             }
             try f.end(); // pin row
-            cur_y = cur_y + PIN_ROW_HEIGHT + (if row + 1usize < rows { 6.0f32 } else { 0.0f32 });
+            cur_y = cur_y + PIN_ROW_HEIGHT + (if row + 1usize < rows { pin_gap } else { 0.0f32 });
         }
         try f.end(); // pinned container
-        cur_y = cur_y + 8.0f32 + 2.0f32;
+        cur_y = cur_y + pin_gap;
         // Pinned bottom divider
         try f.begin_styled(UiStyle {
             align: 3u8,
-            padding: Some(pad(0.0f32, TAB_RAIL_INSET, 8.0f32, TAB_RAIL_INSET)), ..default
+            padding: Some(pad(0.0f32, TAB_RAIL_INSET, inset, TAB_RAIL_INSET)), ..default
         });
         try f.begin_styled(UiStyle { height: 1.0f32, bg_rgba: p.line, ..default }); try f.end();
         try f.end();
-        cur_y = cur_y + 9.0f32 + 2.0f32;
+        cur_y = cur_y + 1.0f32 + pin_gap;
     }
 
     // Regular & Split & Tree tabs
@@ -2834,9 +3666,8 @@ fn render_vertical_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeGeo
         try f.end();
     }
 
-    // Sidebar content-edge inset depth shadow (dbca918:tabs.css:217-245)
     if !s.auto_hide {
-        try render_sidebar_inset_shadow(f, p, sw, th, s.side_right);
+        try render_sidebar_border(f, p, sw, th, s.side_right);
     }
 
     try f.end(); // sidebar container
@@ -2851,7 +3682,7 @@ fn render_vertical_tab_row(inout s: ChromeState, f: Frame, p: Palette, idx: usiz
     }
     let active = str_eq(s.tabs.at[idx].id.as_slice(), s.active_tab_id.as_slice());
     let bg = if as_drag_parent { p.accent_soft } else if active { p.raised } else { 0u32 };
-    let fg = if active { p.text } else { p.muted };
+    let fg = if active { p.text } else if s.tabs.at[idx].discarded { p.subtle } else { p.muted };
 
     try f.hover_group_begin(UiStyle {
         dir: 1u8, width: row_w, height: TAB_ROW_HEIGHT, align: 1u8,
@@ -2880,8 +3711,7 @@ fn render_vertical_tab_row(inout s: ChromeState, f: Frame, p: Palette, idx: usiz
         focus_rgba: Some(p.accent), focus_width: 1.5f32,
         clip: true, ..default
     });
-    let drawn = try s.icons.draw_dynamic(f, s.tabs.at[idx].favicon_key, 16.0f32, 2.0f32);
-    if !drawn { try s.icons.draw(f, ICON_FILE, 16.0f32, p.muted); }
+    try draw_tab_icon(s, f, p, idx);
     if s.tabs.at[idx].title.is_empty() {
         try f.label_styled("New tab", UiStyle { fg_rgba: fg, font_size: 13.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
     } else {
@@ -2923,9 +3753,8 @@ fn render_horizontal_tab_inner(
         focus_rgba: Some(p.accent), focus_width: 1.5f32,
         clip: true, ..default
     });
-    let drawn = try s.icons.draw_dynamic(f, s.tabs.at[idx].favicon_key, 16.0f32, 2.0f32);
-    if !drawn { try s.icons.draw(f, ICON_FILE, 16.0f32, p.muted); }
-    let fg = if active { p.text } else { p.muted };
+    try draw_tab_icon(s, f, p, idx);
+    let fg = if active { p.text } else if s.tabs.at[idx].discarded { p.subtle } else { p.muted };
     if s.tabs.at[idx].title.is_empty() {
         try f.label_styled("New tab", UiStyle { fg_rgba: fg, font_size: 13.0f32, flex_grow: 1.0f32, ellipsis: true, ..default });
     } else {
@@ -3062,8 +3891,7 @@ fn render_horizontal_wrapped_tabs(inout s: ChromeState, f: Frame, p: Palette, g:
                 focus_rgba: Some(p.accent), focus_width: 1.5f32,
                 hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
             }, if active { p.raised } else { p.tab_hover }, p.hover);
-            let drawn = try s.icons.draw_dynamic(f, s.tabs.at[i].favicon_key, 16.0f32, 2.0f32);
-            if !drawn { try s.icons.draw(f, ICON_FILE, 16.0f32, p.muted); }
+            try draw_tab_icon(s, f, p, i);
             try f.end();
         }
         rx = rx + iw;
@@ -3504,8 +4332,7 @@ fn render_horizontal_tabs(inout s: ChromeState, f: Frame, p: Palette, g: ChromeG
                     focus_rgba: Some(p.accent), focus_width: 1.5f32,
                     hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER), ..default
                 }, if active { 0u32 } else { p.tab_hover }, if active { 0u32 } else { p.hover });
-                let drawn = try s.icons.draw_dynamic(f, s.tabs.at[i].favicon_key, 16.0f32, 2.0f32);
-                if !drawn { try s.icons.draw(f, ICON_FILE, 16.0f32, p.muted); }
+                try draw_tab_icon(s, f, p, i);
                 try f.end();
             }
         }
@@ -3814,4 +4641,204 @@ fn render_find_bar(inout s: ChromeState, f: Frame, p: Palette, content: Rect) ->
     try f.end();
     try f.end();
     return Ok(());
+}
+
+fn test_render_chrome(inout surf: Surface[ChromeState], inout st: ChromeState, inout renderer: Offscreen, inout pixels: Vec[u32], now_ns: u64) can(Alloc, Ffi, Block, Panic) {
+    st.test_now_ns = now_ns;
+    let evs = [PlatformEvent.TimerDue];
+    match surf.update(inout st, evs[..], "", Instant.at_ns(now_ns)) {
+        Ok(_) => {},
+        Err(_) => { assert(false); return; },
+    }
+    let drawn = surf.frame::[bool](|frame, inout engine, bytes| {
+        if let Err(_) = renderer.render_bgra_premul(frame, inout engine, bytes, pixels.as_mut_slice()) {
+            return Err(UiError.Vulkan);
+        }
+        return Ok(true);
+    });
+    assert(drawn == Ok(true));
+}
+
+@test fn pinned_grid_equal_spacing() can(Alloc, Ffi, Block, Panic) {
+    let w = 640usize;
+    let h = 400usize;
+    var st = match ChromeState.new(w as f32, h as f32) { Ok(v) => move v, Err(_) => { assert(false); return; } };
+    defer (move st).dispose();
+    var surf = match Surface::[ChromeState].new(Size { width: w as f32, height: h as f32 }, 1.0f32, dispatch_chrome) {
+        Ok(v) => move v,
+        Err(_) => { assert(false); return; },
+    };
+    defer (move surf).dispose();
+    var renderer = Offscreen.new();
+    defer (move renderer).dispose();
+    var pixels = match Vec::[u32].filled(w * h, 0u32) { Ok(v) => move v, Err(_) => { assert(false); return; } };
+    defer (move pixels).dispose();
+
+    let snapshot = "{\"version\":1,\"revision\":1,\"activeTabId\":\"4\",\"preferences\":{\"layout\":\"vertical\",\"theme\":\"dark\",\"sidebarWidth\":200,\"chromeLayout\":{\"preset\":\"sidebar\",\"side\":\"left\",\"address\":\"top\"}},\"tabs\":[{\"id\":\"1\",\"title\":\"Tab\",\"url\":\"https://example.test\",\"pinned\":true},{\"id\":\"2\",\"title\":\"Tab\",\"url\":\"https://example.test\",\"pinned\":true},{\"id\":\"3\",\"title\":\"Tab\",\"url\":\"https://example.test\",\"pinned\":true},{\"id\":\"4\",\"title\":\"Tab\",\"url\":\"https://example.test\",\"pinned\":false}]}";
+    st.apply_snapshot(snapshot, 1000000000u64);
+    test_render_chrome(inout surf, inout st, inout renderer, inout pixels, 2000000000u64);
+    let pin = st.tabs.at[0].rect;
+    assert(pin.y == st.viewport.y + 6.0f32);
+    let gap_x = st.tabs.at[1].rect.x - pin.x - pin.width;
+    assert(gap_x > 5.99f32 && gap_x < 6.01f32);
+    let line = (pin.y + pin.height) as usize + 6usize;
+    assert(st.tabs.at[3].rect.y == (line + 7usize) as f32);
+    // Compare the rendered divider and first regular tab to the hit rectangles.
+    let bg = pixels.as_slice()[(line - 1usize) * w + 35usize];
+    assert(pixels.as_slice()[line * w + 35usize] != bg);
+    for gap in 1usize..7usize {
+        assert(pixels.as_slice()[(line - gap) * w + 35usize] == bg);
+        assert(pixels.as_slice()[(line + gap) * w + 35usize] == bg);
+    }
+    assert(pixels.as_slice()[(line - 7usize) * w + 35usize] != bg);
+    assert(pixels.as_slice()[(line + 7usize) * w + 35usize] != bg);
+}
+
+@test fn fullscreen_mode_viewport_toast_and_overlays() can(Alloc, Ffi, Block, Panic) {
+    let w = 1000usize;
+    let h = 700usize;
+    var st = match ChromeState.new(w as f32, h as f32) { Ok(v) => move v, Err(_) => { assert(false); return; } };
+    defer (move st).dispose();
+    var surf = match Surface::[ChromeState].new(Size { width: w as f32, height: h as f32 }, 1.0f32, dispatch_chrome) {
+        Ok(v) => move v,
+        Err(_) => { assert(false); return; },
+    };
+    defer (move surf).dispose();
+    var renderer = Offscreen.new();
+    defer (move renderer).dispose();
+    var pixels = match Vec::[u32].filled(w * h, 0u32) { Ok(v) => move v, Err(_) => { assert(false); return; } };
+    defer (move pixels).dispose();
+
+    var ts_ns: u64 = 10000000000u64;
+
+    // 1. Normal sidebar mode: viewport leaves room for sidebar (200) and nav bar (40)
+    let snap_normal = "{\"version\":1,\"revision\":1,\"activeTabId\":\"t1\",\"preferences\":{\"layout\":\"vertical\",\"theme\":\"dark\",\"sidebarWidth\":200,\"chromeLayout\":{\"preset\":\"sidebar\",\"side\":\"left\",\"address\":\"top\",\"autoHide\":false}},\"tabs\":[{\"id\":\"t1\",\"url\":\"https://example.com\",\"title\":\"One\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false}]}";
+    st.apply_snapshot(snap_normal, ts_ns);
+    test_render_chrome(inout surf, inout st, inout renderer, inout pixels, ts_ns);
+    assert(!st.fullscreen);
+    assert(st.viewport.x == 200.0f32 && st.viewport.y == 40.0f32 && st.viewport.width == 800.0f32 && st.viewport.height == 660.0f32);
+    assert(pixels.as_slice()[10usize * w + 10usize] != 0u32); // nav bar painted
+
+    // 2. Enter fullscreen with host: viewport is full window (0,0,w,h), chrome hidden, toast visible for ~3s without idle redraws
+    let snap_fs = "{\"version\":1,\"revision\":2,\"fullscreen\":true,\"fullscreenHost\":\"example.com\",\"activeTabId\":\"t1\",\"preferences\":{\"layout\":\"vertical\",\"theme\":\"dark\",\"sidebarWidth\":200,\"chromeLayout\":{\"preset\":\"sidebar\",\"side\":\"left\",\"address\":\"top\",\"autoHide\":false}},\"tabs\":[{\"id\":\"t1\",\"url\":\"https://example.com\",\"title\":\"One\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":false,\"pinned\":false,\"audible\":false,\"muted\":false,\"private\":false}]}";
+    st.apply_snapshot(snap_fs, ts_ns);
+    test_render_chrome(inout surf, inout st, inout renderer, inout pixels, ts_ns);
+    assert(st.fullscreen);
+    assert(str_eq(st.fullscreen_host.as_slice(), "example.com"));
+    assert(st.fullscreen_toast_visible);
+    assert(st.viewport.x == 0.0f32 && st.viewport.y == 0.0f32 && st.viewport.width == 1000.0f32 && st.viewport.height == 700.0f32);
+    assert(st.overlay_count == 0u32);
+    assert(!st.capture_input);
+    assert(!st.animating_custom);
+    assert(st.next_deadline_ms >= 2950i32 && st.next_deadline_ms <= 3000i32);
+    assert(pixels.as_slice()[10usize * w + 10usize] == 0u32); // nav bar hidden
+    assert(pixels.as_slice()[200usize * w + 50usize] == 0u32); // sidebar hidden
+    assert(pixels.as_slice()[47usize * w + 500usize] != 0u32); // trusted toast centered at top
+
+    // 3. Repeated snapshot with same host at +1500ms does not reset toast timer or trigger idle redraws
+    ts_ns = ts_ns + 1500000000u64;
+    st.apply_snapshot(snap_fs, ts_ns);
+    test_render_chrome(inout surf, inout st, inout renderer, inout pixels, ts_ns);
+    assert(st.fullscreen_toast_visible);
+    assert(!st.animating_custom);
+    assert(st.next_deadline_ms >= 1450i32 && st.next_deadline_ms <= 1550i32);
+
+    // 4. At +3000ms: toast disappears cleanly with no pending deadline or idle redraws
+    ts_ns = ts_ns + 1500000000u64;
+    test_render_chrome(inout surf, inout st, inout renderer, inout pixels, ts_ns);
+    assert(!st.fullscreen_toast_visible);
+    assert(!st.animating_custom);
+    assert(st.next_deadline_ms == -1i32);
+    assert(pixels.as_slice()[47usize * w + 500usize] == 0u32);
+
+    // 5. Automation indicator, dialogs, and page menus remain active in fullscreen
+    let click_msg = "{\"type\":\"automation.activity\",\"tabId\":\"t1\",\"kind\":\"click\",\"point\":{\"x\":120,\"y\":140},\"viewport\":{\"x\":0,\"y\":0,\"width\":1000,\"height\":700},\"zoom\":1.0}";
+    st.apply_automation_activity(click_msg, ts_ns);
+    test_render_chrome(inout surf, inout st, inout renderer, inout pixels, ts_ns);
+    assert(st.activity_overlays.len() == 1usize);
+    assert(st.activity_overlays.at[0].active && st.activity_overlays.at[0].visible);
+    assert(pixels.as_slice()[148usize * w + 124usize] != 0u32);
+    // Let automation overlay expire
+    ts_ns = ts_ns + 1500000000u64;
+    test_render_chrome(inout surf, inout st, inout renderer, inout pixels, ts_ns);
+    assert(!st.activity_overlays.at[0].active);
+
+    // Dialog remains visible & captures input in fullscreen
+    let snap_fs_dlg = "{\"version\":1,\"revision\":3,\"fullscreen\":true,\"fullscreenHost\":\"example.com\",\"activeTabId\":\"t1\",\"tabs\":[{\"id\":\"t1\",\"url\":\"https://example.com\",\"title\":\"One\"}],\"dialog\":{\"id\":\"d1\",\"kind\":\"alert\",\"title\":\"Alert\",\"message\":\"Hello\"}}";
+    st.apply_snapshot(snap_fs_dlg, ts_ns);
+    test_render_chrome(inout surf, inout st, inout renderer, inout pixels, ts_ns);
+    assert(st.fullscreen);
+    assert(st.capture_input);
+    assert(st.overlay_count > 0u32);
+
+    // Page context menu remains visible & captures input in fullscreen
+    let snap_fs_menu = "{\"version\":1,\"revision\":4,\"fullscreen\":true,\"fullscreenHost\":\"example.com\",\"activeTabId\":\"t1\",\"tabs\":[{\"id\":\"t1\",\"url\":\"https://example.com\",\"title\":\"One\"}],\"pageContextMenu\":{\"id\":\"cm1\",\"x\":100,\"y\":100,\"items\":[{\"id\":\"copy\",\"label\":\"Copy\",\"enabled\":true}]}}";
+    st.apply_snapshot(snap_fs_menu, ts_ns);
+    test_render_chrome(inout surf, inout st, inout renderer, inout pixels, ts_ns);
+    assert(st.fullscreen);
+    assert(st.page_menus.is_open());
+    assert(st.capture_input);
+    assert(st.overlay_count > 0u32);
+
+    // 6. Exit via fullscreen: false restores normal chrome viewport
+    let snap_exit_false = "{\"version\":1,\"revision\":5,\"fullscreen\":false,\"fullscreenHost\":\"\",\"activeTabId\":\"t1\",\"preferences\":{\"layout\":\"vertical\",\"theme\":\"dark\",\"sidebarWidth\":200,\"chromeLayout\":{\"preset\":\"sidebar\",\"side\":\"left\",\"address\":\"top\",\"autoHide\":false}},\"tabs\":[{\"id\":\"t1\",\"url\":\"https://example.com\",\"title\":\"One\"}]}";
+    st.apply_snapshot(snap_exit_false, ts_ns);
+    test_render_chrome(inout surf, inout st, inout renderer, inout pixels, ts_ns);
+    assert(!st.fullscreen);
+    assert(!st.fullscreen_toast_visible);
+    assert(st.viewport.x == 200.0f32 && st.viewport.y == 40.0f32 && st.viewport.width == 800.0f32 && st.viewport.height == 660.0f32);
+    assert(pixels.as_slice()[10usize * w + 10usize] != 0u32);
+
+    // 7. F11 fullscreen (empty fullscreenHost) shows toast and exits when fullscreen field is absent
+    let snap_f11 = "{\"version\":1,\"revision\":6,\"fullscreen\":true,\"fullscreenHost\":\"\",\"activeTabId\":\"t1\",\"tabs\":[{\"id\":\"t1\",\"url\":\"https://example.com\",\"title\":\"One\"}]}";
+    st.apply_snapshot(snap_f11, ts_ns);
+    test_render_chrome(inout surf, inout st, inout renderer, inout pixels, ts_ns);
+    assert(st.fullscreen);
+    assert(st.fullscreen_host.is_empty());
+    assert(st.fullscreen_toast_visible);
+    assert(!st.animating_custom);
+    assert(st.next_deadline_ms >= 2950i32 && st.next_deadline_ms <= 3000i32);
+    assert(pixels.as_slice()[47usize * w + 500usize] != 0u32);
+
+    // Omitting fullscreen field exits fullscreen
+    st.apply_snapshot(snap_normal, ts_ns);
+    test_render_chrome(inout surf, inout st, inout renderer, inout pixels, ts_ns);
+    assert(!st.fullscreen);
+    assert(!st.fullscreen_toast_visible);
+    assert(st.viewport.x == 200.0f32 && st.viewport.y == 40.0f32 && st.viewport.width == 800.0f32 && st.viewport.height == 660.0f32);
+}
+
+@test
+fn chrome_page_capture_overlay_render_and_input() can(Alloc, Ffi, Block, Panic) {
+    let w = 1000usize;
+    let h = 700usize;
+    var st = match ChromeState.new(w as f32, h as f32) { Ok(v) => move v, Err(_) => { assert(false); return; } };
+    defer (move st).dispose();
+    var surf = match Surface::[ChromeState].new(Size { width: w as f32, height: h as f32 }, 1.0f32, dispatch_chrome) {
+        Ok(v) => move v,
+        Err(_) => { assert(false); return; },
+    };
+    defer (move surf).dispose();
+    var renderer = Offscreen.new();
+    defer (move renderer).dispose();
+    var pixels = match Vec::[u32].filled(w * h, 0u32) { Ok(v) => move v, Err(_) => { assert(false); return; } };
+    defer (move pixels).dispose();
+    var ts_ns: u64 = 1000000000u64;
+
+    let snap_capture = "{\"version\":1,\"revision\":1,\"activeTabId\":\"42\",\"preferences\":{\"layout\":\"vertical\",\"theme\":\"dark\",\"sidebarWidth\":200,\"chromeLayout\":{\"preset\":\"sidebar\",\"side\":\"left\",\"address\":\"top\",\"autoHide\":false}},\"tabs\":[{\"id\":\"42\",\"url\":\"https://example.com\",\"title\":\"One\"}],\"pageCapture\":{\"id\":\"capture-1\",\"tabId\":\"42\",\"x\":200,\"y\":40,\"width\":800,\"height\":660,\"minSelectionSize\":8}}";
+    st.apply_snapshot(snap_capture, ts_ns);
+    test_render_chrome(inout surf, inout st, inout renderer, inout pixels, ts_ns);
+    assert(st.page_capture.is_open());
+    assert(st.capture_input);
+    assert(st.overlay_count > 0u32);
+    // Dimmed scrim rendered over the page viewport
+    assert(pixels.as_slice()[350usize * w + 500usize] != 0u32);
+
+    // Clearing pageCapture restores normal non-capturing state
+    let snap_idle = "{\"version\":1,\"revision\":2,\"activeTabId\":\"42\",\"preferences\":{\"layout\":\"vertical\",\"theme\":\"dark\",\"sidebarWidth\":200,\"chromeLayout\":{\"preset\":\"sidebar\",\"side\":\"left\",\"address\":\"top\",\"autoHide\":false}},\"tabs\":[{\"id\":\"42\",\"url\":\"https://example.com\",\"title\":\"One\"}]}";
+    st.apply_snapshot(snap_idle, ts_ns);
+    test_render_chrome(inout surf, inout st, inout renderer, inout pixels, ts_ns);
+    assert(!st.page_capture.is_open());
+    assert(!st.capture_input);
+    assert(pixels.as_slice()[350usize * w + 500usize] == 0u32);
 }

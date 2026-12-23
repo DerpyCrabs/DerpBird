@@ -38,8 +38,8 @@ The desktop layer requires `sway`, `wtype`, `grim`, `ffmpeg` with libvpx, and Py
 to the normal browser build prerequisites. Set `DERPBIRD_TEST_SWAY` to an alternate
 Sway executable when needed. It creates its own headless Wayland compositor and
 profile, with remote search suggestions disabled. A missing desktop dependency
-fails the complete run; it is not silently skipped. The compositor uses pixman,
-so desktop results do not describe hardware GPU performance.
+fails the complete run; it is not silently skipped. Sway uses GLES on a DRM render node. Set
+`WLR_RENDER_DRM_DEVICE` explicitly when the host exposes several devices.
 
 `--no-build` is available for diagnostics only. It marks the report incomplete;
 stale native test binaries can be ABI-incompatible with rebuilt engine libraries.
@@ -59,7 +59,7 @@ Do not reuse an output directory containing `report.json`.
 | User styles/scripts | 100/1,000 installed style sections, including history URL churn; 10/50 isolated document-start scripts with execution counts |
 | Tabs/resources | One/eight real content views, inactive views hidden; idle CPU sampling; process-tree RSS after load and peak RSS |
 | Shipped shell | Vertical/horizontal layouts with 10/100/500 tab records; snapshot changes, resizing, tab scrolling, pin/unpin animation, idle, and 100 real WebUI round trips; tab counts, titles and viewport geometry |
-| Full browser | Native OS input through Qt, Hub and shipped UI; navigation, tabs, menus, scrolling and video; displayed-pixel stall detection (see full-browser matrix below) |
+| Full browser | Native OS input through Rune, Hub and shipped UI; navigation, tabs, menus, scrolling and video; displayed-pixel stall detection (see full-browser matrix below) |
 | Components | Repeated style URL/regex matching, pathological-regex guards, userscript value-store reads/writes/bulk snapshots, procedural work counts |
 
 Every native sample must emit one valid result with the expected scenario,
@@ -105,7 +105,7 @@ explicit report files: the runner never automatically accepts new timings.
   waits. Heartbeat gaps expose event-loop stalls. RAF intervals measure callback
   delivery, not presented FPS. Capture timing includes screenshot encoding/I/O.
 - Shell native scenarios use fixture tab services; the separate full-browser group
-  exercises Qt, Hub and native input. The full-browser group adds native OS input and local video playback with desktop pixel sampling. Hardware input-to-photon latency and GPU throughput remain outside its coverage.
+  exercises Rune, Hub and native input. The full-browser group adds native OS input and local video playback with desktop pixel sampling. Hardware input-to-photon latency and GPU throughput remain outside its coverage.
 - Aggregate RSS double-counts shared pages. CPU sampling can miss short-lived
   children. Idle CPU uses only full sampling intervals inside the idle workload;
   overall CPU/peak RSS include setup. `postLoadRssMiB` is sampled when the runner
@@ -180,7 +180,7 @@ passes its sample settings through. Failed baselines are never accepted.
 | Mouse + video + full blocking log | 128 blocked long local requests fill the production log before sustained mouse movement |
 | Idle | Static page; whole-process-tree CPU and RSS diagnostics |
 
-These scenarios launch the actual Qt browser, shipped shell, Hub, renderer and
+These scenarios launch the actual Rune browser, shipped shell, Hub, renderer and
 compositor. Page evaluations only prepare fixtures and verify correctness; timed
 interactions do not dispatch synthetic DOM input. Pointer input enters through
 an isolated Wayland seat. The AI activity overlay is never enabled. The blocked
@@ -193,8 +193,7 @@ measurement includes leading and trailing freezes; a stationary final image is
 not mistaken for completion. A capture gap over 250 ms fails as **inconclusive**,
 rather than attributing a slow sampler to the browser. Idle has no moving-image
 requirement. These are severe-stall guardrails, not 60 FPS certification or
-hardware input-to-photon measurements. Sway uses pixman; video decoding is real,
-but this does not benchmark production GPU/driver throughput.
+hardware input-to-photon measurements. Sway uses GLES. The measured workload includes video decoding and composition.
 
 Local navigation/history/reload/Settings have a 1,000 ms guardrail; autocomplete,
 menu and tab switching/closing have 250 ms; sidebar drag 500 ms; fresh-profile

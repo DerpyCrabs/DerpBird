@@ -1,0 +1,580 @@
+import std.alloc.str.{StrBuf};
+import std.alloc.vec.{LinearVec};
+import std.codec.json_dom.{JsonDoc, JsonWriter};
+import std.core.registration.{Target};
+import std.core.storage.{Unstored, replace};
+import std.core.text.{slice_eq};
+import rune.{Frame, UiStyle, UiError};
+import rune.scene.{FontWeight};
+import theme.{Palette, pad};
+import chrome_motion.{EASE_CONTROL_MS, EASE_CONTROL_BEZIER};
+import dialog_controls.{dialog_button, dialog_heading, dialog_card, dialog_input, draw_field_label};
+
+@derive(std.core.dispose.Dispose)
+linear struct ProxyAction {
+    key: StrBuf,
+    label: StrBuf,
+    target: Target,
+}
+
+@derive(std.core.dispose.Dispose)
+linear struct ProxyFooter {
+    key: StrBuf,
+    label: StrBuf,
+    style: u8,
+    target: Target,
+}
+
+@derive(std.core.dispose.Dispose)
+linear struct ProxyRow {
+    label: StrBuf,
+    value: StrBuf,
+    field: StrBuf,
+    secret: bool,
+    multiline: bool,
+    target: Option[Target],
+    options: LinearVec[StrBuf],
+    actions: LinearVec[ProxyAction],
+}
+
+@derive(std.core.dispose.Dispose)
+pub linear struct ProxyDialog {
+    rows: LinearVec[ProxyRow],
+    footer: LinearVec[ProxyFooter],
+    default_action: StrBuf,
+}
+
+fn str_replace(inout dst: StrBuf, src: Slice[u8]) can(Alloc) {
+    dst.clear();
+    let _ = dst.push_slice(src);
+}
+
+fn cycle_row_option(inout row: ProxyRow) can(Alloc) {
+    let count = row.options.len();
+    var next: usize = 0usize;
+    for oi in 0usize..count {
+        if slice_eq(row.options.at[oi].as_slice(), row.value.as_slice()) {
+            next = (oi + 1usize) % count;
+            break;
+        }
+    }
+    var next_val = StrBuf.new();
+    let _ = next_val.push_slice(row.options.at[next].as_slice());
+    let old_val = replace::[StrBuf](inout row.value, move next_val);
+    (move old_val).dispose();
+}
+
+fn emit_action(rows: LinearVec[ProxyRow], dialog: Slice[u8], key: Slice[u8], inout commands: StrBuf) can(Alloc) {
+    var w = JsonWriter.new();
+    w.begin_object();
+    w.field_str("type", "proxy.editor");
+    w.field_str("id", dialog);
+    w.field_str("key", key);
+    w.begin_field_object("fields");
+    for i in 0usize..rows.len() {
+        if !rows.at[i].field.is_empty() {
+            w.field_str(rows.at[i].field.as_slice(), rows.at[i].value.as_slice());
+        }
+    }
+    w.end_object();
+    w.end_object();
+    if let Ok(line) = (move w).finish() {
+        defer (move line).dispose();
+        let _ = commands.push_slice(line.as_slice());
+        let _ = commands.push_slice("\n");
+    }
+}
+
+fn option_label(field: Slice[u8], value: Slice[u8]) -> Slice[u8] {
+    if slice_eq(field, "profileType") {
+        if slice_eq(value, "FixedProfile") { return "Proxy server"; }
+        if slice_eq(value, "SwitchProfile") { return "Routing rules"; }
+        if slice_eq(value, "VirtualProfile") { return "Profile alias"; }
+    } else if slice_eq(field, "conditionType") {
+        if slice_eq(value, "HostWildcardCondition") { return "Host wildcard"; }
+        if slice_eq(value, "UrlWildcardCondition") { return "URL wildcard"; }
+        if slice_eq(value, "HostRegexCondition") { return "Host regular expression"; }
+        if slice_eq(value, "UrlRegexCondition") { return "URL regular expression"; }
+        if slice_eq(value, "KeywordCondition") { return "Keyword"; }
+        if slice_eq(value, "IpCondition") { return "IP address or subnet"; }
+        if slice_eq(value, "BypassCondition") { return "Bypass pattern"; }
+        if slice_eq(value, "TrueCondition") { return "Always"; }
+        if slice_eq(value, "FalseCondition") { return "Never"; }
+    } else if slice_eq(field, "scheme") {
+        if slice_eq(value, "http") { return "HTTP"; }
+        if slice_eq(value, "https") { return "HTTPS"; }
+        if slice_eq(value, "socks4") { return "SOCKS4"; }
+        if slice_eq(value, "socks5") { return "SOCKS5"; }
+        if slice_eq(value, "direct") { return "Direct"; }
+    }
+    return value;
+}
+
+fn small_action_button(f: Frame, p: Palette, tgt: Target, label: Slice[u8]) -> Result[(), UiError] can(Alloc, Ffi) {
+    let style = UiStyle {
+        height: 28.0f32, pad_x: 10.0f32, radius: 7.0f32,
+        bg_rgba: p.raised, align: 1u8, justify: 1u8,
+        border_rgba: p.line_strong, border_width: 1.0f32,
+        hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER),
+        ..default
+    };
+    try f.hover_button_begin(tgt, label, style, p.hover, p.press);
+    try f.label_styled(label, UiStyle {
+        fg_rgba: p.text, font_size: 12.5f32,
+        font_weight: Some(FontWeight.Medium), ..default
+    });
+    try f.end();
+    return Ok(());
+}
+
+impl ProxyDialog {
+    pub fn new() -> ProxyDialog {
+        return ProxyDialog {
+            rows: LinearVec::[ProxyRow].new(),
+            footer: LinearVec::[ProxyFooter].new(),
+            default_action: StrBuf.new(),
+        };
+    }
+
+    pub fn load(inout self, doc: JsonDoc, dg: u32, is_new: bool) can(Alloc) {
+        let old_rows = replace::[LinearVec[ProxyRow]](inout self.rows, LinearVec::[ProxyRow].new());
+        defer (move old_rows).dispose();
+        let old_footer = replace::[LinearVec[ProxyFooter]](inout self.footer, LinearVec::[ProxyFooter].new());
+        defer (move old_footer).dispose();
+
+        if let Some(da) = doc.obj_get_str(dg, "defaultAction") {
+            str_replace(inout self.default_action, da);
+        } else {
+            self.default_action.clear();
+        }
+
+        if let Some(arr) = doc.obj_get(dg, "rows") {
+            for i in 0usize..doc.array_len(arr) {
+                let item = doc.array_get(arr, i) ?? continue;
+                let label_s = doc.obj_get_str(item, "label") ?? "";
+                let field_s = doc.obj_get_str(item, "field") ?? "";
+                let secret = doc.obj_get_bool(item, "secret") ?? false;
+                let multiline = doc.obj_get_bool(item, "multiline") ?? false;
+
+                var options = LinearVec::[StrBuf].new();
+                if let Some(opts) = doc.obj_get(item, "options") {
+                    for oi in 0usize..doc.array_len(opts) {
+                        let node = doc.array_get(opts, oi) ?? continue;
+                        var opt = StrBuf.new();
+                        let _ = opt.push_slice(doc.str_slice(node));
+                        match options.push(move opt) {
+                            Ok(_) => {},
+                            Err(e) => { let Unstored { item: d, reason: _ } = move e; (move d).dispose(); },
+                        }
+                    }
+                }
+
+                var actions = LinearVec::[ProxyAction].new();
+                if let Some(acts) = doc.obj_get(item, "actions") {
+                    for j in 0usize..doc.array_len(acts) {
+                        if j >= 7usize { break; }
+                        let a_node = doc.array_get(acts, j) ?? continue;
+                        let a_key = doc.obj_get_str(a_node, "key") ?? "";
+                        let a_label = doc.obj_get_str(a_node, "label") ?? "";
+                        let retained = !is_new && i < old_rows.len() && j < old_rows.at[i].actions.len()
+                            && slice_eq(old_rows.at[i].actions.at[j].key.as_slice(), a_key);
+                        let a_target = if retained { old_rows.at[i].actions.at[j].target }
+                            else { Target.fresh(70000usize + i * 8usize + 1usize + j) ?? continue };
+                        var k_buf = StrBuf.new(); let _ = k_buf.push_slice(a_key);
+                        var l_buf = StrBuf.new(); let _ = l_buf.push_slice(a_label);
+                        match actions.push(ProxyAction { key: move k_buf, label: move l_buf, target: a_target }) {
+                            Ok(_) => {},
+                            Err(e) => { let Unstored { item: d, reason: _ } = move e; (move d).dispose(); },
+                        }
+                    }
+                }
+
+                var value = StrBuf.new();
+                var preserved = false;
+                if !is_new && !field_s.is_empty() {
+                    for oi in 0usize..old_rows.len() {
+                        if slice_eq(old_rows.at[oi].field.as_slice(), field_s) {
+                            let _ = value.push_slice(old_rows.at[oi].value.as_slice());
+                            preserved = true;
+                            break;
+                        }
+                    }
+                }
+                if !preserved {
+                    let _ = value.push_slice(doc.obj_get_str(item, "value") ?? "");
+                }
+
+                let has_options = options.len() > 0usize;
+                var field_target: Option[Target] = None;
+                if !field_s.is_empty() {
+                    var retained_t = false;
+                    if !is_new && i < old_rows.len()
+                        && slice_eq(old_rows.at[i].field.as_slice(), field_s)
+                        && old_rows.at[i].secret == secret
+                        && old_rows.at[i].multiline == multiline
+                        && (old_rows.at[i].options.len() > 0usize) == has_options
+                    {
+                        if let Some(prev_t) = old_rows.at[i].target {
+                            field_target = Some(prev_t);
+                            retained_t = true;
+                        }
+                    }
+                    if !retained_t {
+                        field_target = Target.fresh(70000usize + i * 8usize);
+                    }
+                }
+
+                var label = StrBuf.new(); let _ = label.push_slice(label_s);
+                var field = StrBuf.new(); let _ = field.push_slice(field_s);
+                match self.rows.push(ProxyRow {
+                    label: move label,
+                    value: move value,
+                    field: move field,
+                    secret: secret,
+                    multiline: multiline,
+                    target: field_target,
+                    options: move options,
+                    actions: move actions,
+                }) {
+                    Ok(_) => {},
+                    Err(e) => { let Unstored { item: d, reason: _ } = move e; (move d).dispose(); },
+                }
+            }
+        }
+
+        if let Some(ftr) = doc.obj_get(dg, "footer") {
+            for k in 0usize..doc.array_len(ftr) {
+                let f_node = doc.array_get(ftr, k) ?? continue;
+                let f_key = doc.obj_get_str(f_node, "key") ?? "";
+                let f_label = doc.obj_get_str(f_node, "label") ?? "";
+                let raw_style = doc.obj_get_u64(f_node, "style") ?? 0u64;
+                let style: u8 = if raw_style == 1u64 { 1u8 } else if raw_style == 2u64 { 2u8 } else { 0u8 };
+                let retained = !is_new && k < old_footer.len()
+                    && slice_eq(old_footer.at[k].key.as_slice(), f_key);
+                let f_target = if retained { old_footer.at[k].target }
+                    else { Target.fresh(78000usize + k) ?? continue };
+                var k_buf = StrBuf.new(); let _ = k_buf.push_slice(f_key);
+                var l_buf = StrBuf.new(); let _ = l_buf.push_slice(f_label);
+                match self.footer.push(ProxyFooter {
+                    key: move k_buf,
+                    label: move l_buf,
+                    style: style,
+                    target: f_target,
+                }) {
+                    Ok(_) => {},
+                    Err(e) => { let Unstored { item: d, reason: _ } = move e; (move d).dispose(); },
+                }
+            }
+        }
+    }
+
+    pub fn click(inout self, id: u64, dialog: Slice[u8], inout commands: StrBuf) -> bool can(Alloc) {
+        let row_count = self.rows.len();
+        for i in 0usize..row_count {
+            if !self.rows.at[i].field.is_empty() && self.rows.at[i].options.len() > 0usize {
+                let matched = match self.rows.at[i].target {
+                    Some(t) => t.id() == id,
+                    None => false,
+                };
+                if matched {
+                    cycle_row_option(inout self.rows.at[i]);
+                    return true;
+                }
+            }
+        }
+        for i in 0usize..row_count {
+            for j in 0usize..self.rows.at[i].actions.len() {
+                if self.rows.at[i].actions.at[j].target.id() == id {
+                    emit_action(self.rows, dialog, self.rows.at[i].actions.at[j].key.as_slice(), inout commands);
+                    return true;
+                }
+            }
+        }
+        for k in 0usize..self.footer.len() {
+            if self.footer.at[k].target.id() == id {
+                emit_action(self.rows, dialog, self.footer.at[k].key.as_slice(), inout commands);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    pub fn edit(inout self, id: u64, text: Slice[u8]) -> bool can(Alloc) {
+        for i in 0usize..self.rows.len() {
+            if self.rows.at[i].field.is_empty() || self.rows.at[i].options.len() > 0usize {
+                continue;
+            }
+            let matched = match self.rows.at[i].target {
+                Some(t) => t.id() == id,
+                None => false,
+            };
+            if matched {
+                str_replace(inout self.rows.at[i].value, text);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    pub fn enter(inout self, dialog: Slice[u8], inout commands: StrBuf) can(Alloc) {
+        if self.default_action.is_empty() { return; }
+        emit_action(self.rows, dialog, self.default_action.as_slice(), inout commands);
+    }
+
+    pub fn render(self, title: Slice[u8], message: Slice[u8], warning: Slice[u8], scroll: Target,
+                  width: f32, height: f32, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+        let w = if width > 592.0f32 { 560.0f32 } else if width > 32.0f32 { width - 32.0f32 } else { width };
+        let max_h = if height > 48.0f32 { height - 48.0f32 } else { height };
+        try f.modal_begin("", dialog_card(p, w, Some(max_h)));
+
+        if !title.is_empty() || !message.is_empty() {
+            try f.begin_styled(UiStyle { align: 3u8, gap: 6.0f32, ..default });
+            if !title.is_empty() {
+                try dialog_heading(f, p, title);
+            }
+            if !message.is_empty() {
+                try f.label_styled(message, UiStyle {
+                    fg_rgba: p.muted, font_size: 14.0f32, line_height: 20.0f32, ..default
+                });
+            }
+            try f.end();
+        }
+
+        if !warning.is_empty() {
+            try f.begin_styled(UiStyle {
+                align: 3u8, bg_rgba: p.warn_soft, radius: 10.0f32,
+                pad_x: 12.0f32, pad_y: 9.0f32, ..default
+            });
+            try f.label_styled(warning, UiStyle {
+                fg_rgba: p.warn, font_size: 13.5f32, line_height: 19.0f32, ..default
+            });
+            try f.end();
+        }
+
+        if self.rows.len() > 0usize {
+            let body_avail = if max_h > 220.0f32 { max_h - 180.0f32 }
+                else if max_h > 100.0f32 { max_h - 96.0f32 }
+                else { 72.0f32 };
+            let body_max_h = if body_avail > 460.0f32 { 460.0f32 }
+                else if body_avail < 72.0f32 { 72.0f32 }
+                else { body_avail };
+            try f.scroll_begin(scroll, UiStyle {
+                align: 3u8, gap: 10.0f32, max_height: Some(body_max_h), clip: true, ..default
+            });
+
+            for i in 0usize..self.rows.len() {
+                if !self.rows.at[i].field.is_empty() {
+                    let has_lbl = !self.rows.at[i].label.is_empty();
+                    try f.begin_styled(UiStyle { align: 3u8, gap: 6.0f32, ..default });
+                    if has_lbl {
+                        try draw_field_label(f, p, self.rows.at[i].label.as_slice());
+                    } else {
+                        try draw_field_label(f, p, self.rows.at[i].field.as_slice());
+                    }
+
+                    if let Some(tgt) = self.rows.at[i].target {
+                        let opt_count = self.rows.at[i].options.len();
+                        if opt_count > 0usize {
+                            var cur_idx: usize = 0usize;
+                            var found = false;
+                            for oi in 0usize..opt_count {
+                                if slice_eq(self.rows.at[i].options.at[oi].as_slice(), self.rows.at[i].value.as_slice()) {
+                                    cur_idx = oi;
+                                    found = true;
+                                    break;
+                                }
+                            }
+                            let opt_style = UiStyle {
+                                height: 38.0f32, dir: 1u8, align: 1u8, gap: 8.0f32, pad_x: 12.0f32,
+                                bg_rgba: p.bg, border_rgba: p.control_edge, border_width: 1.0f32,
+                                radius: 9.0f32,
+                                hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER),
+                                ..default
+                            };
+                            if has_lbl {
+                                try f.hover_button_begin(tgt, self.rows.at[i].label.as_slice(), opt_style, p.raised, p.hover);
+                            } else {
+                                try f.hover_button_begin(tgt, self.rows.at[i].field.as_slice(), opt_style, p.raised, p.hover);
+                            }
+                            if !self.rows.at[i].value.is_empty() {
+                                try f.label_styled(option_label(self.rows.at[i].field.as_slice(), self.rows.at[i].value.as_slice()), UiStyle {
+                                    flex_grow: 1.0f32, fg_rgba: p.text, font_size: 14.0f32,
+                                    ellipsis: true, ..default
+                                });
+                            } else {
+                                try f.label_styled(self.rows.at[i].options.at[0usize].as_slice(), UiStyle {
+                                    flex_grow: 1.0f32, fg_rgba: p.text, font_size: 14.0f32,
+                                    ellipsis: true, ..default
+                                });
+                            }
+                            if opt_count > 1usize {
+                                var idx_s = StrBuf.new();
+                                defer (move idx_s).dispose();
+                                let _ = idx_s.push_u64((if found { cur_idx + 1usize } else { 1usize }) as u64);
+                                let _ = idx_s.push_slice("/");
+                                let _ = idx_s.push_u64(opt_count as u64);
+                                try f.label_styled(idx_s.as_slice(), UiStyle {
+                                    fg_rgba: p.subtle, font_size: 12.0f32, tabular_nums: true, ..default
+                                });
+                            }
+                            try f.end();
+                        } else if self.rows.at[i].secret {
+                            if has_lbl {
+                                try f.password_input(tgt, self.rows.at[i].label.as_slice(), self.rows.at[i].value.as_slice(), false, dialog_input(p));
+                            } else {
+                                try f.password_input(tgt, self.rows.at[i].field.as_slice(), self.rows.at[i].value.as_slice(), false, dialog_input(p));
+                            }
+                        } else if self.rows.at[i].multiline {
+                            var ml = dialog_input(p);
+                            ml.height = 92.0f32;
+                            ml.padding = Some(pad(10.0f32, 12.0f32, 10.0f32, 12.0f32));
+                            try f.multiline_input(tgt, self.rows.at[i].value.as_slice(), "", ml);
+                        } else {
+                            if has_lbl {
+                                try f.named_input(tgt, self.rows.at[i].label.as_slice(), self.rows.at[i].value.as_slice(), "", None, dialog_input(p));
+                            } else {
+                                try f.named_input(tgt, self.rows.at[i].field.as_slice(), self.rows.at[i].value.as_slice(), "", None, dialog_input(p));
+                            }
+                        }
+                    }
+
+                    if self.rows.at[i].actions.len() > 0usize {
+                        try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, gap: 6.0f32, ..default });
+                        for j in 0usize..self.rows.at[i].actions.len() {
+                            try small_action_button(
+                                f, p,
+                                self.rows.at[i].actions.at[j].target,
+                                self.rows.at[i].actions.at[j].label.as_slice(),
+                            );
+                        }
+                        try f.end();
+                    }
+                    try f.end();
+                } else if self.rows.at[i].actions.len() > 0usize {
+                    try f.begin_styled(UiStyle {
+                        dir: 1u8, align: 1u8, gap: 10.0f32,
+                        pad_x: 12.0f32, pad_y: 9.0f32, radius: 10.0f32,
+                        bg_rgba: p.bg, border_rgba: p.line, border_width: 1.0f32, ..default
+                    });
+                    try f.begin_styled(UiStyle { flex_grow: 1.0f32, align: 3u8, gap: 2.0f32, ..default });
+                    if !self.rows.at[i].label.is_empty() {
+                        try f.label_styled(self.rows.at[i].label.as_slice(), UiStyle {
+                            fg_rgba: p.text, font_size: 14.0f32,
+                            font_weight: Some(FontWeight.Medium), ellipsis: true, ..default
+                        });
+                    }
+                    if !self.rows.at[i].value.is_empty() {
+                        try f.label_styled(self.rows.at[i].value.as_slice(), UiStyle {
+                            fg_rgba: p.muted, font_size: 12.5f32, ellipsis: true, ..default
+                        });
+                    }
+                    try f.end();
+                    try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, gap: 6.0f32, ..default });
+                    for j in 0usize..self.rows.at[i].actions.len() {
+                        try small_action_button(
+                            f, p,
+                            self.rows.at[i].actions.at[j].target,
+                            self.rows.at[i].actions.at[j].label.as_slice(),
+                        );
+                    }
+                    try f.end();
+                    try f.end();
+                } else if !self.rows.at[i].value.is_empty() {
+                    try f.begin_styled(UiStyle {
+                        dir: 1u8, align: 1u8, gap: 12.0f32,
+                        pad_x: 12.0f32, pad_y: 8.0f32, radius: 9.0f32,
+                        bg_rgba: p.bg, border_rgba: p.line, border_width: 1.0f32, ..default
+                    });
+                    if !self.rows.at[i].label.is_empty() {
+                        try f.label_styled(self.rows.at[i].label.as_slice(), UiStyle {
+                            flex_grow: 1.0f32, fg_rgba: p.text, font_size: 13.5f32,
+                            font_weight: Some(FontWeight.Medium), ellipsis: true, ..default
+                        });
+                        try f.label_styled(self.rows.at[i].value.as_slice(), UiStyle {
+                            fg_rgba: p.muted, font_size: 13.5f32, ellipsis: true, ..default
+                        });
+                    } else {
+                        try f.label_styled(self.rows.at[i].value.as_slice(), UiStyle {
+                            flex_grow: 1.0f32, fg_rgba: p.muted, font_size: 13.5f32,
+                            line_height: 19.0f32, ..default
+                        });
+                    }
+                    try f.end();
+                } else if !self.rows.at[i].label.is_empty() {
+                    try f.label_styled(self.rows.at[i].label.as_slice(), UiStyle {
+                        fg_rgba: p.muted, font_size: 14.0f32, line_height: 20.0f32, ..default
+                    });
+                }
+            }
+
+            try f.scroll_end();
+        }
+
+        if self.footer.len() > 0usize {
+            try f.begin_styled(UiStyle {
+                dir: 1u8, align: 1u8, gap: 8.0f32,
+                padding: Some(pad(4.0f32, 0.0f32, 0.0f32, 0.0f32)), ..default
+            });
+            if self.footer.len() >= 3usize {
+                try dialog_button(
+                    f, p,
+                    self.footer.at[0usize].target,
+                    self.footer.at[0usize].label.as_slice(),
+                    self.footer.at[0usize].style,
+                    false,
+                );
+                try f.spacer(1.0f32);
+                for k in 1usize..self.footer.len() {
+                    if self.footer.at[k].style != 1u8 {
+                        try dialog_button(
+                            f, p,
+                            self.footer.at[k].target,
+                            self.footer.at[k].label.as_slice(),
+                            self.footer.at[k].style,
+                            false,
+                        );
+                    }
+                }
+                for k in 1usize..self.footer.len() {
+                    if self.footer.at[k].style == 1u8 {
+                        try dialog_button(
+                            f, p,
+                            self.footer.at[k].target,
+                            self.footer.at[k].label.as_slice(),
+                            self.footer.at[k].style,
+                            false,
+                        );
+                    }
+                }
+            } else {
+                try f.spacer(1.0f32);
+                for k in 0usize..self.footer.len() {
+                    if self.footer.at[k].style != 1u8 {
+                        try dialog_button(
+                            f, p,
+                            self.footer.at[k].target,
+                            self.footer.at[k].label.as_slice(),
+                            self.footer.at[k].style,
+                            false,
+                        );
+                    }
+                }
+                for k in 0usize..self.footer.len() {
+                    if self.footer.at[k].style == 1u8 {
+                        try dialog_button(
+                            f, p,
+                            self.footer.at[k].target,
+                            self.footer.at[k].label.as_slice(),
+                            self.footer.at[k].style,
+                            false,
+                        );
+                    }
+                }
+            }
+            try f.end();
+        }
+
+        try f.modal_end();
+        return Ok(());
+    }
+}

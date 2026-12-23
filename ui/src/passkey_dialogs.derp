@@ -1,0 +1,275 @@
+import std.core.registration.{Target};
+import rune.{Frame, UiStyle, UiError};
+import rune.scene.{Point, Rect, FontWeight};
+import theme.{Palette};
+import chrome_state.{ChromeState, str_eq};
+import chrome_motion.{EASE_CONTROL_MS, EASE_CONTROL_BEZIER};
+import dialog_controls.{dialog_button, dialog_heading, dialog_input, dialog_card, draw_field_label, draw_banner};
+import icon_data.{ICON_CIRCLE_ALERT, ICON_TRIANGLE_ALERT};
+
+fn utf8_code_points(s: Slice[u8]) -> usize {
+    var count = 0usize;
+    for i in 0usize..s.len() {
+        if (s[i] & 0xc0u8) != 0x80u8 {
+            count = count + 1usize;
+        }
+    }
+    return count;
+}
+
+fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { return lo; }
+    if v > hi { return hi; }
+    return v;
+}
+
+fn modal_width(s: ChromeState) -> f32 {
+    let dw = 424.0f32;
+    return if s.width > dw + 32.0f32 { dw } else if s.width > 32.0f32 { s.width - 32.0f32 } else { s.width };
+}
+
+fn modal_max_height(s: ChromeState) -> f32 {
+    return if s.height > 48.0f32 { s.height - 48.0f32 } else { s.height };
+}
+
+fn draw_header(f: Frame, p: Palette, title: Slice[u8], message: Slice[u8], scroll_msg: bool, s: ChromeState, msg_limit: f32) -> Result[(), UiError] can(Alloc, Ffi) {
+    try f.begin_styled(UiStyle { align: 3u8, gap: 6.0f32, ..default });
+    if !title.is_empty() {
+        try dialog_heading(f, p, title);
+    }
+    if !message.is_empty() {
+        if scroll_msg {
+            try f.scroll_begin(s.t.dlg_scroll, UiStyle { align: 3u8, max_height: Some(msg_limit), ..default });
+            try f.label_styled(message, UiStyle { fg_rgba: p.muted, font_size: 14.0f32, line_height: 20.0f32, ..default });
+            try f.scroll_end();
+        } else {
+            try f.label_styled(message, UiStyle { fg_rgba: p.muted, font_size: 14.0f32, line_height: 20.0f32, ..default });
+        }
+    }
+    try f.end();
+    return Ok(());
+}
+
+fn draw_choice_row(f: Frame, p: Palette, target: Target, label: Slice[u8], active: bool) -> Result[(), UiError] can(Alloc, Ffi) {
+    let style = UiStyle {
+        height: 40.0f32, dir: 1u8, align: 1u8, pad_x: 14.0f32, gap: 10.0f32,
+        radius: 9.0f32,
+        bg_rgba: if active { p.primary_btn_bg } else { p.raised },
+        border_rgba: p.line_strong,
+        border_width: if active { 0.0f32 } else { 1.0f32 },
+        hover_ms: EASE_CONTROL_MS, hover_bezier: Some(EASE_CONTROL_BEZIER),
+        ..default
+    };
+    try f.hover_button_begin(
+        target,
+        label,
+        style,
+        if active { p.primary_btn_hover } else { p.hover },
+        if active { p.accent_press } else { p.press },
+    );
+    try f.label_styled(label, UiStyle {
+        flex_grow: 1.0f32,
+        fg_rgba: if active { p.primary_btn_fg } else { p.text },
+        font_size: 14.0f32,
+        font_weight: Some(if active { FontWeight.SemiBold } else { FontWeight.Medium }),
+        ellipsis: true,
+        ..default
+    });
+    try f.end();
+    return Ok(());
+}
+
+fn render_choice_body(s: ChromeState, f: Frame, p: Palette, list_max_h: f32) -> Result[(), UiError] can(Alloc, Ffi) {
+    try draw_header(f, p, s.dlg_title.as_slice(), s.dlg_message.as_slice(), false, s, 0.0f32);
+    if !s.dlg_warning.is_empty() {
+        try draw_banner(s.icons, f, p, ICON_TRIANGLE_ALERT, s.dlg_warning.as_slice(), false);
+    }
+    let count = s.dlg_auth_accounts.len();
+    if count > 0usize {
+        try f.scroll_begin(s.t.dlg_scroll, UiStyle {
+            align: 3u8, gap: 6.0f32, max_height: Some(list_max_h), clip: true, ..default
+        });
+        for i in 0usize..count {
+            let active = i == s.passkey_index;
+            if s.dlg_auth_accounts.at[i].username.is_empty() {
+                try draw_choice_row(f, p, s.dlg_auth_accounts.at[i].target, "Passkey", active);
+            } else {
+                try draw_choice_row(f, p, s.dlg_auth_accounts.at[i].target, s.dlg_auth_accounts.at[i].username.as_slice(), active);
+            }
+        }
+        try f.scroll_end();
+    }
+    try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, justify: 2u8, gap: 8.0f32, ..default });
+    try dialog_button(f, p, s.t.dlg_cancel, "Cancel", 0u8, false);
+    try f.end();
+    return Ok(());
+}
+
+fn render_passkey_inline(inout s: ChromeState, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    let vp = if s.viewport.width > 0.0f32 && s.viewport.height > 0.0f32 {
+        s.viewport
+    } else {
+        Rect { x: 0.0f32, y: 0.0f32, width: s.width, height: s.height }
+    };
+    let margin = 16.0f32;
+    let avail_w = if vp.width > 32.0f32 { vp.width - 32.0f32 } else if vp.width > 16.0f32 { vp.width - 16.0f32 } else { vp.width };
+    let w = if avail_w > 368.0f32 { 368.0f32 } else { avail_w };
+    var px = vp.x + vp.width - w - margin;
+    if px < vp.x + 8.0f32 { px = vp.x + 8.0f32; }
+    let py = vp.y + margin;
+    let max_h = if vp.height > 32.0f32 { vp.height - 32.0f32 } else { vp.height };
+
+    let list_avail = if max_h > 200.0f32 { max_h - 200.0f32 } else { 80.0f32 };
+    let list_max_h = clamp_f32(list_avail, 80.0f32, 268.0f32);
+
+    let inset = if w < 360.0f32 { 16.0f32 } else { 24.0f32 };
+    var h_est = inset * 2.0f32 + 24.0f32 + 36.0f32 + 16.0f32;
+    if !s.dlg_message.is_empty() { h_est = h_est + 46.0f32; }
+    if !s.dlg_warning.is_empty() { h_est = h_est + 56.0f32; }
+    let count = s.dlg_auth_accounts.len();
+    if count > 0usize {
+        let rows_h = (count as f32) * 40.0f32 + ((count - 1usize) as f32) * 6.0f32;
+        let capped = if rows_h > list_max_h { list_max_h } else { rows_h };
+        h_est = h_est + capped + 16.0f32;
+    }
+    if h_est > max_h { h_est = max_h; }
+    s.add_overlay(px - 4.0f32, py - 4.0f32, w + 8.0f32, h_est + 8.0f32);
+
+    var card = dialog_card(p, w, Some(max_h));
+    card.absolute = Some(Point { x: px, y: py });
+    card.shadow = Some(p.shadow_popover);
+    try f.begin_styled(card);
+    try render_choice_body(s, f, p, list_max_h);
+    try f.end();
+    return Ok(());
+}
+
+fn render_passkey_choice(s: ChromeState, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    let w = modal_width(s);
+    let max_h = modal_max_height(s);
+    let list_avail = if max_h > 208.0f32 { max_h - 208.0f32 } else { 80.0f32 };
+    let list_max_h = clamp_f32(list_avail, 80.0f32, 268.0f32);
+
+    try f.modal_begin("", dialog_card(p, w, Some(max_h)));
+    try render_choice_body(s, f, p, list_max_h);
+    try f.modal_end();
+    return Ok(());
+}
+
+fn render_passkey_touch(s: ChromeState, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    let w = modal_width(s);
+    let max_h = modal_max_height(s);
+    let inset = if w < 360.0f32 { 16.0f32 } else { 24.0f32 };
+    let inner_w = if w > inset * 2.0f32 { w - inset * 2.0f32 } else { w };
+
+    try f.modal_begin("", dialog_card(p, w, Some(max_h)));
+    try draw_header(f, p, s.dlg_title.as_slice(), s.dlg_message.as_slice(), false, s, 0.0f32);
+
+    if s.passkey_image != 0u64 && s.passkey_size > 0.0f32 && s.icons.has_dynamic(s.passkey_image) {
+        let max_qr = if max_h > 220.0f32 { max_h - 220.0f32 } else { 120.0f32 };
+        let limit = if inner_w < max_qr { inner_w } else { max_qr };
+        let qr_side = if s.passkey_size < limit { s.passkey_size } else { limit };
+        try f.begin_styled(UiStyle { dir: 1u8, justify: 1u8, align: 1u8, ..default });
+        let _ = try s.icons.draw_dynamic_styled(f, s.passkey_image, UiStyle {
+            width: qr_side,
+            height: qr_side,
+            radius: 8.0f32,
+            bg_rgba: 0xffffffffu32,
+            border_rgba: p.line,
+            border_width: 1.0f32,
+            image_contain: true,
+            ..default
+        });
+        try f.end();
+    }
+
+    if !s.dlg_warning.is_empty() {
+        try draw_banner(s.icons, f, p, ICON_TRIANGLE_ALERT, s.dlg_warning.as_slice(), false);
+    }
+
+    try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, justify: 2u8, gap: 8.0f32, ..default });
+    try dialog_button(f, p, s.t.dlg_cancel, "Cancel", 0u8, false);
+    try f.end();
+    try f.modal_end();
+    return Ok(());
+}
+
+fn render_passkey_message(s: ChromeState, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    let w = modal_width(s);
+    let max_h = modal_max_height(s);
+    let msg_limit = if max_h > 200.0f32 { clamp_f32(max_h - 180.0f32, 72.0f32, 240.0f32) } else { 72.0f32 };
+
+    try f.modal_begin("", dialog_card(p, w, Some(max_h)));
+    try draw_header(f, p, s.dlg_title.as_slice(), s.dlg_message.as_slice(), true, s, msg_limit);
+    if !s.dlg_warning.is_empty() {
+        try draw_banner(s.icons, f, p, ICON_TRIANGLE_ALERT, s.dlg_warning.as_slice(), false);
+    }
+    let ok_lbl = if !s.dlg_action.is_empty() { s.dlg_action.as_slice() } else { "OK" };
+    try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, justify: 2u8, gap: 8.0f32, ..default });
+    try dialog_button(f, p, s.t.dlg_cancel, ok_lbl, 1u8, false);
+    try f.end();
+    try f.modal_end();
+    return Ok(());
+}
+
+fn render_passkey_pin(s: ChromeState, f: Frame, p: Palette, is_new_pin: bool) -> Result[(), UiError] can(Alloc, Ffi) {
+    let w = modal_width(s);
+    let max_h = modal_max_height(s);
+
+    try f.modal_begin("", dialog_card(p, w, Some(max_h)));
+    try draw_header(f, p, s.dlg_title.as_slice(), s.dlg_message.as_slice(), false, s, 0.0f32);
+
+    try f.begin_styled(UiStyle { align: 3u8, gap: 12.0f32, ..default });
+    try f.begin_styled(UiStyle { align: 3u8, gap: 6.0f32, ..default });
+    try draw_field_label(f, p, "PIN");
+    try f.password_input(s.t.dlg_pin, "PIN", s.dlg_value.as_slice(), false, dialog_input(p));
+    try f.end();
+
+    if is_new_pin {
+        try f.begin_styled(UiStyle { align: 3u8, gap: 6.0f32, ..default });
+        try draw_field_label(f, p, "Confirm PIN");
+        try f.password_input(s.t.dlg_auth_pass, "Confirm PIN", s.dlg_auth_pass.as_slice(), false, dialog_input(p));
+        try f.end();
+    }
+    try f.end();
+
+    if !s.dlg_warning.is_empty() {
+        try draw_banner(s.icons, f, p, ICON_CIRCLE_ALERT, s.dlg_warning.as_slice(), true);
+    }
+
+    let pin_len = utf8_code_points(s.dlg_value.as_slice());
+    let too_short = pin_len < s.passkey_min;
+    let mismatch = is_new_pin && !str_eq(s.dlg_value.as_slice(), s.dlg_auth_pass.as_slice());
+    let disabled = too_short || mismatch;
+
+    let acc_lbl = if !s.dlg_action.is_empty() { s.dlg_action.as_slice() } else { "Continue" };
+    try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, justify: 2u8, gap: 8.0f32, ..default });
+    try dialog_button(f, p, s.t.dlg_cancel, "Cancel", 0u8, false);
+    try dialog_button(f, p, s.t.dlg_accept, acc_lbl, 1u8, disabled);
+    try f.end();
+    try f.modal_end();
+    return Ok(());
+}
+
+pub fn render_passkey(inout s: ChromeState, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    let kind = s.dlg_kind.as_slice();
+    if str_eq(kind, "passkey-inline") {
+        return render_passkey_inline(inout s, f, p);
+    }
+    if str_eq(kind, "passkey-choice") {
+        return render_passkey_choice(s, f, p);
+    }
+    if str_eq(kind, "passkey-touch") {
+        return render_passkey_touch(s, f, p);
+    }
+    if str_eq(kind, "passkey-message") {
+        return render_passkey_message(s, f, p);
+    }
+    if str_eq(kind, "passkey-pin") {
+        return render_passkey_pin(s, f, p, false);
+    }
+    if str_eq(kind, "passkey-new-pin") {
+        return render_passkey_pin(s, f, p, true);
+    }
+    return Ok(());
+}

@@ -1,22 +1,23 @@
+#include "TemporaryDirectory.h"
 #include <DerpBirdValueStore.h>
 #include <AK/QuickSort.h>
-#include <QTemporaryDir>
-#include <QDir>
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 
 int main()
 {
-    VERIFY(QDir().mkpath("artifacts"));
-    QTemporaryDir temporary(QDir::currentPath() + "/artifacts/gm-values-bench-XXXXXX");
-    VERIFY(temporary.isValid());
-    auto path = temporary.path().toUtf8();
+    std::error_code ec;
+    auto current = std::filesystem::current_path(ec);
+    VERIFY(!ec);
+    auto temporary = TemporaryDirectory::in_directory(current / "artifacts", "gm-values-bench-");
+    auto path = temporary.byte_path();
     using Clock = std::chrono::steady_clock;
     using Store = WebView::DerpBirdValueStore;
     for (bool full : { false, true }) {
         Database::Database::Options options;
         options.synchronous = full ? Database::Database::Synchronous::Full : Database::Database::Synchronous::Normal;
-        auto db = MUST(Database::Database::create(ByteString(path.constData()), full ? "Full"sv : "Normal"sv, options));
+        auto db = MUST(Database::Database::create(path, full ? "Full"sv : "Normal"sv, options));
         auto store = MUST(Store::create(move(db)));
         auto id = "benchmark"_string;
         Vector<Store::Update> seed;

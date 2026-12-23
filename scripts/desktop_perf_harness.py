@@ -15,7 +15,7 @@ import tempfile
 import time
 from PIL import Image
 from build_config import ROOT
-from test_compositor import sway_executable
+from test_compositor import gpu_environment, sway_executable
 
 
 def wait_for(predicate, timeout=20):
@@ -112,8 +112,7 @@ class Desktop:
                           'output * bg #222222 solid_color\ndefault_border none\n'
                           'default_floating_border none\nseat seat0 hide_cursor 100\n')
         compositor = sway_executable()
-        self.env = dict(os.environ, XDG_RUNTIME_DIR=str(self.runtime), WLR_BACKENDS='headless',
-                        WLR_RENDERER='pixman', WLR_LIBINPUT_NO_DEVICES='1')
+        self.env = dict(gpu_environment(), XDG_RUNTIME_DIR=str(self.runtime))
         for key in ('WAYLAND_DISPLAY', 'DISPLAY', 'SWAYSOCK', 'LD_LIBRARY_PATH',
                     'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy',
                     'DERPBIRD_PROFILE', 'DERPBIRD_AGENT', 'DERPBIRD_AGENT_WINDOW', 'DERPBIRD_AUTOMATION_SOCKET'):
@@ -125,7 +124,10 @@ class Desktop:
             if self.compositor.poll() is not None:
                 raise RuntimeError('Test compositor exited; inspect compositor.log')
             return next((p.name for p in self.runtime.glob('wayland-*') if p.is_socket()), None)
-        self.env.update(WAYLAND_DISPLAY=wait_for(display_ready), QT_QPA_PLATFORM='wayland', DERPBIRD_UI='1')
+        home = Path(self.temporary.name)
+        self.env.update(WAYLAND_DISPLAY=wait_for(display_ready), DERPBIRD_UI='1',
+                        DBUS_SESSION_BUS_ADDRESS='disabled:', HOME=str(home), XDG_CONFIG_HOME=str(home/'config'),
+                        XDG_DATA_HOME=str(home/'data'), XDG_CACHE_HOME=str(home/'cache'))
         self.keyboard = self.launch(['wtype', '-s', '3600000'], 'keyboard.log', self.env)
         profile = Path(self.temporary.name) / 'profile'
         (profile / 'config').mkdir(parents=True)
@@ -150,13 +152,18 @@ class Desktop:
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         self.pointer = module.Pointer(self.env, [self.width, self.height])
-        self.shell_context = wait_for(lambda: next((t['context'] for t in self.connection.request('browsingContext.getTree')['contexts'] if t['url'] == 'about:derpbird'), None))
         # Real seat input also establishes focus. The shell is never driven by DOM events.
         self.pointer.move(900, 600)
         self.pointer.button(True)
         self.pointer.button(False)
         self.wait_color(1)
         self.startup_ms = (time.monotonic() - self.started) * 1000
+
+    @property
+    def shell_context(self):
+        # Only the legacy web shell exposes a browsing context. Rune runs
+        # natively, so page-only benchmarks must not wait for a shell DOM.
+        return wait_for(lambda: next((t['context'] for t in self.connection.request('browsingContext.getTree')['contexts'] if t['url'] == 'about:derpbird'), None))
 
     def launch(self, command, name, env):
         log = (self.output / name).open('wb')

@@ -1,0 +1,27 @@
+diff --git i/Libraries/LibWebView/WebDriverBiDi.cpp w/Libraries/LibWebView/WebDriverBiDi.cpp
+index 7e5eb62abe5..442683bbc84 100644
+--- i/Libraries/LibWebView/WebDriverBiDi.cpp
++++ w/Libraries/LibWebView/WebDriverBiDi.cpp
+@@ -614,7 +614,9 @@ void WebDriverBiDi::top_level_traversable_did_close(String const& window_handle)
+     // NB: Closing the focused top-level traversable activates the last other one of its OS window, or the last other
+     //     one there is, the way a browser activates another tab or window.
+     auto traversables = all_top_level_traversables();
+-    if (!traversables.is_empty() && !any_of(traversables, [](auto const& traversable) { return traversable.has_system_focus(); })) {
++    // A native host restores focus on compositor activation. During the gap
++    // between windows, picking an arbitrary traversable can switch workspaces.
++    if (!m_transport.host_manages_tab_focus && !traversables.is_empty() && !any_of(traversables, [](auto const& traversable) { return traversable.has_system_focus(); })) {
+         auto const* next_traversable = &traversables.last();
+         for (auto const& traversable : traversables) {
+             if (os_window_of(navigable_id(traversable)) == os_window)
+diff --git i/Libraries/LibWebView/WebDriverBiDi.h w/Libraries/LibWebView/WebDriverBiDi.h
+index 0a7ac775add..953fda59e1b 100644
+--- i/Libraries/LibWebView/WebDriverBiDi.h
++++ w/Libraries/LibWebView/WebDriverBiDi.h
+@@ -47,6 +47,7 @@ public:
+     struct Transport {
+         Function<void(u64, Web::WebDriver::Response)> complete_command;
+         Function<void(String, JsonValue, Vector<String>, Vector<String>)> emit_event;
++        bool host_manages_tab_focus { false };
+     };
+     explicit WebDriverBiDi(Transport);
+     ~WebDriverBiDi();

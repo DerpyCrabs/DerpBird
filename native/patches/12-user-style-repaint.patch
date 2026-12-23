@@ -1,0 +1,17 @@
+diff --git i/Libraries/LibWeb/Page/Page.cpp w/Libraries/LibWeb/Page/Page.cpp
+index c31a57a48e6..3d5b6c2d37c 100644
+--- i/Libraries/LibWeb/Page/Page.cpp
++++ w/Libraries/LibWeb/Page/Page.cpp
+@@ -2660,6 +2660,12 @@ void Page::invalidate_user_style()
+         document.invalidate_derpbird_user_styles();
+         document.invalidate_content_blocker_style_sheet();
+         document.style_scope().invalidate_user_style_sheet();
++        // A user sheet can change the canvas background on a static page.
++        // Schedule a frame even when no DOM mutation drives rendering.
++        document.set_needs_to_record_display_list();
++        if (auto navigable = document.navigable())
++            navigable->set_needs_repaint();
++        document.page().client().request_frame();
+         if (document.style_computer_if_created())
+             CSS::record_non_author_stylesheets(document);
+     };

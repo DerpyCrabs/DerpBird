@@ -2,8 +2,8 @@
 #include <AK/JsonObject.h>
 #include <LibHTTP/Proxy.h>
 #include <LibURL/Parser.h>
-#include <QFile>
 #include <cstdio>
+#include <string>
 
 static JsonObject options()
 {
@@ -85,9 +85,15 @@ int main(int argc, char** argv)
     VERIFY(config.set_omega(data, "auto"_string).is_error());
     // Optional private corpus is read in place and never copied into fixtures or logs.
     if (argc > 1) {
-        QFile file(QString::fromUtf8(argv[1])); VERIFY(file.open(QIODevice::ReadOnly));
-        auto bytes = file.readAll();
-        auto original = MUST(JsonValue::from_string(StringView(bytes.constData(), bytes.size())));
+        auto* file = std::fopen(argv[1], "rb");
+        VERIFY(file != nullptr);
+        std::string bytes;
+        char chunk[16384];
+        while (auto read = std::fread(chunk, 1, sizeof(chunk), file))
+            bytes.append(chunk, read);
+        VERIFY(!std::ferror(file));
+        std::fclose(file);
+        auto original = MUST(JsonValue::from_string(StringView(bytes.data(), bytes.size())));
         auto backup = original.as_object();
         MUST(config.set_omega(backup, backup.get_string("-startupProfileName"sv).value()));
         VERIFY(JsonValue(config.omega_options()).serialized() == original.serialized());

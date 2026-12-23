@@ -1,0 +1,130 @@
+import std.alloc.str.{StrBuf};
+import std.alloc.vec.{LinearVec};
+import std.codec.json_dom.{JsonDoc, JsonWriter};
+import std.core.registration.{Target};
+import std.core.storage.{Unstored, replace};
+import std.core.text.{slice_eq};
+import rune.{Frame, UiStyle, UiError};
+import rune.scene.{FontWeight};
+import theme.{Palette};
+import dialog_controls.{dialog_button, dialog_heading, dialog_card};
+
+@derive(std.core.dispose.Dispose)
+linear struct Choice {
+    text: StrBuf,
+    target: Target,
+}
+
+@derive(std.core.dispose.Dispose)
+pub linear struct SiteRow {
+    key: StrBuf, label: StrBuf, value: StrBuf,
+    choices: LinearVec[Choice],
+}
+
+pub fn load_site_rows(inout rows: LinearVec[SiteRow], doc: JsonDoc, dg: u32) can(Alloc) {
+    // Keep focus and a pending press only while the same actions occupy the same slots.
+    let old = replace::[LinearVec[SiteRow]](inout rows, LinearVec::[SiteRow].new());
+    defer (move old).dispose();
+    let arr = doc.obj_get(dg, "rows") ?? return;
+    for i in 0usize..doc.array_len(arr) {
+        let item = doc.array_get(arr, i) ?? continue;
+        var choices = LinearVec::[Choice].new();
+        if let Some(opts) = doc.obj_get(item, "choices") {
+            for j in 0usize..doc.array_len(opts) {
+                if j >= 4usize { break; }
+                let node = doc.array_get(opts, j) ?? continue;
+                let retained = i < old.len() && j < old.at[i].choices.len()
+                    && slice_eq(old.at[i].key.as_slice(), doc.obj_get_str(item, "key") ?? "")
+                    && slice_eq(old.at[i].choices.at[j].text.as_slice(), doc.str_slice(node));
+                let target = if retained { old.at[i].choices.at[j].target }
+                    else { Target.fresh(30000usize + i * 4usize + j) ?? continue };
+                var text = StrBuf.new(); let _ = text.push_slice(doc.str_slice(node));
+                match choices.push(Choice { text: move text, target: target }) {
+                    Ok(_) => {},
+                    Err(e) => { let Unstored { item: d, reason: _ } = move e; (move d).dispose(); },
+                }
+            }
+        }
+        var key = StrBuf.new(); let _ = key.push_slice(doc.obj_get_str(item, "key") ?? "");
+        var label = StrBuf.new(); let _ = label.push_slice(doc.obj_get_str(item, "label") ?? "");
+        var value = StrBuf.new(); let _ = value.push_slice(doc.obj_get_str(item, "value") ?? "");
+        match rows.push(SiteRow { key: move key, label: move label, value: move value, choices: move choices }) {
+            Ok(_) => {},
+            Err(e) => { let Unstored { item: d, reason: _ } = move e; (move d).dispose(); },
+        }
+    }
+}
+
+pub fn choose_site_option(rows: LinearVec[SiteRow], dialog: Slice[u8], id: u64, inout commands: StrBuf) -> bool can(Alloc) {
+    for i in 0usize..rows.len() {
+        for j in 0usize..rows.at[i].choices.len() {
+            if rows.at[i].choices.at[j].target.id() != id { continue; }
+            var w = JsonWriter.new();
+            w.begin_object();
+            w.field_str("type", "site.choose");
+            w.field_str("id", dialog);
+            w.field_str("key", rows.at[i].key.as_slice());
+            w.field_str("choice", rows.at[i].choices.at[j].text.as_slice());
+            w.end_object();
+            if let Ok(line) = (move w).finish() {
+                defer (move line).dispose();
+                let _ = commands.push_slice(line.as_slice());
+                let _ = commands.push_slice("\n");
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+pub fn render_site_settings(rows: LinearVec[SiteRow], title: Slice[u8], message: Slice[u8], scroll: Target, done: Target,
+                            width: f32, height: f32, f: Frame, p: Palette) -> Result[(), UiError] can(Alloc, Ffi) {
+    let w = if width > 496.0f32 { 464.0f32 } else { width - 32.0f32 };
+    try f.modal_begin("", dialog_card(p, w, None));
+    try f.begin_styled(UiStyle { align: 3u8, gap: 6.0f32, ..default });
+    try dialog_heading(f, p, "Site settings");
+    try f.label_styled(title, UiStyle { fg_rgba: p.muted, font_size: 14.0f32, ..default });
+    try f.end();
+    let limit = if height > 680.0f32 { 440.0f32 } else if height > 300.0f32 { height - 220.0f32 } else { 80.0f32 };
+    try f.scroll_begin(scroll, UiStyle { align: 3u8, gap: 16.0f32, max_height: Some(limit), ..default });
+    if !message.is_empty() {
+        try f.label_styled(message, UiStyle { fg_rgba: p.text, font_size: 14.0f32, line_height: 21.0f32, ..default });
+    }
+    for i in 0usize..rows.len() {
+        let count = rows.at[i].choices.len();
+        if count <= 1usize {
+            try f.begin_styled(UiStyle { dir: 1u8, align: 1u8, gap: 8.0f32, ..default });
+            try f.label_styled(rows.at[i].label.as_slice(), UiStyle { flex_grow: 1.0f32, fg_rgba: p.text, font_size: 14.0f32, ..default });
+            if count == 0usize {
+                try f.label_styled(rows.at[i].value.as_slice(), UiStyle { fg_rgba: p.muted, font_size: 14.0f32, ..default });
+            } else {
+                try dialog_button(f, p, rows.at[i].choices.at[0usize].target, rows.at[i].choices.at[0usize].text.as_slice(), 0u8, false);
+            }
+            try f.end();
+            continue;
+        }
+        try f.begin_styled(UiStyle { align: 3u8, gap: 8.0f32, ..default });
+        if !rows.at[i].label.is_empty() {
+            try f.label_styled(rows.at[i].label.as_slice(), UiStyle { fg_rgba: p.text, font_size: 14.0f32, font_weight: Some(FontWeight.Medium), ..default });
+        }
+        let narrow = w < 360.0f32 || (count == 4usize && !slice_eq(rows.at[i].key.as_slice(), "autoplay"));
+        try f.begin_styled(UiStyle { dir: if narrow { 0u8 } else { 1u8 }, align: 3u8, gap: 4.0f32, ..default });
+        for j in 0usize..count {
+            let selected = slice_eq(rows.at[i].choices.at[j].text.as_slice(), rows.at[i].value.as_slice());
+            try f.hover_button_begin(rows.at[i].choices.at[j].target, rows.at[i].choices.at[j].text.as_slice(), UiStyle {
+                height: 34.0f32, flex_grow: if narrow { 0.0f32 } else { 1.0f32 }, align: 1u8, justify: 1u8, radius: 8.0f32,
+                bg_rgba: if selected { p.primary_btn_bg } else { p.raised }, ..default
+            }, if selected { p.primary_btn_bg } else { p.hover }, p.press);
+            try f.label_styled(rows.at[i].choices.at[j].text.as_slice(), UiStyle { fg_rgba: if selected { p.primary_btn_fg } else { p.text }, font_size: 13.0f32, ..default });
+            try f.end();
+        }
+        try f.end();
+        try f.end();
+    }
+    try f.scroll_end();
+    try f.begin_styled(UiStyle { dir: 1u8, justify: 2u8, ..default });
+    try dialog_button(f, p, done, "Done", 1u8, false);
+    try f.end();
+    try f.modal_end();
+    return Ok(());
+}

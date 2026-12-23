@@ -2,6 +2,7 @@
 """Capture golden screenshots and transition frames of all DerpBird UI states on headless Sway."""
 import argparse
 import importlib.util
+import base64
 import io
 import json
 import os
@@ -19,7 +20,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from build_config import engine_build
 from desktop_perf_harness import NativeConnection, stop_process, wait_for
-from test_compositor import sway_executable
+from test_compositor import gpu_environment, sway_executable
+
+
+def test_browser(description):
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument('--browser', type=Path, default=engine_build() / 'bin/ladybird')
+    browser = parser.parse_args().browser.resolve(strict=True)
+    print('Testing', browser)
+    return browser
 
 
 class GoldenFixtureServer:
@@ -35,6 +44,12 @@ class GoldenFixtureServer:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 path = self.path.split('?')[0]
+                if path == '/sign-in' and self.headers.get('Authorization') != 'Basic ' + base64.b64encode(b'sample:fixture').decode():
+                    self.send_response(401)
+                    self.send_header('WWW-Authenticate', 'Basic realm="Rune dialog fixture"')
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                    return
                 if path == '/favicon.ico':
                     self.send_response(200)
                     self.send_header('Content-Type', 'image/png')
@@ -81,6 +96,7 @@ class GoldenFixtureServer:
 </head><body>
 <h1>{name}</h1>
 <div class="card"><p>DerpBird golden test page for {name}. Searchable needle keyword needle.</p></div>
+<script>window.initialViewport = [innerWidth, innerHeight, document.visibilityState]</script>
 <script src="/app.js"></script>
 </body></html>'''.encode()
                 self.send_response(200)
@@ -108,7 +124,8 @@ class GoldenFixtureServer:
 class GoldenSession:
     width, height = 1280, 800
 
-    def __init__(self, out_dir: Path, binary: Path, base_url: str, mode: str):
+    def __init__(self, out_dir: Path, binary: Path, base_url: str, mode: str, *, restore=False):
+        self.restore = restore
         self.out = out_dir
         self.binary = binary.resolve()
         self.base_url = base_url
@@ -134,15 +151,12 @@ class GoldenSession:
         )
         compositor = sway_executable()
         self.env = dict(
-            os.environ,
+            gpu_environment(),
             XDG_RUNTIME_DIR=str(self.runtime),
-            WLR_BACKENDS='headless',
-            WLR_RENDERER='pixman',
-            WLR_LIBINPUT_NO_DEVICES='1',
             NO_PROXY='127.0.0.1,localhost',
             no_proxy='127.0.0.1,localhost',
         )
-        for key in ('WAYLAND_DISPLAY', 'DISPLAY', 'SWAYSOCK', 'LD_LIBRARY_PATH',
+        for key in ('WAYLAND_DISPLAY', 'WAYLAND_SOCKET', 'DISPLAY', 'SWAYSOCK', 'LD_LIBRARY_PATH',
                     'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy',
                     'DERPBIRD_PROFILE', 'DERPBIRD_AGENT', 'DERPBIRD_AGENT_WINDOW', 'DERPBIRD_AUTOMATION_SOCKET'):
             self.env.pop(key, None)
@@ -156,15 +170,20 @@ class GoldenSession:
                 raise RuntimeError('Compositor exited early')
             return next((p.name for p in self.runtime.glob('wayland-*') if p.is_socket()), None)
 
-        self.env.update(WAYLAND_DISPLAY=wait_for(display_ready), QT_QPA_PLATFORM='wayland', DERPBIRD_UI='1')
+        self.env.update(WAYLAND_DISPLAY=wait_for(display_ready), DERPBIRD_UI='1')
         self.keyboard = self._launch(['wtype', '-s', '3600000'], 'keyboard.log', self.env)
 
+        home = Path(self.temp.name) / 'home'
+        (home / 'Downloads').mkdir(parents=True)
+        self.env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / '.config'),
+                        XDG_DATA_HOME=str(home / '.local/share'), XDG_CACHE_HOME=str(home / '.cache'),
+                        DBUS_SESSION_BUS_ADDRESS='disabled:')
         profile = Path(self.temp.name) / 'profile'
         (profile / 'config').mkdir(parents=True)
         (profile / 'data').mkdir()
         (profile / 'config/Settings.json').write_text(json.dumps({
             'firstRunComplete': True,
-            'restorePreviousSession': False,
+            'restorePreviousSession': self.restore,
             'derpbirdSessionRestoreInitialized': True,
             'backgroundNetworking': {'enabled': False},
             'searchEngine': {'suggestions': False},
@@ -191,17 +210,8 @@ class GoldenSession:
             },
         }))
 
-        self.browser = self._launch(
-            [self.binary, '--profile-path', profile, f'{self.base_url}/Notes'],
-            'browser.log', self.env
-        )
-        def socket_ready():
-            if self.browser.poll() is not None:
-                raise RuntimeError('Browser exited early')
-            return next(self.runtime.glob('derpbird-automation-*.sock'), None)
-
-        self.conn = NativeConnection(wait_for(socket_ready, 30))
-        wait_for(lambda: any(t['url'].startswith(self.base_url) for w in self.windows() for t in w['tabs']), 30)
+        self.profile = profile
+        self.launch_browser('browser.log', f'{self.base_url}/Notes')
 
         spec = importlib.util.spec_from_file_location('desktop_pointer', ROOT / 'scripts/test-shell-surface-transitions.py')
         module = importlib.util.module_from_spec(spec)
@@ -220,6 +230,19 @@ class GoldenSession:
         self.click_xy(700, 400)
         time.sleep(0.3)
         return self
+
+    def launch_browser(self, log, *urls):
+        self.browser = self._launch(
+            [self.binary, '--profile-path', self.profile, *urls],
+            log, self.env
+        )
+        def socket_ready():
+            if self.browser.poll() is not None:
+                raise RuntimeError('Browser exited early')
+            return next(self.runtime.glob('derpbird-automation-*.sock'), None)
+
+        self.conn = NativeConnection(wait_for(socket_ready, 30))
+        wait_for(lambda: any(t['url'].startswith(self.base_url) for w in self.windows() for t in w['tabs']), 30)
 
     def __exit__(self, *_):
         if self.conn:

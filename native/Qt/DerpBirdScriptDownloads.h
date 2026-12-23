@@ -1,8 +1,12 @@
 #pragma once
 
+#include <AK/HashMap.h>
 #include <AK/JsonValue.h>
+#include <AK/String.h>
+#include <AK/Weakable.h>
 #include <LibCore/Promise.h>
-#include <QFileInfo>
+#include <LibCore/Timer.h>
+#include <LibFileSystem/FileSystem.h>
 #include <LibURL/Parser.h>
 #include <LibHTTP/Header.h>
 #include <LibHTTP/HeaderList.h>
@@ -13,25 +17,22 @@
 #include <LibWebView/ViewImplementation.h>
 #include <LibWebView/WebContentPage.h>
 #include <LibWebView/WebContentClient.h>
-#include <QHash>
-#include <QPointer>
-#include <QTimer>
 #include <memory>
 
 namespace Ladybird {
 
-class DerpBirdScriptDownloads final : public QObject, public WebView::FileDownloaderObserver {
+class DerpBirdScriptDownloads final : public Weakable<DerpBirdScriptDownloads>, public WebView::FileDownloaderObserver {
 public:
     using Protocol = Web::DerpBirdValueProtocol;
     using Completion = Function<void(ErrorOr<ByteBuffer>)>;
-    explicit DerpBirdScriptDownloads(QObject* parent) : QObject(parent) { }
+    DerpBirdScriptDownloads() = default;
     Function<NonnullRefPtr<Core::Promise<LexicalPath>>(ByteString const&)> choose_path;
-    void prune() { m_entries.removeIf([](auto const& item) { return !item.value()->valid(); }); }
+    void prune() { m_entries.remove_all_matching([](auto const&, auto const& value) { return !value->valid(); }); }
     void shutdown() { m_entries.clear(); }
-    ErrorOr<void> dispatch(WebView::WebContentPage& page, QString const& token, Protocol::Request const& request,
+    ErrorOr<void> dispatch(WebView::WebContentPage& page, String const& token, Protocol::Request const& request,
         Function<bool()> valid, Completion completion)
     {
-        auto key = token + ":" + QString::fromUtf8(request.key.bytes_as_string_view().characters_without_null_termination(), request.key.bytes().size());
+        auto key = TRY(String::formatted("{}:{}", token, request.key));
         prune();
         auto& app = WebView::Application::the();
         auto& downloader = app.file_downloader();
@@ -113,16 +114,16 @@ public:
             auto entry = std::make_shared<Entry>(move(valid));
             entry->blob_size = blob_size;
             entry->downloader = downloader.make_weak_ptr();
-            m_entries.insert(key, entry);
+            m_entries.set(key, entry);
             bool chosen = options.get_bool("saveAs"sv).value_or(false) || conflict == "prompt"sv;
-            auto start = [self = QPointer(this), entry, key, headers = move(headers), url = *url, chosen, overwrite = conflict == "overwrite"sv, is_private, source_view_id](ErrorOr<LexicalPath> path) mutable {
+            auto start = [self = make_weak_ptr(), entry, key, headers = move(headers), url = *url, chosen, overwrite = conflict == "overwrite"sv, is_private, source_view_id](ErrorOr<LexicalPath> path) mutable {
                 if (!self || !entry->valid() || entry->canceled) return;
                 if (path.is_error()) {
                     entry->failure = MUST(String::formatted("{}", path.error()));
                     self->deliver(key, entry, true);
                     return;
                 }
-                auto replace = (chosen || overwrite) && QFileInfo::exists(QString::fromUtf8(path.value().string().characters()))
+                auto replace = (chosen || overwrite) && FileSystem::exists(path.value().string())
                     ? WebView::FileDownloader::MayReplaceDestination::Yes : WebView::FileDownloader::MayReplaceDestination::No;
                 auto& downloader = WebView::Application::the().file_downloader();
                 entry->id = entry->blob_size.has_value()
@@ -132,7 +133,7 @@ public:
                 self->deliver(key, entry, true);
             };
             // Acknowledge the handle before awaiting a potentially long-lived picker.
-            auto lifetime = QPointer(this);
+            auto lifetime = make_weak_ptr();
             completion(Protocol::encode(Protocol::Response { Protocol::Kind::Revision, {}, {}, {}, 0 }));
             if (!lifetime || !entry->valid() || entry->canceled) return {};
             if (chosen) {
@@ -156,8 +157,9 @@ public:
             }
             return {};
         }
-        auto entry = m_entries.value(key);
-        if (!entry) return Error::from_string_literal("Unknown userscript download");
+        auto maybe_entry = m_entries.get(key);
+        if (!maybe_entry.has_value()) return Error::from_string_literal("Unknown userscript download");
+        auto entry = *maybe_entry;
         if (request.method == Protocol::Method::DownloadAbort) {
             entry->canceled = true;
             if (entry->id.has_value()) downloader.cancel_download(*entry->id);
@@ -201,20 +203,20 @@ public:
         entry->pending = move(completion);
         if (deliver(key, entry)) return {};
         // Bound the long poll below the IPC deadline. No periodic JS polling.
-        auto* timer = new QTimer(this);
-        timer->setSingleShot(true);
-        entry->timer = timer;
-        connect(timer, &QTimer::timeout, timer, [this, key, weak = std::weak_ptr<Entry>(entry)] {
-            if (auto item = weak.lock(); item && item->pending) deliver(key, item, true);
+        entry->timer = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(20000), [self = make_weak_ptr(), key, weak = std::weak_ptr<Entry>(entry)] {
+            if (auto item = weak.lock(); self && item && item->pending) {
+                auto timer = item->timer;
+                self->deliver(key, item, true);
+            }
         });
-        timer->start(20000);
+        entry->timer->start();
         return {};
     }
 private:
     struct Entry {
         explicit Entry(Function<bool()> valid) : valid(move(valid)) { }
         ~Entry() {
-            if (timer) timer->deleteLater();
+            if (timer) timer->stop();
             if (blob_size.has_value() && id.has_value() && downloader) downloader->cancel_download(*id);
         }
         WeakPtr<WebView::FileDownloader> downloader;
@@ -223,12 +225,12 @@ private:
         bool canceled { false };
         Optional<String> failure;
         Function<bool()> valid;
-        QPointer<QTimer> timer;
+        RefPtr<Core::Timer> timer;
         Optional<u64> id;
         Completion pending;
         String last;
     };
-    bool deliver(QString const& key, std::shared_ptr<Entry> const& entry, bool force = false)
+    bool deliver(String const& key, std::shared_ptr<Entry> const& entry, bool force = false)
     {
         if (!entry->pending) return false;
         if (!entry->valid()) { m_entries.remove(key); entry->pending = nullptr; return true; }
@@ -259,7 +261,7 @@ private:
         auto json = JsonValue(move(state)).serialized();
         if (!force && json == entry->last) return false;
         entry->last = json;
-        if (entry->timer) { entry->timer->stop(); entry->timer->deleteLater(); entry->timer = nullptr; }
+        if (entry->timer) { entry->timer->stop(); entry->timer = nullptr; }
         auto done = move(entry->pending);
         if (terminal) m_entries.remove(key);
         done(Protocol::encode(Protocol::Response { Protocol::Kind::Network, {}, MUST(ByteBuffer::copy(json.bytes())), {}, 0 }));
@@ -273,18 +275,20 @@ private:
         (void)id;
         if (m_delivery_queued) return;
         m_delivery_queued = true;
-        QTimer::singleShot(50, this, [this] {
-            m_delivery_queued = false;
-            auto entries = m_entries;
-            auto lifetime = QPointer(this);
-            for (auto const& key : entries.keys()) {
-                if (!lifetime) return;
-                auto entry = entries.value(key);
-                if (entry->id.has_value()) deliver(key, entry);
+        m_delivery_timer = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(50), [self = make_weak_ptr()] {
+            if (!self) return;
+            auto timer = move(self->m_delivery_timer);
+            self->m_delivery_queued = false;
+            auto entries = self->m_entries;
+            for (auto const& [key, entry] : entries) {
+                if (!self) return;
+                if (entry->id.has_value()) self->deliver(key, entry);
             }
         });
+        m_delivery_timer->start();
     }
     bool m_delivery_queued { false };
-    QHash<QString, std::shared_ptr<Entry>> m_entries;
+    RefPtr<Core::Timer> m_delivery_timer;
+    HashMap<String, std::shared_ptr<Entry>> m_entries;
 };
 }

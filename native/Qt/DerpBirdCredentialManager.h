@@ -3,6 +3,7 @@
 #include "DerpBirdCredentialService.h"
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
+#include <memory>
 
 namespace Ladybird {
 
@@ -14,7 +15,7 @@ class DerpBirdCredentialManager {
 public:
     AK_ALLOC_WITH_KMALLOC;
     using Completion = Function<void(ErrorOr<JsonValue>)>;
-    DerpBirdCredentialManager(QString directory, String profile)
+    DerpBirdCredentialManager(String directory, String profile)
         : m_service(move(directory), move(profile)) { }
 
     ErrorOr<void> dispatch(JsonValue const& payload, bool is_private, Completion& completion)

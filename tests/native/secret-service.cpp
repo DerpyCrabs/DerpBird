@@ -1,6 +1,8 @@
 #include <DerpBirdSecretService.h>
-#include <QCoreApplication>
-#include <QEventLoop>
+#include <LibCore/EventLoop.h>
+#include <LibCore/Timer.h>
+#include <thread>
+#include <chrono>
 #include <atomic>
 #include <cstdio>
 
@@ -11,34 +13,32 @@ static Service::Request request(Service::Operation operation = Service::Operatio
 }
 static void wait_for(Function<bool()> ready)
 {
-    QEventLoop loop;
-    QTimer poll, deadline;
-    poll.setInterval(1);
-    deadline.setSingleShot(true);
     bool expired = false;
-    QObject::connect(&poll, &QTimer::timeout, &loop, [&] { if (ready()) loop.quit(); });
-    QObject::connect(&deadline, &QTimer::timeout, &loop, [&] { expired = true; loop.quit(); });
-    poll.start(); deadline.start(3000);
-    if (!ready()) loop.exec();
+    auto deadline = Core::Timer::create_single_shot(AK::Duration::from_seconds(3), [&] { expired = true; });
+    auto poll = Core::Timer::create_repeating(AK::Duration::from_milliseconds(1), [] {});
+    poll->start();
+    deadline->start();
+    Core::EventLoop::current().spin_until([&] { return expired || ready(); });
     VERIFY(!expired && ready());
 }
-int main(int argc, char** argv)
+int main()
 {
-    QCoreApplication app(argc, argv);
+    Core::EventLoop loop;
+    auto owner = std::this_thread::get_id();
     {
         std::atomic<bool> release { false };
         std::atomic<size_t> calls { 0 };
         Service service([&](auto const&, auto*) -> Service::Result {
-            VERIFY(QThread::currentThread() != app.thread());
+            VERIFY(std::this_thread::get_id() != owner);
             ++calls;
-            while (!release.load()) QThread::msleep(1);
+            while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
             return Optional<Ladybird::DerpBirdSecret> {};
         }, 25);
         size_t replies = 0;
         Vector<u64> ids;
         for (size_t i = 0; i < Service::max_pending; ++i)
             ids.append(MUST(service.submit(request(), [&](auto result) {
-                VERIFY(QThread::currentThread() == app.thread() && result.is_error()); ++replies;
+                VERIFY(std::this_thread::get_id() == owner && result.is_error()); ++replies;
             })));
         VERIFY(service.submit(request(), [](auto) { VERIFY_NOT_REACHED(); }).is_error());
         wait_for([&] { return replies == Service::max_pending; });
@@ -60,7 +60,7 @@ int main(int argc, char** argv)
         std::atomic<bool> started { false };
         Service service([&](auto const&, GCancellable* cancel) -> Service::Result {
             started = true;
-            while (!g_cancellable_is_cancelled(cancel)) QThread::msleep(1);
+            while (!g_cancellable_is_cancelled(cancel)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
             return Error::from_string_literal("cancelled provider");
         });
         size_t replies = 0;
@@ -76,7 +76,7 @@ int main(int argc, char** argv)
     {
         std::atomic<bool> release { false };
         Service service([&](auto const&, auto*) -> Service::Result {
-            while (!release.load()) QThread::msleep(1);
+            while (!release.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
             return Optional<Ladybird::DerpBirdSecret> {};
         });
         size_t admitted = 0, replies = 0;
@@ -94,7 +94,7 @@ int main(int argc, char** argv)
         std::atomic<bool> started { false };
         auto service = std::make_unique<Service>([&](auto const&, GCancellable* cancel) -> Service::Result {
             started = true;
-            while (!g_cancellable_is_cancelled(cancel)) QThread::msleep(1);
+            while (!g_cancellable_is_cancelled(cancel)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
             return Error::from_string_literal("cancelled provider");
         });
         size_t replies = 0;
@@ -104,7 +104,7 @@ int main(int argc, char** argv)
         wait_for([&] { return started.load(); });
         VERIFY(service->cancel(id));
         VERIFY(!service && replies == 1);
-        QCoreApplication::processEvents();
+        loop.pump(Core::EventLoop::WaitMode::PollForEvents);
         VERIFY(replies == 1);
     }
     std::puts("Secret worker affinity, count/byte limits, deadlines, cancellation and shutdown passed");

@@ -12,30 +12,35 @@
 #include <LibURL/Site.h>
 #include <LibWeb/Page/DerpBirdValueProtocol.h>
 #include <LibWebView/Application.h>
-#include <QByteArray>
-#include <QDeadlineTimer>
-#include <QPointer>
-#include <QTimer>
+#include <AK/Base64.h>
+#include <LibCore/EventLoop.h>
+#include <LibCore/Timer.h>
 
 namespace Ladybird {
 
 // Privileged userscript requests remain outside the page's fetch/CORS context.
 // Each redirect and completion rechecks native document and script authority.
-class DerpBirdNetworkRequest final : public QObject {
+class DerpBirdNetworkRequest final : public Core::EventReceiver {
+    C_OBJECT(DerpBirdNetworkRequest)
 public:
     using Completion = Function<void(ErrorOr<ByteBuffer>)>;
     using Active = Function<bool()>;
-    DerpBirdNetworkRequest(QObject* parent, Vector<String> connects, URL::URL origin, WebView::IsPrivate privacy, Active active, Completion completion)
-        : QObject(parent), m_connects(move(connects)), m_origin(move(origin)), m_privacy(privacy), m_active(move(active)), m_completion(move(completion))
+    DerpBirdNetworkRequest(Vector<String> connects, URL::URL origin, WebView::IsPrivate privacy, Active active, Completion completion)
+        : m_connects(move(connects)), m_origin(move(origin)), m_privacy(privacy), m_active(move(active)), m_completion(move(completion))
     {
-        m_timeout.setSingleShot(true);
-        connect(&m_timeout, &QTimer::timeout, this, [this] {
-            if (m_deadline.hasExpired()) finish("timeout"sv);
-            else arm_timeout();
+        m_timeout->set_single_shot(true);
+        m_timeout->on_timeout = [this] {
+            if (m_done)
+                retire();
+            else
+                finish("timeout"sv);
+        };
+        m_liveness = Core::Timer::create_repeating(AK::Duration::from_milliseconds(100), [this] {
+            if (!m_active())
+                finish("abort"sv);
         });
-        m_liveness.setInterval(100);
-        connect(&m_liveness, &QTimer::timeout, this, [this] { if (!m_active()) finish("abort"sv); });
     }
+    Function<void()> on_finished;
     ~DerpBirdNetworkRequest() override { m_done = true; if (m_request) m_request->stop(); }
     void cancel() { finish("abort"sv); }
     ErrorOr<void> start(ReadonlyBytes payload)
@@ -74,20 +79,19 @@ public:
         }
         if (auto body = options.get_string("body"sv); body.has_value()) {
             auto encoded = body->bytes_as_string_view();
-            auto decoded = QByteArray::fromBase64Encoding(QByteArray(encoded.characters_without_null_termination(), encoded.length()), QByteArray::AbortOnBase64DecodingErrors);
-            if (!decoded) return Error::from_string_literal("Invalid userscript request body");
-            m_upload = TRY(ByteBuffer::copy(ReadonlyBytes { reinterpret_cast<u8 const*>(decoded.decoded.data()), static_cast<size_t>(decoded.decoded.size()) }));
+            auto decoded = decode_base64(encoded);
+            if (decoded.is_error())
+                return Error::from_string_literal("Invalid userscript request body");
+            m_upload = decoded.release_value();
         }
         if ((m_method == "GET" || m_method == "HEAD") && !m_upload.is_empty())
             return Error::from_string_literal("GET and HEAD cannot have a body");
         m_stream = options.get_bool("stream"sv).value_or(false);
         m_anonymous = options.get_bool("anonymous"sv).value_or(false);
         auto timeout = options.get_integer<u32>("timeout"sv).value_or(0);
-        if (timeout) {
-            m_deadline.setRemainingTime(timeout, Qt::PreciseTimer);
-            arm_timeout();
-        }
-        m_liveness.start();
+        if (timeout)
+            m_timeout->start(AK::Duration::from_milliseconds(timeout));
+        m_liveness->start();
         fetch();
         return {};
     }
@@ -101,11 +105,10 @@ public:
         return {};
     }
 private:
-    void arm_timeout()
+    void retire()
     {
-        // QTimer's interval is signed 32-bit; retain the full request deadline
-        // instead of shortening large unsigned XHR timeouts.
-        m_timeout.start(static_cast<int>(min(m_deadline.remainingTime(), static_cast<qint64>(NumericLimits<int>::max()))));
+        if (on_finished)
+            Core::deferred_invoke(move(on_finished));
     }
     ErrorOr<void> authorize_url() const
     {
@@ -138,11 +141,13 @@ private:
         auto same_site = URL::Site::obtain(m_origin.origin()).is_same_site(URL::Site::obtain(m_url.origin()));
         auto cookie_context = same_site ? HTTP::Cookie::SameSiteContext::same_site() : HTTP::Cookie::SameSiteContext {};
         m_request = client.value()->start_request(m_method, m_url, cookie_context, *m_headers, m_upload.bytes(), HTTP::CacheMode::NoStore,
-            m_anonymous ? HTTP::Cookie::IncludeCredentials::No : HTTP::Cookie::IncludeCredentials::Yes);
+            m_anonymous ? HTTP::Cookie::IncludeCredentials::No : HTTP::Cookie::IncludeCredentials::Yes,
+            Requests::RequestClient::TransferLease::No, {}, Requests::RequestClient::CacheMissNotification::No,
+            0, {}, {}, {}, {}, {}, 0, false, {}, false, 0, m_stream);
         if (!m_request) { finish("error"sv); return; }
         if (m_stream) m_request->set_body_delivery_paused(true);
         auto serial = ++m_serial;
-        auto active = [self = QPointer(this), serial] { return self && !self->m_done && self->m_serial == serial; };
+        auto active = [self = make_weak_ptr<DerpBirdNetworkRequest>(), serial] { return self && !self->m_done && self->m_serial == serial; };
         m_request->set_unbuffered_request_callbacks(
             [this, active](auto headers, Optional<u32> status, Optional<String> const& reason, Requests::CacheState) {
                 if (!active()) return;
@@ -160,7 +165,9 @@ private:
                     m_url = target.release_value();
                     ++m_serial;
                     m_request->stop();
-                    QTimer::singleShot(0, this, [this] { fetch(); });
+                    Core::deferred_invoke([self = make_weak_ptr<DerpBirdNetworkRequest>()] {
+                        if (self && !self->m_done) self->fetch();
+                    });
                     return;
                 }
                 m_status = status.value_or(0);
@@ -210,8 +217,7 @@ private:
         response.set("statusText"sv, m_status_text);
         response.set("finalUrl"sv, m_url.serialize());
         response.set("responseHeaders"sv, m_response_headers);
-        auto base64 = QByteArray(reinterpret_cast<char const*>(m_body.data()), m_body.size()).toBase64();
-        response.set("body"sv, TRY(String::from_utf8(StringView(base64.data(), base64.size()))));
+        response.set("body"sv, TRY(encode_base64(m_body.bytes())));
         auto json = response.serialized();
         using Protocol = Web::DerpBirdValueProtocol;
         return Protocol::encode(Protocol::Response { Protocol::Kind::Network, {}, TRY(ByteBuffer::copy(json.bytes())), {}, 0 });
@@ -222,24 +228,28 @@ private:
         auto completion = move(m_read);
         auto response = packet(m_done ? m_terminal_event.bytes_as_string_view() : "data"sv);
         m_body.clear();
-        if (m_done) deleteLater();
+        if (m_done) retire();
         completion(move(response));
     }
     void finish(StringView event)
     {
         if (m_done) return;
         m_done = true;
-        m_timeout.stop(); m_liveness.stop();
+        RefPtr protector = this;
+        m_timeout->stop();
+        m_liveness->stop();
         if (m_request) m_request->stop();
         if (m_stream && m_headers_sent) {
             m_terminal_event = MUST(String::from_utf8(event));
             if (m_read) deliver_stream();
-            else QTimer::singleShot(30000, this, [this] { deleteLater(); });
+            else {
+                m_timeout->start(AK::Duration::from_seconds(30));
+            }
             return;
         }
         auto completion = move(m_completion);
         auto response = packet(event);
-        deleteLater();
+        retire();
         completion(move(response));
     }
     Vector<String> m_connects;
@@ -249,8 +259,8 @@ private:
     Completion m_completion, m_read;
     String m_terminal_event;
     bool m_stream { false }, m_headers_sent { false };
-    QTimer m_timeout, m_liveness;
-    QDeadlineTimer m_deadline;
+    NonnullRefPtr<Core::Timer> m_timeout { Core::Timer::create() };
+    RefPtr<Core::Timer> m_liveness;
     RefPtr<Requests::Request> m_request;
     RefPtr<HTTP::HeaderList> m_headers;
     ByteString m_method;

@@ -1,8 +1,7 @@
 #include <DerpBirdValueAuthority.h>
+#include <LibCore/EventLoop.h>
+#include <LibCore/Timer.h>
 #include <LibURL/Parser.h>
-#include <QCoreApplication>
-#include <QEventLoop>
-#include <QTimer>
 #include <cstdio>
 
 using Authority = Ladybird::DerpBirdValueAuthority;
@@ -21,15 +20,22 @@ static Web::DerpBirdScriptDefinition definition(StringView id, StringView grants
     value.as_object().set("metadata"sv, move(metadata));
     return MUST(Web::DerpBirdScriptDefinition::decode(value.as_object()));
 }
-static ErrorOr<Service::Response> execute(Authority& authority, Authority::Context context, QString const& token, Authority::Request request)
+static void wait_until(Function<bool()> done)
 {
-    QEventLoop loop;
-    QTimer deadline;
-    deadline.setSingleShot(true);
-    QObject::connect(&deadline, &QTimer::timeout, &loop, &QEventLoop::quit);
+    bool timed_out = false;
+    auto deadline = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(5000), [&] {
+        timed_out = true;
+    });
+    deadline->start();
+    Core::EventLoop::current().spin_until([&] { return done() || timed_out; });
+    deadline->stop();
+}
+static ErrorOr<Service::Response> execute(Authority& authority, Authority::Context context, String const& token, Authority::Request request)
+{
     Optional<ErrorOr<Service::Response>> result;
-    TRY(authority.submit(context, token, move(request), [&](auto response) { result = move(response); loop.quit(); }));
-    deadline.start(5000); loop.exec(); VERIFY(result.has_value());
+    TRY(authority.submit(context, token, move(request), [&](auto response) { result = move(response); }));
+    wait_until([&] { return result.has_value(); });
+    VERIFY(result.has_value());
     return result.release_value();
 }
 static Authority::Request get() { return { Authority::Method::Get, true, "key"_string, {} }; }
@@ -37,9 +43,9 @@ static Authority::Request set()
 {
     return { Authority::Method::Set, true, {}, { { "key"_string, MUST(ByteBuffer::copy("secret"sv.bytes())) } } };
 }
-int main(int argc, char** argv)
+int main()
 {
-    QCoreApplication app(argc, argv);
+    Core::EventLoop event_loop;
     using Protocol = Web::DerpBirdValueProtocol;
     Protocol::Request clipboard_request { Protocol::Method::Clipboard, true, "token"_string, "text/html"_string,
         { { "clipboard"_string, MUST(ByteBuffer::copy("<b>text</b>"sv.bytes())) } } };
@@ -184,8 +190,7 @@ int main(int argc, char** argv)
     size_t committed_events = 0;
     service.set_change_callback([&](String const& scope, String const& origin, Service::Store::Commit const& commit, u64 sequence) {
             VERIFY(sequence > 0);
-        auto expected_origin = token.toUtf8();
-        VERIFY(scope == script.id && origin.bytes_as_string_view() == StringView(expected_origin.constData(), expected_origin.size()));
+        VERIFY(scope == script.id && origin == token);
         VERIFY(commit.revision == 1 && commit.changes.size() == 1 && !commit.changes[0].old_value.has_value());
         VERIFY(StringView(commit.changes[0].new_value->bytes()) == "secret"sv);
         ++committed_events;
@@ -203,7 +208,7 @@ int main(int argc, char** argv)
     VERIFY(execute(authority, { 1, Web::PageId { 4 }, { 7, 3 } }, token, get()).is_error());
     VERIFY(execute(authority, { 1, Web::PageId { 2 }, { 7, 4 } }, token, get()).is_error());
     VERIFY(execute(authority, { 1, Web::PageId { 2 }, { 8, 3 } }, token, get()).is_error());
-    VERIFY(execute(authority, context, "forged", get()).is_error());
+    VERIFY(execute(authority, context, "forged"_string, get()).is_error());
     auto legacy = get(); legacy.asynchronous = false;
     VERIFY(execute(authority, context, token, move(legacy)).is_error());
     auto deletion = set(); deletion.updates[0].value = {};
@@ -227,17 +232,14 @@ int main(int argc, char** argv)
     token = MUST(authority.issue(context, script.id, url, true));
     // Revoke between request acceptance and UI delivery. The old response must
     // return an error, even if a fresh capability for the same script is issued.
-    QEventLoop loop;
-    QTimer deadline;
-    deadline.setSingleShot(true);
-    QObject::connect(&deadline, &QTimer::timeout, &loop, &QEventLoop::quit);
     bool revoked_reply = false;
-    MUST(authority.submit(context, token, get(), [&](auto response) { VERIFY(response.is_error()); revoked_reply = true; loop.quit(); }));
+    MUST(authority.submit(context, token, get(), [&](auto response) { VERIFY(response.is_error()); revoked_reply = true; }));
     MUST(authority.replace_registry(disabled));
     MUST(authority.replace_registry(records));
     auto fresh = MUST(authority.issue(context, script.id, url, true));
     VERIFY(fresh != token);
-    deadline.start(5000); loop.exec(); VERIFY(revoked_reply);
+    wait_until([&] { return revoked_reply; });
+    VERIFY(revoked_reply);
     VERIFY(execute(authority, context, token, get()).is_error());
     MUST(execute(authority, context, fresh, get()));
     MUST(execute(authority, context, other_token, get()));
@@ -273,10 +275,11 @@ int main(int argc, char** argv)
         MUST(temporary.replace_registry(records));
         auto temporary_token = MUST(temporary.issue(context, script.id, url, true));
         MUST(temporary.submit(context, temporary_token, get(), [&](auto response) {
-            VERIFY(response.is_error()); destroyed_reply = true; loop.quit();
+            VERIFY(response.is_error()); destroyed_reply = true;
         }));
     }
-    deadline.start(5000); loop.exec(); VERIFY(destroyed_reply);
+    wait_until([&] { return destroyed_reply; });
+    VERIFY(destroyed_reply);
     auto editable = MUST(authority.issue(context, script.id, url, true));
     auto edited = records;
     edited.values()[0].as_object().set("source"sv, "console.log('new source')"sv);
@@ -325,11 +328,12 @@ int main(int argc, char** argv)
         VERIFY(watched.subscribe(a, a_token, "key"_string, false, [](auto, auto, auto const&, bool) { VERIFY_NOT_REACHED(); }).is_error());
         // Accepted before registration, but still queued: B must not get history.
         bool first_done = false;
-        MUST(watched.submit(a, a_token, write_value("first"sv), [&](auto response) { VERIFY(!response.is_error()); first_done = true; loop.quit(); }));
+        MUST(watched.submit(a, a_token, write_value("first"sv), [&](auto response) { VERIFY(!response.is_error()); first_done = true; }));
         auto b_id = MUST(watched.subscribe(b, b_token, "key"_string, true, [&](u64, i64, auto const&, bool remote) {
             VERIFY(remote); ++b_events;
         }));
-        deadline.start(5000); loop.exec(); VERIFY(first_done);
+        wait_until([&] { return first_done; });
+        VERIFY(first_done);
         VERIFY(a_events == 1 && b_events == 0);
         MUST(execute(watched, a, a_token, write_value("second"sv)));
         VERIFY(a_events == 2 && b_events == 1);
@@ -354,9 +358,10 @@ int main(int argc, char** argv)
         // B is revoked after write acceptance, before delivery.
         MUST(watched.subscribe(b, b_token, "key"_string, true, [](auto, auto, auto const&, bool) { VERIFY_NOT_REACHED(); }));
         bool revoked_done = false;
-        MUST(watched.submit(a, a_token, write_value("sixth"sv), [&](auto response) { VERIFY(!response.is_error()); revoked_done = true; loop.quit(); }));
+        MUST(watched.submit(a, a_token, write_value("sixth"sv), [&](auto response) { VERIFY(!response.is_error()); revoked_done = true; }));
         watched.revoke_document(b);
-        deadline.start(5000); loop.exec(); VERIFY(revoked_done);
+        wait_until([&] { return revoked_done; });
+        VERIFY(revoked_done);
         VERIFY(watched.subscription_count() == 1 && a_events == 6);
         auto b2_token = MUST(watched.issue(b, watcher.id, url, true));
         u64 killer = 0, victim = 0;
@@ -442,15 +447,14 @@ int main(int argc, char** argv)
         VERIFY(execute(admitted, context, owner, set()).is_error());
         VERIFY(held == 0 && queued.last_sequence() == before);
         MUST(admitted.unsubscribe(context, owner, refusing, true));
-        QEventLoop pending;
+        bool pending_done = false;
         auto changed = set(); changed.updates[0].value = MUST(ByteBuffer::copy("update"sv.bytes()));
-        MUST(admitted.submit(context, owner, move(changed), [&](auto result) { VERIFY(!result.is_error()); pending.quit(); }));
+        MUST(admitted.submit(context, owner, move(changed), [&](auto result) { VERIFY(!result.is_error()); pending_done = true; }));
         VERIFY(held == 1);
         MUST(admitted.unsubscribe(context, owner, id, true));
         VERIFY(held == 0);
-        QTimer::singleShot(5000, &pending, &QEventLoop::quit);
-        pending.exec();
-        VERIFY(queued.pending() == 0 && delivered == 1);
+        wait_until([&] { return pending_done; });
+        VERIFY(pending_done && queued.pending() == 0 && delivered == 1);
         Service unavailable({}, false); // Persistent service rejects an empty directory on its worker.
         Authority failing(unavailable);
         MUST(failing.replace_registry(registry));

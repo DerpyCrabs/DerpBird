@@ -1,29 +1,36 @@
+#include "TemporaryDirectory.h"
 #include <DerpBirdCredentialService.h>
 #include <DerpBirdCredentialManager.h>
 #include <DerpBirdCredentialProposal.h>
-#include <QCoreApplication>
-#include <QEventLoop>
-#include <QTemporaryDir>
+#include <LibCore/EventLoop.h>
+#include <LibCore/Timer.h>
 #include <cstdio>
 
 using Service = Ladybird::DerpBirdCredentialService;
+static void spin_with_deadline(Function<bool()> done, i64 timeout_ms = 5000)
+{
+    bool timed_out = false;
+    auto deadline = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(timeout_ms), [&] {
+        timed_out = true;
+    });
+    deadline->start();
+    Core::EventLoop::current().spin_until([&] { return done() || timed_out; });
+    deadline->stop();
+}
 static ErrorOr<Service::Response> execute(Service& service, Service::Request request)
 {
-    QEventLoop loop;
-    QTimer deadline; deadline.setSingleShot(true);
-    QObject::connect(&deadline, &QTimer::timeout, &loop, &QEventLoop::quit);
     Optional<ErrorOr<Service::Response>> response;
-    TRY(service.submit(move(request), [&](auto result) { response = move(result); loop.quit(); }));
-    deadline.start(5000); loop.exec(); VERIFY(response.has_value());
+    TRY(service.submit(move(request), [&](auto result) { response = move(result); }));
+    spin_with_deadline([&] { return response.has_value(); });
+    VERIFY(response.has_value());
     return response.release_value();
 }
 static void close(Service& service)
 {
-    QEventLoop loop;
     bool closed = false;
-    MUST(service.close([&] { closed = true; loop.quit(); }));
-    QTimer::singleShot(5000, &loop, &QEventLoop::quit);
-    loop.exec(); VERIFY(closed && service.pending() == 0);
+    MUST(service.close([&] { closed = true; }));
+    spin_with_deadline([&] { return closed; });
+    VERIFY(closed && service.pending() == 0);
 }
 static Service::Request request(Service::Operation operation)
 {
@@ -36,9 +43,9 @@ static Service::Request save(StringView password)
     result.secret = Ladybird::DerpBirdSecret { secret_value_new(password.characters_without_null_termination(), password.length(), "application/octet-stream") };
     return result;
 }
-int main(int argc, char** argv)
+int main(int argc, char**)
 {
-    QCoreApplication app(argc, argv);
+    Core::EventLoop event_loop;
     {
         Ladybird::DerpBirdCredentialProposal proposal;
         size_t changes = 0;
@@ -80,18 +87,20 @@ int main(int argc, char** argv)
         size_t expiry_changes = 0;
         short_lived.on_change = [&] { ++expiry_changes; };
         token = MUST(short_lived.propose("https://example.com"_string, "user"_string, "fixture"_string, [] { return true; })).as_object().get_string("token"sv).release_value();
-        QEventLoop expiry;
-        QTimer::singleShot(40, &expiry, &QEventLoop::quit);
-        expiry.exec();
+        bool expired = false;
+        auto expiry = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(40), [&] { expired = true; });
+        expiry->start();
+        Core::EventLoop::current().spin_until([&] { return expired; });
+        expiry->stop();
         VERIFY(expiry_changes == 2); // Timer expiry must notify the shell without polling.
         VERIFY(short_lived.metadata().is_null());
         VERIFY(short_lived.take(token, ""_string, "0"_string).is_error());
         VERIFY(proposal.propose("https://example.com/path"_string, "user"_string, "fixture"_string, [] { return true; }).is_error());
         VERIFY(proposal.propose("https://example.com"_string, "user"_string, ""_string, [] { return true; }).is_error());
     }
-    QTemporaryDir directory; VERIFY(directory.isValid());
+    TemporaryDirectory directory("derpbird-credential-service-");
     if (argc == 1) {
-        Service accounts(directory.path() + "/accounts", "account-match-test"_string);
+        Service accounts(directory.child("accounts"sv), "account-match-test"_string);
         MUST(execute(accounts, save("one"sv)));
         auto second = save("two"sv); second.username = "bob"_string;
         MUST(execute(accounts, move(second)));
@@ -107,7 +116,7 @@ int main(int argc, char** argv)
     String id;
     i64 revision = 0;
     {
-        Service service(directory.path(), "profile-service-test"_string);
+        Service service(directory.root(), "profile-service-test"_string);
         if (argc > 1) {
             VERIFY(execute(service, save("unavailable"sv)).is_error());
             VERIFY(MUST(execute(service, request(Service::Operation::List))).get<Vector<Service::Catalog::Entry>>().is_empty());
@@ -131,7 +140,7 @@ int main(int argc, char** argv)
         VERIFY(execute(service, move(malformed_match)).is_error());
         VERIFY(execute(service, request(Service::Operation::Matches)).is_error());
         {
-            Service competing(directory.path(), "profile-service-test"_string);
+            Service competing(directory.root(), "profile-service-test"_string);
             VERIFY(execute(competing, request(Service::Operation::List)).is_error());
             close(competing);
         }
@@ -147,7 +156,7 @@ int main(int argc, char** argv)
         VERIFY(service.submit(request(Service::Operation::List), [](auto) { VERIFY_NOT_REACHED(); }).is_error());
     }
     {
-        Service reopened(directory.path(), "profile-service-test"_string);
+        Service reopened(directory.root(), "profile-service-test"_string);
         auto exceptions = request(Service::Operation::ListExceptions); exceptions.origin = {};
         VERIFY(MUST(execute(reopened, move(exceptions))).get<Vector<String>>().size() == 1);
         auto blocked_query = save("unrelated"sv); blocked_query.operation = Service::Operation::Matches;
@@ -172,16 +181,15 @@ int main(int argc, char** argv)
         close(reopened);
     }
     {
-        Ladybird::DerpBirdCredentialManager manager(directory.path() + "/manager", "manager-test"_string);
+        Ladybird::DerpBirdCredentialManager manager(directory.child("manager"sv), "manager-test"_string);
         auto dispatch = [&](JsonValue payload, bool is_private = false) -> ErrorOr<JsonValue> {
-            QEventLoop loop;
             Optional<ErrorOr<JsonValue>> result;
-            Ladybird::DerpBirdCredentialManager::Completion done = [&](auto value) { result = move(value); loop.quit(); };
+            Ladybird::DerpBirdCredentialManager::Completion done = [&](auto value) { result = move(value); };
             auto admitted = manager.dispatch(payload, is_private, done);
             if (admitted.is_error()) { VERIFY(done); return admitted.release_error(); }
             VERIFY(!done);
-            QTimer::singleShot(5000, &loop, &QEventLoop::quit);
-            loop.exec(); VERIFY(result.has_value());
+            spin_with_deadline([&] { return result.has_value(); });
+            VERIFY(result.has_value());
             return result.release_value();
         };
         auto list = MUST(JsonValue::from_string(R"({"type":"credentials.list"})"sv));
@@ -244,11 +252,10 @@ int main(int argc, char** argv)
         data.set("type"sv, "credentials.remove"sv);
         MUST(dispatch(save));
         VERIFY(MUST(dispatch(list)).as_object().get_array("items"sv)->is_empty());
-        QEventLoop loop;
         bool closed = false;
-        MUST(manager.close([&] { closed = true; loop.quit(); }));
-        QTimer::singleShot(5000, &loop, &QEventLoop::quit);
-        loop.exec(); VERIFY(closed);
+        MUST(manager.close([&] { closed = true; }));
+        spin_with_deadline([&] { return closed; });
+        VERIFY(closed);
     }
     std::puts("Async profile credentials save/load/reopen/update/delete and cleanup passed");
 }
